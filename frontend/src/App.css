@@ -925,6 +925,139 @@
   background-size: 40px 40px;
 }
 
+.map-canvas--live {
+  isolation: isolate;
+}
+
+.study-area-map {
+  position: absolute;
+  inset: 0;
+}
+
+.map-state {
+  position: absolute;
+  z-index: 4;
+  left: 50%;
+  top: 50%;
+  width: min(330px, calc(100% - 40px));
+  border: 1px solid rgba(204, 216, 209, 0.92);
+  border-radius: 15px;
+  padding: 22px;
+  transform: translate(-50%, -50%);
+  text-align: center;
+  background: rgba(255, 255, 255, 0.95);
+  box-shadow: 0 18px 45px rgba(10, 41, 48, 0.14);
+}
+
+.map-state strong {
+  display: block;
+  color: var(--navy);
+  font-size: 0.9rem;
+}
+
+.map-state p {
+  margin: 7px 0 0;
+  color: #71817e;
+  font-size: 0.72rem;
+  line-height: 1.5;
+}
+
+.map-state--error {
+  border-color: #e0c8c4;
+}
+
+.map-loader {
+  width: 28px;
+  height: 28px;
+  margin: 0 auto 13px;
+  border: 3px solid #dce8e1;
+  border-top-color: var(--green);
+  border-radius: 50%;
+  display: block;
+  animation: map-loader-spin 800ms linear infinite;
+}
+
+@keyframes map-loader-spin {
+  to { transform: rotate(360deg); }
+}
+
+.study-area-summary,
+.study-area-legend {
+  position: absolute;
+  z-index: 3;
+  border: 1px solid rgba(204, 216, 209, 0.92);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 10px 28px rgba(10, 41, 48, 0.12);
+}
+
+.study-area-summary {
+  left: 16px;
+  bottom: 30px;
+  width: min(280px, calc(100% - 32px));
+  padding: 14px 16px;
+}
+
+.study-area-summary span,
+.study-area-summary small {
+  display: block;
+  color: #6b7b78;
+  font-size: 0.64rem;
+}
+
+.study-area-summary span {
+  margin-bottom: 5px;
+  color: var(--green);
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.study-area-summary strong {
+  display: block;
+  color: var(--navy);
+  font-size: 0.82rem;
+}
+
+.study-area-summary p {
+  margin: 4px 0 7px;
+  color: #536763;
+  font-size: 0.71rem;
+}
+
+.study-area-legend {
+  top: 16px;
+  right: 16px;
+  padding: 8px 10px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #465b58;
+  font-size: 0.68rem;
+  font-weight: 600;
+}
+
+.study-area-legend i {
+  width: 18px;
+  height: 11px;
+  border: 2px solid #075c50;
+  background: rgba(43, 138, 112, 0.2);
+}
+
+.map-canvas--live .maplibregl-ctrl-group {
+  border: 1px solid #cfdbd3;
+  box-shadow: 0 8px 20px rgba(10, 41, 48, 0.1);
+}
+
+.map-canvas--live .maplibregl-ctrl-attrib {
+  color: #5d6e6a;
+  font-size: 10px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .map-loader { animation: none; }
+}
+
 .map-road {
   position: absolute;
   background: rgba(255, 255, 255, 0.78);

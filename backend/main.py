@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from routers.health import router as health_router
 from routers.parcels import router as parcels_router
+from routers.study_area import router as study_area_router
 
 app = FastAPI(title="Street Visuals 360 API")
 
@@ -15,6 +16,7 @@ app.add_middleware(
 
 app.include_router(health_router)
 app.include_router(parcels_router)
+app.include_router(study_area_router)
 
 
 @app.get("/")

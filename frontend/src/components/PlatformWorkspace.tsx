@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import Brand from './Brand'
 import SearchPanel from './SearchPanel'
+import StudyAreaMap from './StudyAreaMap'
 
 type PlatformWorkspaceProps = {
   onExit: () => void
@@ -53,27 +54,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           </div>
         </aside>
 
-        <section className="map-preview" aria-label="Future GIS map placeholder">
-          <div className="map-toolbar">
-            <span>GIS workspace</span>
-            <span className="demo-pill">Map library not connected</span>
-          </div>
-          <div className="map-canvas">
-            <div className="map-road map-road--one" />
-            <div className="map-road map-road--two" />
-            <div className="map-road map-road--three" />
-            <div className="parcel-shape parcel-shape--one">Parcel</div>
-            <div className="parcel-shape parcel-shape--two" />
-            <div className="parcel-shape parcel-shape--three" />
-            <div className="map-center-message">
-              <span className="map-pin" aria-hidden="true">⌖</span>
-              <strong>GIS map placeholder</strong>
-              <p>Parcel geometry and street context will appear here after integration.</p>
-            </div>
-            <div className="map-controls" aria-hidden="true"><span>+</span><span>−</span></div>
-            <div className="map-scale">Preview · not spatially referenced</div>
-          </div>
-        </section>
+        <StudyAreaMap />
 
         <aside className="workspace-inspector">
           <div className="inspector-heading">
@@ -81,7 +62,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
               <span className="section-kicker">Selection details</span>
               <h2>Evidence panel</h2>
             </div>
-            <span className="demo-pill">No live data</span>
+            <span className="demo-pill">No analysis data</span>
           </div>
 
           <div className="inspector-card">
@@ -105,8 +86,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
             <div><span>Match status</span><strong>Awaiting comparison</strong></div>
           </div>
           <p className="inspector-footnote">
-            This workspace demonstrates layout only. It does not display official data,
-            AI results, or Street View imagery.
+            This workspace displays the official study boundary only. It does not display
+            official parcel/property data, AI results, or Street View imagery.
           </p>
         </aside>
       </div>
