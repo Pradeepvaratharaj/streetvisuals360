@@ -1,0 +1,82 @@
+import psycopg
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
+
+from services.road_service import (
+    get_analysis_street_summary,
+    get_nearby_parcels,
+    get_road,
+    get_roads_collection,
+    update_road_selection,
+)
+
+router = APIRouter(prefix="/roads", tags=["roads"])
+
+
+class RoadSelectionUpdate(BaseModel):
+    selected_for_analysis: bool
+
+
+def _unavailable(error: Exception) -> HTTPException:
+    return HTTPException(status_code=503, detail="Road data is unavailable")
+
+
+@router.get("")
+def get_roads():
+    try:
+        return get_roads_collection()
+    except (psycopg.Error, OSError, ValueError) as error:
+        raise _unavailable(error) from error
+
+
+@router.get("/selected")
+def get_selected_roads():
+    try:
+        return get_roads_collection(selected_only=True)
+    except (psycopg.Error, OSError, ValueError) as error:
+        raise _unavailable(error) from error
+
+
+@router.get("/summary")
+def get_road_summary():
+    try:
+        return get_analysis_street_summary()
+    except (psycopg.Error, OSError, ValueError) as error:
+        raise _unavailable(error) from error
+
+
+@router.get("/{road_id}")
+def get_road_by_id(road_id: int):
+    try:
+        road = get_road(road_id)
+    except (psycopg.Error, OSError, ValueError) as error:
+        raise _unavailable(error) from error
+    if road is None:
+        raise HTTPException(status_code=404, detail="Road not found")
+    return road
+
+
+@router.patch("/{road_id}/selection")
+def set_road_selection(road_id: int, update: RoadSelectionUpdate):
+    try:
+        road = update_road_selection(road_id, update.selected_for_analysis)
+        summary = get_analysis_street_summary() if road else None
+    except (psycopg.Error, OSError, ValueError) as error:
+        raise _unavailable(error) from error
+    if road is None:
+        raise HTTPException(status_code=404, detail="Road not found")
+    return {"road": road, "summary": summary}
+
+
+@router.get("/{road_id}/nearby-parcels")
+def get_road_parcels(
+    road_id: int,
+    distance_m: float = Query(default=50, gt=0, le=500),
+):
+    try:
+        parcels = get_nearby_parcels(road_id, distance_m)
+    except (psycopg.Error, OSError, ValueError) as error:
+        raise _unavailable(error) from error
+    if parcels is None:
+        raise HTTPException(status_code=404, detail="Road not found")
+    return parcels
