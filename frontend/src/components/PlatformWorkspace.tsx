@@ -21,7 +21,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [selectedRoad, setSelectedRoad] = useState<RoadFeature | null>(null)
   const [roadClickLocation, setRoadClickLocation] = useState<RoadClickLocation | null>(null)
   const [roadStreetView, setRoadStreetView] = useState<RoadStreetViewResult | null>(null)
-  const [roadSummary, setRoadSummary] = useState<RoadSummary | null>(null)
+  const [, setRoadSummary] = useState<RoadSummary | null>(null)
   const [selectionRevision, setSelectionRevision] = useState(0)
   const [selectionNotice, setSelectionNotice] = useState('')
   const [selectionPending, setSelectionPending] = useState(false)
@@ -92,7 +92,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       })
       setSelectionRevision((revision) => revision + 1)
       setStreetViewCheckNotice(
-        `Checked ${result.sample_count} representative samples; ${result.unique_panorama_count} unique panoramas.`,
+        `${result.metadata_requests ?? 0} new metadata request(s), ${result.cached_sample_count} cached; ${result.unique_panorama_count} unique panoramas.`,
       )
     } catch {
       setStreetViewCheckNotice('Metadata check failed. No Street View imagery was requested.')
@@ -111,148 +111,146 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       <header className="workspace-header">
         <Brand compact />
         <div className="workspace-state">
-          <span className="status-dot" /> Interface preview · connections pending
+          <span className="status-dot" /> Live map · prototype intelligence workspace
         </div>
         <button className="back-button" onClick={onExit} type="button">
-          <span aria-hidden="true">←</span> Return to website
+          <span aria-hidden="true">←</span>
+          <span className="back-label-wide">Return to website</span>
+          <span className="back-label-short">Home</span>
         </button>
       </header>
 
       <div className="workspace-grid">
-        <aside className="workspace-tools">
-          <div className="workspace-panel-heading">
-            <span className="section-kicker">Explore an area</span>
-            <h1>Urban intelligence</h1>
-          </div>
-          <SearchPanel compact />
-          <div className="workspace-divider" />
-          <form className="query-box" onSubmit={submitQuery}>
-            <label htmlFor="workspace-query">Ask about an area</label>
-            <textarea
-              id="workspace-query"
-              placeholder="Example: Show observations that require review…"
-              rows={4}
-            />
-            <button type="submit">Run query <span aria-hidden="true">→</span></button>
-            <p aria-live="polite">{queryNotice || 'Natural-language queries are not connected yet.'}</p>
-          </form>
-          <div className="layer-preview">
-            <span>Map layers</span>
-            <label><input checked disabled readOnly type="checkbox" /> Study area</label>
-            <label><input checked disabled readOnly type="checkbox" /> Road network</label>
-            <label><input checked disabled readOnly type="checkbox" /> Street View availability</label>
-            <label><input disabled type="checkbox" /> Mock parcels (outside area)</label>
-          </div>
-          <div className="analysis-summary" aria-live="polite">
-            <span>Prototype road coverage</span>
-            {roadSummary ? (
-              <>
-                <strong>{roadSummary.selected_streets} segments</strong>
-                <p>{roadSummary.total_length_km.toFixed(2)} km selected</p>
-                <small className={roadSummary.coverage_target_met ? 'is-met' : ''}>
-                  {roadSummary.coverage_target_met ? '3 km target met' : 'Below 3 km target'}
-                </small>
-              </>
-            ) : (
-              <p>Waiting for road summary...</p>
-            )}
-          </div>
-        </aside>
-
         <GoogleStudyAreaMap
           onRoadSelect={handleRoadSelect}
           onSummaryLoad={handleSummaryLoad}
           dataRevision={selectionRevision}
+          streetViewPanel={(
+            <StreetViewPanel road={selectedRoad} location={roadClickLocation} />
+          )}
         />
 
-        <aside className="workspace-inspector">
-          <div className="inspector-heading">
+        <aside className="workspace-intelligence">
+          <div className="intelligence-heading">
             <div>
-              <span className="section-kicker">Selection details</span>
-              <h2>Evidence panel</h2>
+              <span className="section-kicker">Map services</span>
+              <h1>Urban Intelligence</h1>
             </div>
-            <span className="demo-pill">{selectedRoad ? 'Road selected' : 'Select a road'}</span>
+            <span className="demo-pill">Prototype</span>
           </div>
 
-          {selectedRoad ? (
-            <div className="road-detail-card">
-              <span>Street / road segment</span>
-              <h3>{selectedRoad.properties.street_name || 'Unnamed road'}</h3>
-              <dl>
-                <div><dt>Road type</dt><dd>{selectedRoad.properties.road_type}</dd></div>
-                <div><dt>Length</dt><dd>{selectedRoad.properties.length_m.toFixed(1)} m</dd></div>
-                <div><dt>Area character</dt><dd>{selectedRoad.properties.area_character}</dd></div>
-                <div>
-                  <dt>Analysis selection</dt>
-                  <dd>{selectedRoad.properties.selected_for_analysis ? 'Selected' : 'Not selected'}</dd>
-                </div>
-                <div><dt>Street View</dt><dd>{selectedRoad.properties.streetview_status}</dd></div>
-                <div><dt>Analysis</dt><dd>{selectedRoad.properties.analysis_status}</dd></div>
-                <div>
-                  <dt>Coverage basis</dt>
-                  <dd>{roadStreetView?.sample_count ? 'Representative samples' : 'Not checked'}</dd>
-                </div>
-                <div>
-                  <dt>Imagery date</dt>
-                  <dd>{roadStreetView?.samples.find((sample) => sample.imagery_date)?.imagery_date || 'Not available'}</dd>
-                </div>
-                <div>
-                  <dt>Panoramas</dt>
-                  <dd>{roadStreetView?.unique_panorama_count ?? 0}</dd>
-                </div>
-              </dl>
-              <button
-                className="road-selection-button"
-                disabled={selectionPending}
-                onClick={toggleRoadSelection}
-                type="button"
-              >
-                {selectionPending
-                  ? 'Updating...'
-                  : selectedRoad.properties.selected_for_analysis
-                    ? 'Remove from analysis streets'
-                    : 'Select for analysis'}
-              </button>
-              <p className="road-selection-notice" aria-live="polite">{selectionNotice}</p>
-              <button
-                className="streetview-check-button"
-                disabled={
-                  streetViewCheckPending || !selectedRoad.properties.selected_for_analysis
-                }
-                onClick={checkStreetViewMetadata}
-                type="button"
-              >
-                {streetViewCheckPending ? 'Checking metadata...' : 'Check representative Street View'}
-              </button>
-              <p className="road-selection-notice" aria-live="polite">
-                {streetViewCheckNotice || roadStreetView?.coverage_note}
-              </p>
-              <small>Independent reference: OpenStreetMap / ODbL</small>
+          <section className="intelligence-section">
+            <div className="intelligence-section__heading">
+              <span>01</span>
+              <div><strong>Property / area search</strong><small>Reference lookup preview</small></div>
             </div>
-          ) : (
-            <div className="inspector-card">
-              <span>Road information</span>
-              <strong>No road selected</strong>
-              <p>Click a road line on the map to inspect its stored attributes.</p>
-            </div>
-          )}
+            <SearchPanel compact />
+          </section>
 
-          <div className="inspector-card">
-            <span>Parcel information</span>
-            <strong>No parcel selected</strong>
-            <p>Reference fields will load after a parcel is selected.</p>
-          </div>
-          <div className="inspector-card">
-            <span>Building information</span>
-            <strong>Awaiting selection</strong>
-            <p>AI-derived observations will remain clearly labeled here.</p>
-          </div>
-          <StreetViewPanel road={selectedRoad} location={roadClickLocation} />
-          <div className="evidence-list">
-            <div><span>AI observations</span><strong>Not analyzed</strong></div>
-            <div><span>Evidence</span><strong>Not available</strong></div>
-            <div><span>Match status</span><strong>Awaiting comparison</strong></div>
-          </div>
+          <section className="intelligence-section">
+            <div className="intelligence-section__heading">
+              <span>02</span>
+              <div><strong>AI analysis</strong><small>Query interface · not connected yet</small></div>
+            </div>
+            <form className="query-box" onSubmit={submitQuery}>
+              <label className="sr-only" htmlFor="workspace-query">Ask about an area</label>
+              <textarea
+                id="workspace-query"
+                placeholder="Example: Show observations that require review…"
+                rows={3}
+              />
+              <button type="submit">Run query <span aria-hidden="true">→</span></button>
+              <p aria-live="polite">{queryNotice || 'No AI inference is performed in this preview.'}</p>
+            </form>
+          </section>
+
+          <section className="intelligence-section intelligence-section--details">
+            <div className="intelligence-section__heading">
+              <span>03</span>
+              <div><strong>Selected feature</strong><small>Road, reference, and evidence details</small></div>
+            </div>
+
+            {selectedRoad ? (
+              <div className="road-detail-card">
+                <span>Street / road segment</span>
+                <h3>{selectedRoad.properties.street_name || 'Unnamed road'}</h3>
+                <dl>
+                  <div><dt>OSM ID</dt><dd>{selectedRoad.properties.source_id}</dd></div>
+                  <div><dt>Road type</dt><dd>{selectedRoad.properties.road_type}</dd></div>
+                  <div><dt>Length</dt><dd>{selectedRoad.properties.length_m.toFixed(1)} m</dd></div>
+                  <div>
+                    <dt>Analysis street</dt>
+                    <dd>{selectedRoad.properties.selected_for_analysis ? 'Member' : 'Not selected'}</dd>
+                  </div>
+                  <div><dt>Street View</dt><dd>{selectedRoad.properties.streetview_status}</dd></div>
+                  <div>
+                    <dt>Samples</dt>
+                    <dd>{roadStreetView?.sample_count ?? 0} representative</dd>
+                  </div>
+                  <div>
+                    <dt>Available samples</dt>
+                    <dd>{roadStreetView?.available_sample_count ?? 0}</dd>
+                  </div>
+                  <div>
+                    <dt>Unavailable samples</dt>
+                    <dd>{roadStreetView?.unavailable_sample_count ?? 0}</dd>
+                  </div>
+                  <div><dt>Sample errors</dt><dd>{roadStreetView?.error_sample_count ?? 0}</dd></div>
+                  <div>
+                    <dt>Last metadata check</dt>
+                    <dd>
+                      {roadStreetView?.checked_at
+                        ? new Date(roadStreetView.checked_at).toLocaleString()
+                        : 'Not checked'}
+                    </dd>
+                  </div>
+                  <div><dt>Unique panoramas</dt><dd>{roadStreetView?.unique_panorama_count ?? 0}</dd></div>
+                </dl>
+                <div className="road-detail-actions">
+                  <button
+                    className="road-selection-button"
+                    disabled={selectionPending}
+                    onClick={toggleRoadSelection}
+                    type="button"
+                  >
+                    {selectionPending
+                      ? 'Updating...'
+                      : selectedRoad.properties.selected_for_analysis
+                        ? 'Remove from analysis streets'
+                        : 'Select for analysis'}
+                  </button>
+                  <button
+                    className="streetview-check-button"
+                    disabled={streetViewCheckPending}
+                    onClick={checkStreetViewMetadata}
+                    type="button"
+                  >
+                    {streetViewCheckPending ? 'Checking metadata...' : 'Check Street View'}
+                  </button>
+                </div>
+                <p className="road-selection-notice" aria-live="polite">
+                  {selectionNotice || streetViewCheckNotice || roadStreetView?.coverage_note}
+                </p>
+                <small>Independent reference: OpenStreetMap / ODbL</small>
+              </div>
+            ) : (
+              <div className="selected-feature-empty">
+                <strong>Select a road on the map</strong>
+                <p>Road attributes and representative Street View status will appear here.</p>
+              </div>
+            )}
+
+            <div className="reference-status-list">
+              <div><span>Parcel reference</span><strong>No parcel selected</strong></div>
+              <div><span>Building information</span><strong>Awaiting selection</strong></div>
+            </div>
+            <div className="evidence-list">
+              <div><span>AI observations</span><strong>Not analyzed</strong></div>
+              <div><span>Evidence</span><strong>Not available</strong></div>
+              <div><span>Match status</span><strong>Awaiting comparison</strong></div>
+            </div>
+          </section>
+
           <p className="inspector-footnote">
             The map combines the official boundary, independent-reference OpenStreetMap roads,
             and permitted interactive Google Street View. Representative metadata checks do not

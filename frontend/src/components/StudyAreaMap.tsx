@@ -132,6 +132,18 @@ function StudyAreaMap({
         } else {
           map.addSource('road-network', { type: 'geojson', data: roads })
           map.addLayer({
+            id: 'selected-analysis-corridors',
+            type: 'line',
+            source: 'road-network',
+            filter: ['==', ['get', 'selected_for_analysis'], true],
+            paint: {
+              'line-color': '#d5a21a',
+              'line-width': 2,
+              'line-opacity': 0.86,
+              'line-dasharray': [2, 2.5],
+            },
+          })
+          map.addLayer({
             id: 'road-network',
             type: 'line',
             source: 'road-network',
@@ -139,29 +151,27 @@ function StudyAreaMap({
               'line-color': [
                 'match',
                 ['get', 'streetview_status'],
-                'available', '#4285f4',
-                'partial', '#7baaf7',
+                'available', '#0b8ef3',
                 'unavailable', '#d93025',
-                '#aeb8b9',
+                '#000000',
               ],
               'line-width': [
                 'match',
                 ['get', 'streetview_status'],
                 'available', 4,
-                'partial', 3,
-                'unavailable', 3,
-                1.25,
+                'unavailable', 3.5,
+                10,
               ],
               'line-opacity': [
                 'match',
                 ['get', 'streetview_status'],
                 'available', 0.95,
-                'partial', 0.82,
-                'unavailable', 0.9,
-                0.48,
+                'unavailable', 0.94,
+                0,
               ],
             },
           })
+          map.moveLayer('selected-analysis-corridors')
           map.addSource('road-selection-highlight', {
             type: 'geojson',
             data: { type: 'FeatureCollection', features: [] },
@@ -298,14 +308,30 @@ function StudyAreaMap({
   return (
     <section className="map-preview" aria-label="Street Visuals 360 study-area and road map">
       <div className="map-toolbar">
-        <span>Study area and street network</span>
+        <span>Study area and Street View coverage</span>
         <div className="map-toolbar__status">
-          {summary && (
-            <span>{summary.selected_streets} selected / {summary.total_length_km.toFixed(2)} km</span>
-          )}
-          <span className="demo-pill">FarmWiseAI boundary + OSM roads</span>
+          <span className="demo-pill">OpenStreetMap basemap</span>
         </div>
       </div>
+      {summary && (
+        <div className="coverage-metrics" aria-label="Whole study-area road coverage">
+          <div>
+            <span>Total road length</span>
+            <strong>{summary.total_road_length_km.toFixed(2)} km</strong>
+            <small>{summary.total_road_count} OSM segments</small>
+          </div>
+          <div>
+            <span>Street View available</span>
+            <strong>{summary.streetview_available_length_km.toFixed(2)} km</strong>
+            <small>{summary.streetview_available_percentage.toFixed(1)}% verified</small>
+          </div>
+          <div>
+            <span>Street View not available</span>
+            <strong>{summary.streetview_unavailable_length_km.toFixed(2)} km</strong>
+            <small>{summary.streetview_unavailable_percentage.toFixed(1)}% confirmed</small>
+          </div>
+        </div>
+      )}
       <div className="map-canvas map-canvas--live">
         <div className="study-area-map" ref={mapContainer} />
 
@@ -343,10 +369,9 @@ function StudyAreaMap({
 
         <div className="study-area-legend" aria-label="Map legend">
           <span><i className="legend-boundary" aria-hidden="true" /> Official boundary</span>
-          <span><i className="legend-road" aria-hidden="true" /> OSM roads</span>
           <span><i className="legend-streetview" aria-hidden="true" /> Street View available</span>
-          <span><i className="legend-streetview-unavailable" aria-hidden="true" /> Street View unavailable</span>
-          <small>Status reflects representative API checks only.</small>
+          <span><i className="legend-streetview-unavailable" aria-hidden="true" /> Street View not available</span>
+          <small>Our overlay uses authorized representative metadata checks.</small>
         </div>
       </div>
     </section>

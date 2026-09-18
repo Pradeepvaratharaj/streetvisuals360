@@ -56,6 +56,28 @@ export type RoadSummary = {
   total_length_km: number
   minimum_target_km: number
   coverage_target_met: boolean
+  selected_length_km: number
+  total_road_count: number
+  total_road_length_km: number
+  streetview_available_length_km: number
+  streetview_unavailable_length_km: number
+  streetview_partial_length_km: number
+  streetview_unchecked_length_km: number
+  streetview_error_length_km: number
+  streetview_available_percentage: number
+  streetview_unavailable_percentage: number
+  streetview_partial_percentage: number
+  streetview_unchecked_percentage: number
+  streetview_error_percentage: number
+  checked_road_count: number
+  unchecked_road_count: number
+  verified_road_count: number
+  error_road_count: number
+  selected_named_corridor_count: number
+  selected_unnamed_segment_count: number
+  selected_unnamed_corridor_count: number
+  selected_logical_corridor_count: number
+  coverage_method: string
 }
 
 export type StreetViewSample = {
@@ -76,9 +98,13 @@ export type RoadStreetViewResult = {
   streetview_status: RoadProperties['streetview_status']
   sample_count: number
   metadata_requests?: number
+  cached_sample_count: number
+  available_sample_count: number
+  unavailable_sample_count: number
+  error_sample_count: number
   unique_panorama_count: number
   panorama_ids: string[]
-  checked_at?: string
+  checked_at?: string | null
   samples: StreetViewSample[]
   coverage_note: string
 }

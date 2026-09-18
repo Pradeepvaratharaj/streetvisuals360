@@ -76,20 +76,103 @@ def get_analysis_street_summary() -> dict:
                 """
                 SELECT
                     COUNT(*) FILTER (WHERE selected_for_analysis),
-                    COALESCE(SUM(length_m) FILTER (WHERE selected_for_analysis), 0)
+                    COALESCE(SUM(length_m) FILTER (WHERE selected_for_analysis), 0),
+                    COUNT(*),
+                    COALESCE(SUM(length_m), 0),
+                    COALESCE(SUM(length_m) FILTER (
+                        WHERE streetview_status = 'available'
+                    ), 0),
+                    COALESCE(SUM(length_m) FILTER (
+                        WHERE streetview_status = 'unavailable'
+                    ), 0),
+                    COALESCE(SUM(length_m) FILTER (
+                        WHERE streetview_status = 'partial'
+                    ), 0),
+                    COALESCE(SUM(length_m) FILTER (
+                        WHERE streetview_status = 'unchecked'
+                    ), 0),
+                    COALESCE(SUM(length_m) FILTER (
+                        WHERE streetview_status = 'error'
+                    ), 0),
+                    COUNT(*) FILTER (WHERE streetview_status <> 'unchecked'),
+                    COUNT(*) FILTER (WHERE streetview_status = 'unchecked'),
+                    COUNT(*) FILTER (
+                        WHERE streetview_status IN ('available', 'partial', 'unavailable')
+                    ),
+                    COUNT(*) FILTER (WHERE streetview_status = 'error'),
+                    COUNT(DISTINCT NULLIF(BTRIM(street_name), '')) FILTER (
+                        WHERE selected_for_analysis
+                    ),
+                    COUNT(*) FILTER (
+                        WHERE selected_for_analysis
+                          AND NULLIF(BTRIM(street_name), '') IS NULL
+                    )
                 FROM roads
                 """
             )
-            selected_streets, total_length_m = cursor.fetchone()
+            row = cursor.fetchone()
 
-    total_length_m = round(float(total_length_m), 2)
-    total_length_km = round(total_length_m / 1000, 3)
+            cursor.execute(
+                """
+                SELECT COALESCE(
+                    cardinality(
+                        ST_ClusterWithin(ST_Transform(geometry, 32643), 5)
+                    ),
+                    0
+                )
+                FROM roads
+                WHERE selected_for_analysis
+                  AND NULLIF(BTRIM(street_name), '') IS NULL
+                """
+            )
+            unnamed_corridors = cursor.fetchone()[0]
+
+    selected_streets = row[0]
+    selected_length_m = round(float(row[1]), 2)
+    selected_length_km = round(selected_length_m / 1000, 3)
+    total_road_length_m = round(float(row[3]), 2)
+
+    def kilometres(value: object) -> float:
+        return round(float(value) / 1000, 3)
+
+    def percentage(value: object) -> float:
+        if total_road_length_m <= 0:
+            return 0.0
+        return round(float(value) / total_road_length_m * 100, 1)
+
+    named_corridors = row[13]
     return {
+        # Existing fields are retained for current clients.
         "selected_streets": selected_streets,
-        "total_length_m": total_length_m,
-        "total_length_km": total_length_km,
+        "total_length_m": selected_length_m,
+        "total_length_km": selected_length_km,
         "minimum_target_km": MINIMUM_TARGET_KM,
-        "coverage_target_met": total_length_km >= MINIMUM_TARGET_KM,
+        "coverage_target_met": selected_length_km >= MINIMUM_TARGET_KM,
+        "selected_length_km": selected_length_km,
+        "total_road_count": row[2],
+        "total_road_length_km": kilometres(row[3]),
+        "streetview_available_length_km": kilometres(row[4]),
+        "streetview_unavailable_length_km": kilometres(row[5]),
+        "streetview_partial_length_km": kilometres(row[6]),
+        "streetview_unchecked_length_km": kilometres(row[7]),
+        "streetview_error_length_km": kilometres(row[8]),
+        "streetview_available_percentage": percentage(row[4]),
+        "streetview_unavailable_percentage": percentage(row[5]),
+        "streetview_partial_percentage": percentage(row[6]),
+        "streetview_unchecked_percentage": percentage(row[7]),
+        "streetview_error_percentage": percentage(row[8]),
+        "checked_road_count": row[9],
+        "unchecked_road_count": row[10],
+        "verified_road_count": row[11],
+        "error_road_count": row[12],
+        "selected_named_corridor_count": named_corridors,
+        "selected_unnamed_segment_count": row[14],
+        "selected_unnamed_corridor_count": unnamed_corridors,
+        "selected_logical_corridor_count": named_corridors + unnamed_corridors,
+        "coverage_method": (
+            "Whole road length is assigned only to its verified road status; "
+            "partial roads remain separate and are not counted as fully available."
+        ),
     }
 
 

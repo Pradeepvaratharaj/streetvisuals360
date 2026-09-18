@@ -7,6 +7,7 @@ from services.streetview_service import (
     check_road_streetview,
     get_road_streetview,
     get_streetview_summary,
+    preview_coverage_samples,
     preview_road_samples,
 )
 
@@ -24,6 +25,17 @@ def _service_unavailable(error: Exception) -> HTTPException:
 def streetview_summary():
     try:
         return get_streetview_summary()
+    except (psycopg.Error, OSError, ValueError) as error:
+        raise _service_unavailable(error) from error
+
+
+@router.get("/coverage-preview")
+def coverage_preview(
+    spacing_m: float = Query(default=100, ge=25, le=500),
+):
+    """Estimate whole-area metadata usage without making Google requests."""
+    try:
+        return preview_coverage_samples(spacing_m)
     except (psycopg.Error, OSError, ValueError) as error:
         raise _service_unavailable(error) from error
 

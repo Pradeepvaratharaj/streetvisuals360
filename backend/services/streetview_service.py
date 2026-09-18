@@ -197,14 +197,12 @@ def generate_road_sample_points(road_id: int, spacing_m: float) -> list[dict]:
     with get_database_connection() as connection:
         with connection.cursor() as cursor:
             cursor.execute(
-                "SELECT selected_for_analysis FROM roads WHERE id = %s",
+                "SELECT 1 FROM roads WHERE id = %s",
                 (road_id,),
             )
             road = cursor.fetchone()
             if road is None:
                 raise StreetViewRoadError("Road not found")
-            if not road[0]:
-                raise StreetViewRoadError("Road is not selected for analysis")
 
             cursor.execute(
                 """
@@ -280,12 +278,169 @@ def generate_road_sample_points(road_id: int, spacing_m: float) -> list[dict]:
 
 def preview_road_samples(road_id: int, spacing_m: float) -> dict:
     samples = generate_road_sample_points(road_id, spacing_m)
+    cached_by_location = _get_cached_samples(road_id)
+    cached_count = sum(
+        (
+            round(sample["latitude"], 6),
+            round(sample["longitude"], 6),
+        ) in cached_by_location
+        for sample in samples
+    )
     return {
         "road_id": road_id,
         "spacing_m": spacing_m,
         "sample_count": len(samples),
-        "estimated_metadata_requests": len(samples),
+        "cached_sample_count": cached_count,
+        "estimated_metadata_requests": len(samples) - cached_count,
         "samples": samples,
+    }
+
+
+def preview_coverage_samples(spacing_m: float) -> dict:
+    """Estimate whole-area sampling without contacting Google."""
+    if not 25 <= spacing_m <= 500:
+        raise ValueError("Sample spacing must be between 25 and 500 metres")
+
+    with get_database_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                WITH components AS (
+                    SELECT
+                        road.id AS road_id,
+                        dump.path AS component_path,
+                        dump.geom::geometry(LineString, 4326) AS geometry
+                    FROM roads AS road
+                    CROSS JOIN LATERAL ST_Dump(road.geometry) AS dump
+                ),
+                measured AS (
+                    SELECT
+                        road_id,
+                        component_path,
+                        geometry,
+                        ST_Length(geometry::geography) AS length_m
+                    FROM components
+                ),
+                raw_samples AS (
+                    SELECT
+                        road_id,
+                        component_path,
+                        step,
+                        ST_LineInterpolatePoint(
+                            geometry,
+                            LEAST((step * %s) / NULLIF(length_m, 0), 1.0)
+                        ) AS geometry
+                    FROM measured
+                    CROSS JOIN LATERAL generate_series(
+                        0,
+                        GREATEST(CEIL(length_m / %s)::integer, 1)
+                    ) AS step
+                ),
+                points AS (
+                    SELECT DISTINCT ON (
+                        road_id,
+                        ROUND(ST_X(geometry)::numeric, 6),
+                        ROUND(ST_Y(geometry)::numeric, 6)
+                    )
+                        road_id,
+                        geometry
+                    FROM raw_samples
+                    ORDER BY
+                        road_id,
+                        ROUND(ST_X(geometry)::numeric, 6),
+                        ROUND(ST_Y(geometry)::numeric, 6),
+                        component_path,
+                        step
+                ),
+                per_road AS (
+                    SELECT road_id, COUNT(*) AS sample_count
+                    FROM points
+                    GROUP BY road_id
+                )
+                SELECT
+                    (SELECT COUNT(*) FROM roads),
+                    COUNT(*),
+                    COUNT(*) FILTER (
+                        WHERE EXISTS (
+                            SELECT 1
+                            FROM streetview_samples AS sample
+                            WHERE sample.road_id = points.road_id
+                              AND sample.availability IN ('available', 'unavailable')
+                              AND ROUND(ST_X(sample.sample_geometry)::numeric, 6)
+                                  = ROUND(ST_X(points.geometry)::numeric, 6)
+                              AND ROUND(ST_Y(sample.sample_geometry)::numeric, 6)
+                                  = ROUND(ST_Y(points.geometry)::numeric, 6)
+                        )
+                    ),
+                    COALESCE((SELECT MAX(sample_count) FROM per_road), 0),
+                    COALESCE((
+                        SELECT COUNT(*)
+                        FROM per_road
+                        WHERE sample_count > %s
+                    ), 0)
+                FROM points
+                """,
+                (spacing_m, spacing_m, MAX_SAMPLES_PER_ROAD),
+            )
+            row = cursor.fetchone()
+
+    cached_samples = row[2]
+    return {
+        "total_road_count": row[0],
+        "spacing_m": spacing_m,
+        "estimated_sample_count": row[1],
+        "cached_sample_count": cached_samples,
+        "estimated_new_metadata_requests": row[1] - cached_samples,
+        "maximum_samples_for_one_road": row[3],
+        "roads_exceeding_per_road_limit": row[4],
+        "per_road_request_limit": MAX_SAMPLES_PER_ROAD,
+        "requests_made": 0,
+    }
+
+
+def _get_cached_samples(road_id: int) -> dict[tuple[float, float], dict]:
+    with get_database_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT
+                    ST_Y(sample_geometry),
+                    ST_X(sample_geometry),
+                    panorama_id,
+                    CASE WHEN panorama_geometry IS NULL
+                        THEN NULL ELSE ST_Y(panorama_geometry) END,
+                    CASE WHEN panorama_geometry IS NULL
+                        THEN NULL ELSE ST_X(panorama_geometry) END,
+                    imagery_date,
+                    availability,
+                    status_detail,
+                    checked_at
+                FROM streetview_samples
+                WHERE road_id = %s
+                  AND availability IN ('available', 'unavailable')
+                """,
+                (road_id,),
+            )
+            rows = cursor.fetchall()
+
+    return {
+        (round(float(row[0]), 6), round(float(row[1]), 6)): {
+            "latitude": float(row[0]),
+            "longitude": float(row[1]),
+            "panorama_id": row[2],
+            "panorama_latitude": (
+                float(row[3]) if row[3] is not None else None
+            ),
+            "panorama_longitude": (
+                float(row[4]) if row[4] is not None else None
+            ),
+            "imagery_date": row[5],
+            "availability": row[6],
+            "status_detail": row[7],
+            "checked_at": row[8],
+            "cached": True,
+        }
+        for row in rows
     }
 
 
@@ -308,21 +463,39 @@ def check_road_streetview(
 ) -> dict:
     samples = generate_road_sample_points(road_id, spacing_m)
     checked_at = datetime.now(timezone.utc)
+    cached_by_location = _get_cached_samples(road_id)
     results = []
+    new_results = []
 
     for sample in samples:
+        cache_key = (
+            round(sample["latitude"], 6),
+            round(sample["longitude"], 6),
+        )
+        cached = cached_by_location.get(cache_key)
+        if cached:
+            results.append({**sample, **cached})
+            continue
+
         metadata = check_streetview_metadata(
             sample["latitude"],
             sample["longitude"],
             radius_m,
         )
-        results.append({**sample, **metadata})
+        result = {
+            **sample,
+            **metadata,
+            "checked_at": checked_at,
+            "cached": False,
+        }
+        results.append(result)
+        new_results.append(result)
 
     road_status = _derive_road_status(results)
 
     with get_database_connection() as connection:
         with connection.cursor() as cursor:
-            for result in results:
+            for result in new_results:
                 panorama_longitude = result.get("panorama_longitude")
                 panorama_latitude = result.get("panorama_latitude")
                 cursor.execute(
@@ -396,16 +569,31 @@ def check_road_streetview(
             if result.get("panorama_id")
         }
     )
+    available_samples = sum(
+        result["availability"] == "available" for result in results
+    )
+    unavailable_samples = sum(
+        result["availability"] == "unavailable" for result in results
+    )
+    error_samples = sum(result["availability"] == "error" for result in results)
+    latest_check = max(
+        (result["checked_at"] for result in results if result.get("checked_at")),
+        default=checked_at,
+    )
     return {
         "road_id": road_id,
         "streetview_status": road_status,
         "spacing_m": spacing_m,
         "search_radius_m": radius_m,
         "sample_count": len(samples),
-        "metadata_requests": len(samples),
+        "metadata_requests": len(new_results),
+        "cached_sample_count": len(samples) - len(new_results),
+        "available_sample_count": available_samples,
+        "unavailable_sample_count": unavailable_samples,
+        "error_sample_count": error_samples,
         "unique_panorama_count": len(panorama_ids),
         "panorama_ids": panorama_ids,
-        "checked_at": checked_at.isoformat(),
+        "checked_at": latest_check.isoformat(),
         "samples": results,
         "coverage_note": "Status is based on representative metadata samples, not complete Google coverage.",
     }
@@ -450,12 +638,20 @@ def get_road_streetview(road_id: int) -> dict | None:
             rows = cursor.fetchall()
 
     panorama_ids = sorted({row[3] for row in rows if row[3]})
+    available_samples = sum(row[7] == "available" for row in rows)
+    unavailable_samples = sum(row[7] == "unavailable" for row in rows)
+    error_samples = sum(row[7] == "error" for row in rows)
     return {
         "road_id": road[0],
         "streetview_status": road[1],
         "sample_count": len(rows),
+        "cached_sample_count": len(rows),
+        "available_sample_count": available_samples,
+        "unavailable_sample_count": unavailable_samples,
+        "error_sample_count": error_samples,
         "unique_panorama_count": len(panorama_ids),
         "panorama_ids": panorama_ids,
+        "checked_at": max((row[9] for row in rows), default=None),
         "samples": [
             {
                 "sample_index": row[0],

@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import Brand from './Brand'
 import SearchPanel from './SearchPanel'
 import logo from '../assets/street-visuals-360-logo.png'
@@ -46,12 +47,30 @@ const features = [
 ]
 
 const workflow = [
-  'Google Street View',
-  'Computer Vision / OCR',
-  'Geographic Association',
-  'Parcel / Reference Records',
-  'Match / Discrepancy Analysis',
-  'GIS Intelligence',
+  {
+    title: 'Discover & Select',
+    detail: 'Choose an area, road, location, or supported property reference.',
+  },
+  {
+    title: 'Map Geographic Context',
+    detail: 'Connect the official study area with Google Maps and OSM/PostGIS roads.',
+  },
+  {
+    title: 'Access Street View',
+    detail: 'Check availability and open permitted interactive street-level context.',
+  },
+  {
+    title: 'Analyze On Demand',
+    detail: 'Planned vision and OCR workflows will create clearly labeled observations.',
+  },
+  {
+    title: 'Compare References',
+    detail: 'Relate observations to available parcel or reference records without assumptions.',
+  },
+  {
+    title: 'Review Intelligence',
+    detail: 'Explore map results, evidence, match status, and items requiring human review.',
+  },
 ]
 
 const useCases = [
@@ -63,6 +82,27 @@ const useCases = [
 ]
 
 function LandingPage({ onLaunch }: LandingPageProps) {
+  useEffect(() => {
+    const targetId = window.location.hash
+    if (!['#home', '#features', '#about'].includes(targetId)) return
+
+    let restoreFrame = 0
+    const frame = window.requestAnimationFrame(() => {
+      const target = document.querySelector(targetId)
+      if (!target) return
+      const previousBehavior = document.documentElement.style.scrollBehavior
+      document.documentElement.style.scrollBehavior = 'auto'
+      target.scrollIntoView()
+      restoreFrame = window.requestAnimationFrame(() => {
+        document.documentElement.style.scrollBehavior = previousBehavior
+      })
+    })
+    return () => {
+      window.cancelAnimationFrame(frame)
+      window.cancelAnimationFrame(restoreFrame)
+    }
+  }, [])
+
   return (
     <div className="landing-page">
       <header className="site-header">
@@ -75,7 +115,8 @@ function LandingPage({ onLaunch }: LandingPageProps) {
           <a href="#about">About</a>
         </nav>
         <button className="button button--small" onClick={onLaunch} type="button">
-          Launch Platform <span aria-hidden="true">↗</span>
+          Launch<span className="button-label-wide"> Platform</span>
+          <span aria-hidden="true">↗</span>
         </button>
       </header>
 
@@ -95,11 +136,6 @@ function LandingPage({ onLaunch }: LandingPageProps) {
                   Launch Street Visuals 360 <span aria-hidden="true">→</span>
                 </button>
                 <a className="text-link" href="#features">Explore capabilities ↓</a>
-              </div>
-              <div className="hero-tags" aria-label="Platform areas">
-                <span>Street View context</span>
-                <span>GeoAI</span>
-                <span>GIS intelligence</span>
               </div>
             </div>
 
@@ -152,7 +188,6 @@ function LandingPage({ onLaunch }: LandingPageProps) {
                   </div>
                   <h3>{feature.title}</h3>
                   <p>{feature.description}</p>
-                  <span className="planned-label">Planned capability</span>
                 </article>
               ))}
             </div>
@@ -171,17 +206,35 @@ function LandingPage({ onLaunch }: LandingPageProps) {
               </p>
             </div>
 
-            <div className="workflow" aria-label="Street Visuals 360 workflow">
-              {workflow.map((step, index) => (
-                <div className="workflow-step" key={step}>
-                  <span>{String(index + 1).padStart(2, '0')}</span>
-                  <strong>{step}</strong>
-                  {index < workflow.length - 1 && <b aria-hidden="true">→</b>}
+            <div className="about-workflow-layout">
+              <div className="workflow" aria-label="Street Visuals 360 workflow">
+                {workflow.map((step, index) => (
+                  <div className="workflow-step" key={step.title}>
+                    <span>{String(index + 1).padStart(2, '0')}</span>
+                    <div>
+                      <strong>{step.title}</strong>
+                      <small>{step.detail}</small>
+                    </div>
+                    {index < workflow.length - 1 && <b aria-hidden="true">→</b>}
+                  </div>
+                ))}
+              </div>
+
+              <figure className="workflow-visual">
+                <div className="workflow-visual__grid" aria-hidden="true">
+                  <span className="workflow-visual__road" />
+                  <span className="workflow-visual__pin">01</span>
+                  <span className="workflow-visual__pin workflow-visual__pin--two">02</span>
+                  <img src={logo} alt="" />
                 </div>
-              ))}
+                <figcaption>
+                  <strong>Street context becomes geographic evidence.</strong>
+                  <span>Official boundary · OSM roads · permitted Street View</span>
+                </figcaption>
+              </figure>
             </div>
 
-            <div className="about-grid">
+            <div className="about-use-cases">
               <div className="use-cases">
                 <span className="section-kicker">Use cases</span>
                 <ul>
@@ -190,24 +243,16 @@ function LandingPage({ onLaunch }: LandingPageProps) {
                   ))}
                 </ul>
               </div>
-              <aside className="data-boundary">
-                <span className="boundary-icon" aria-hidden="true">◎</span>
-                <div>
-                  <span className="section-kicker">A clear data boundary</span>
-                  <h3>Observation is not official fact.</h3>
-                  <p>
-                    AI-derived estimates will be labeled separately from official or
-                    reference records. Potential discrepancies are prompts for human
-                    investigation—not automatic declarations of error.
-                  </p>
-                </div>
-              </aside>
             </div>
 
             <footer className="site-footer">
-              <Brand compact />
-              <p>Street-level context. Structured intelligence. Human review.</p>
-              <button className="text-link" onClick={onLaunch} type="button">Open platform preview →</button>
+              <p className="site-footer__quote">“See the street.<br />Understand the city.”</p>
+              <div className="site-footer__logo">
+                <img src={logo} alt="Street Visuals 360" />
+              </div>
+              <button className="button button--primary" onClick={onLaunch} type="button">
+                Launch Preview <span aria-hidden="true">→</span>
+              </button>
             </footer>
           </div>
         </section>

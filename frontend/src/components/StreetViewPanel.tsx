@@ -16,6 +16,7 @@ function StreetViewPanel({ road, location }: StreetViewPanelProps) {
   const serviceRef = useRef<google.maps.StreetViewService | null>(null)
   const [viewerState, setViewerState] = useState<ViewerState>('idle')
   const [imageryDate, setImageryDate] = useState<string | null>(null)
+  const [collapsed, setCollapsed] = useState(false)
 
   useEffect(() => {
     if (!road || !location || !panoramaContainer.current) {
@@ -25,11 +26,16 @@ function StreetViewPanel({ road, location }: StreetViewPanelProps) {
       return
     }
 
+    if (road.properties.streetview_status === 'unavailable') {
+      panoramaRef.current?.setVisible(false)
+      return
+    }
+
     let active = true
-    setViewerState('loading')
-    setImageryDate(null)
 
     const openPanorama = async () => {
+      setViewerState('loading')
+      setImageryDate(null)
       try {
         const { streetView } = await loadGoogleMapLibraries()
         if (!active || !panoramaContainer.current) return
@@ -87,27 +93,49 @@ function StreetViewPanel({ road, location }: StreetViewPanelProps) {
     }
   }, [location, road])
 
+  const displayState: ViewerState = road?.properties.streetview_status === 'unavailable'
+    ? 'unavailable'
+    : viewerState
+
   return (
-    <section className="streetview-panel" aria-label="Interactive Google Street View">
+    <section
+      className={`streetview-panel streetview-panel--${displayState}${collapsed ? ' is-collapsed' : ''}`}
+      aria-label="Interactive Google Street View"
+    >
       <div className="streetview-panel__heading">
         <span>Interactive Street View</span>
-        <small>{imageryDate ? `Imagery ${imageryDate}` : 'Google Maps Platform'}</small>
+        <div>
+          <small>
+            {displayState === 'available' && imageryDate
+              ? `Imagery ${imageryDate}`
+              : 'Google Maps Platform'}
+          </small>
+          {road && location && (
+            <button
+              aria-expanded={!collapsed}
+              onClick={() => setCollapsed((current) => !current)}
+              type="button"
+            >
+              {collapsed ? 'Expand' : 'Collapse'}
+            </button>
+          )}
+        </div>
       </div>
       <div className="streetview-panorama" ref={panoramaContainer} />
-      {viewerState !== 'available' && (
-        <div className={`streetview-panel__state streetview-panel__state--${viewerState}`}>
+      {displayState !== 'available' && (
+        <div className={`streetview-panel__state streetview-panel__state--${displayState}`}>
           <strong>
-            {viewerState === 'idle' && 'Select a road on the map'}
-            {viewerState === 'loading' && 'Finding nearby Street View...'}
-            {viewerState === 'unavailable' && 'Street View unavailable here'}
-            {viewerState === 'error' && 'Street View could not load'}
+            {displayState === 'idle' && 'Select a road on the map'}
+            {displayState === 'loading' && 'Finding nearby Street View...'}
+            {displayState === 'unavailable' && 'No verified Street View panorama'}
+            {displayState === 'error' && 'Street View could not load'}
           </strong>
           <p>
-            {viewerState === 'idle'
+            {displayState === 'idle'
               ? 'A road click opens permitted interactive Street View context.'
-              : viewerState === 'unavailable'
-                ? 'No panorama was returned within 50 metres of the clicked location.'
-                : viewerState === 'error'
+              : displayState === 'unavailable'
+                ? 'No verified Street View panorama is available near this location.'
+                : displayState === 'error'
                   ? 'Check the Maps JavaScript API key restrictions and network connection.'
                   : 'This request does not download or store Street View imagery.'}
           </p>

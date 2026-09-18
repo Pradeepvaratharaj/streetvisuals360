@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   fetchRoads,
   fetchRoadSummary,
@@ -20,6 +20,19 @@ type GoogleStudyAreaMapProps = {
   onRoadSelect: (road: RoadFeature | null, location: RoadClickLocation | null) => void
   onSummaryLoad: (summary: RoadSummary | null) => void
   dataRevision: number
+  streetViewPanel?: ReactNode
+}
+
+type LayerVisibility = {
+  studyArea: boolean
+  roads: boolean
+  streetView: boolean
+}
+
+const INITIAL_LAYERS: LayerVisibility = {
+  studyArea: true,
+  roads: true,
+  streetView: true,
 }
 
 function extendBounds(
@@ -51,27 +64,37 @@ function addOsmAttribution(map: google.maps.Map): void {
   map.controls[google.maps.ControlPosition.BOTTOM_LEFT].push(attribution)
 }
 
-function roadStyle(feature: google.maps.Data.Feature): google.maps.Data.StyleOptions {
+function roadStyle(
+  feature: google.maps.Data.Feature,
+  layers: LayerVisibility,
+): google.maps.Data.StyleOptions {
   const status = feature.getProperty('streetview_status')
-  if (status === 'available') {
-    return { strokeColor: '#4285f4', strokeOpacity: 0.95, strokeWeight: 4, zIndex: 4 }
+  if (layers.streetView && status === 'available') {
+    return { strokeColor: '#0b8ef3', strokeOpacity: 0.96, strokeWeight: 4, zIndex: 4 }
   }
-  if (status === 'partial') {
-    return { strokeColor: '#7baaf7', strokeOpacity: 0.82, strokeWeight: 3, zIndex: 3 }
+  if (layers.streetView && status === 'unavailable') {
+    return { strokeColor: '#d93025', strokeOpacity: 0.94, strokeWeight: 3.5, zIndex: 4 }
   }
-  if (status === 'unavailable') {
-    return { strokeColor: '#d93025', strokeOpacity: 0.9, strokeWeight: 3, zIndex: 3 }
+  if (layers.streetView) {
+    return { strokeColor: '#000000', strokeOpacity: 0, strokeWeight: 10, zIndex: 1 }
   }
-  return { strokeColor: '#aeb8b9', strokeOpacity: 0.48, strokeWeight: 1.25, zIndex: 1 }
+  if (layers.roads) {
+    return { strokeColor: '#b4bfc1', strokeOpacity: 0.62, strokeWeight: 1.5, zIndex: 3 }
+  }
+  return { visible: false }
 }
 
 function GoogleStudyAreaMap({
   onRoadSelect,
   onSummaryLoad,
   dataRevision,
+  streetViewPanel,
 }: GoogleStudyAreaMapProps) {
   const mapContainer = useRef<HTMLDivElement>(null)
+  const mapRef = useRef<google.maps.Map | null>(null)
+  const boundaryLayerRef = useRef<google.maps.Data | null>(null)
   const roadLayerRef = useRef<google.maps.Data | null>(null)
+  const analysisCorridorLinesRef = useRef<google.maps.Polyline[]>([])
   const reloadRoadsRef = useRef<(() => Promise<void>) | null>(null)
   const onRoadSelectRef = useRef(onRoadSelect)
   const onSummaryLoadRef = useRef(onSummaryLoad)
@@ -80,6 +103,7 @@ function GoogleStudyAreaMap({
   const [message, setMessage] = useState('Loading Google Maps and official study area...')
   const [metadata, setMetadata] = useState<StudyAreaProperties | null>(null)
   const [summary, setSummary] = useState<RoadSummary | null>(null)
+  const [layers, setLayers] = useState<LayerVisibility>(INITIAL_LAYERS)
 
   useEffect(() => {
     onRoadSelectRef.current = onRoadSelect
@@ -89,6 +113,12 @@ function GoogleStudyAreaMap({
   useEffect(() => {
     if (dataRevision > 0) void reloadRoadsRef.current?.()
   }, [dataRevision])
+
+  useEffect(() => {
+    boundaryLayerRef.current?.setMap(layers.studyArea ? mapRef.current : null)
+    roadLayerRef.current?.revertStyle()
+    roadLayerRef.current?.setStyle((feature) => roadStyle(feature, layers))
+  }, [layers])
 
   useEffect(() => {
     if (!mapContainer.current) return
@@ -123,9 +153,11 @@ function GoogleStudyAreaMap({
           zoomControl: true,
           clickableIcons: false,
         })
+        mapRef.current = map
         addOsmAttribution(map)
 
         const boundaryLayer = new google.maps.Data({ map })
+        boundaryLayerRef.current = boundaryLayer
         boundaryLayer.addGeoJson(studyArea as object)
         boundaryLayer.setStyle({
           fillColor: '#2b8a70',
@@ -144,7 +176,7 @@ function GoogleStudyAreaMap({
         map.fitBounds(bounds, 52)
 
         const roadLayer = new google.maps.Data({ map })
-        roadLayer.setStyle(roadStyle)
+        roadLayer.setStyle((feature) => roadStyle(feature, INITIAL_LAYERS))
         roadLayerRef.current = roadLayer
 
         const loadRoads = async () => {
@@ -158,6 +190,32 @@ function GoogleStudyAreaMap({
 
             roadLayerRef.current.forEach((feature) => roadLayerRef.current?.remove(feature))
             roadLayerRef.current.addGeoJson(roads as object)
+            analysisCorridorLinesRef.current.forEach((line) => line.setMap(null))
+            analysisCorridorLinesRef.current = roads.features
+              .filter((feature) => feature.properties.selected_for_analysis)
+              .flatMap((feature) => feature.geometry.coordinates.map((coordinates) => (
+                new google.maps.Polyline({
+                  map,
+                  path: coordinates.map(([longitude, latitude]) => ({
+                    lat: latitude,
+                    lng: longitude,
+                  })),
+                  clickable: false,
+                  strokeOpacity: 0,
+                  zIndex: 5,
+                  icons: [{
+                    icon: {
+                      path: 'M 0,-1 0,1',
+                      strokeColor: '#c99312',
+                      strokeOpacity: 0.86,
+                      strokeWeight: 1.25,
+                      scale: 2.2,
+                    },
+                    offset: '0',
+                    repeat: '13px',
+                  }],
+                })
+              )))
             roadsById = new globalThis.Map(
               roads.features.map((feature) => [feature.properties.id, feature]),
             )
@@ -218,24 +276,85 @@ function GoogleStudyAreaMap({
       abortController.abort()
       listeners.forEach((listener) => listener.remove())
       reloadRoadsRef.current = null
+      boundaryLayerRef.current?.setMap(null)
+      boundaryLayerRef.current = null
       roadLayerRef.current?.setMap(null)
       roadLayerRef.current = null
+      analysisCorridorLinesRef.current.forEach((line) => line.setMap(null))
+      analysisCorridorLinesRef.current = []
+      mapRef.current = null
     }
   }, [])
 
   return (
     <section className="map-preview" aria-label="Google map with official study area and OSM roads">
       <div className="map-toolbar">
-        <span>Study area and Street View readiness</span>
+        <span>Study area and Street View coverage</span>
         <div className="map-toolbar__status">
-          {summary && (
-            <span>{summary.selected_streets} selected / {summary.total_length_km.toFixed(2)} km</span>
-          )}
-          <span className="demo-pill">Google basemap + OSM analysis</span>
+          <span className="demo-pill">Google basemap</span>
         </div>
       </div>
+      {summary && (
+        <div className="coverage-metrics" aria-label="Whole study-area road coverage">
+          <div>
+            <span>Total road length</span>
+            <strong>{summary.total_road_length_km.toFixed(2)} km</strong>
+            <small>{summary.total_road_count} OSM segments</small>
+          </div>
+          <div>
+            <span>Street View available</span>
+            <strong>{summary.streetview_available_length_km.toFixed(2)} km</strong>
+            <small>{summary.streetview_available_percentage.toFixed(1)}% verified</small>
+          </div>
+          <div>
+            <span>Street View not available</span>
+            <strong>{summary.streetview_unavailable_length_km.toFixed(2)} km</strong>
+            <small>{summary.streetview_unavailable_percentage.toFixed(1)}% confirmed</small>
+          </div>
+        </div>
+      )}
       <div className="map-canvas google-map-canvas">
         <div className="google-study-area-map" ref={mapContainer} />
+
+        <div className="map-layer-control" aria-label="Map layers">
+          <strong>Layers</strong>
+          <label>
+            <input
+              checked={layers.studyArea}
+              onChange={(event) => setLayers((current) => ({
+                ...current,
+                studyArea: event.target.checked,
+              }))}
+              type="checkbox"
+            />
+            Study area
+          </label>
+          <label>
+            <input
+              checked={layers.roads}
+              onChange={(event) => setLayers((current) => ({
+                ...current,
+                roads: event.target.checked,
+              }))}
+              type="checkbox"
+            />
+            Road network
+          </label>
+          <label>
+            <input
+              checked={layers.streetView}
+              onChange={(event) => setLayers((current) => ({
+                ...current,
+                streetView: event.target.checked,
+              }))}
+              type="checkbox"
+            />
+            Street View
+          </label>
+          <label className="is-disabled">
+            <input disabled type="checkbox" /> Parcels
+          </label>
+        </div>
 
         {mapState !== 'ready' && (
           <div className={`map-state map-state--${mapState}`} role="status">
@@ -266,11 +385,14 @@ function GoogleStudyAreaMap({
 
         <div className="study-area-legend" aria-label="Map legend">
           <span><i className="legend-boundary" aria-hidden="true" /> Official study area</span>
-          <span><i className="legend-road" aria-hidden="true" /> Road network</span>
           <span><i className="legend-streetview" aria-hidden="true" /> Street View available</span>
-          <span><i className="legend-streetview-unavailable" aria-hidden="true" /> Street View unavailable</span>
-          <small>Status reflects representative API checks only.</small>
+          <span><i className="legend-streetview-unavailable" aria-hidden="true" /> Street View not available</span>
+          <small>Our overlay uses authorized representative metadata checks.</small>
         </div>
+
+        {streetViewPanel && (
+          <div className="map-streetview-window">{streetViewPanel}</div>
+        )}
       </div>
     </section>
   )
