@@ -256,8 +256,8 @@ function StudyAreaMap({
           type: 'fill',
           source: 'official-study-area',
           paint: {
-            'fill-color': '#2b8a70',
-            'fill-opacity': 0.14,
+            'fill-color': '#60a5fa',
+            'fill-opacity': 0.12,
           },
         })
 
@@ -269,8 +269,8 @@ function StudyAreaMap({
           type: 'line',
           source: 'official-study-area',
           paint: {
-            'line-color': '#075c50',
-            'line-width': 3,
+            'line-color': '#2563eb',
+            'line-width': 3.25,
           },
         })
 

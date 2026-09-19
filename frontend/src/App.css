@@ -1328,8 +1328,8 @@
   display: inline-block;
   width: 18px;
   height: 11px;
-  border: 2px solid #075c50;
-  background: rgba(43, 138, 112, 0.2);
+  border: 2px solid #2563eb;
+  background: rgba(96, 165, 250, 0.2);
 }
 
 .study-area-legend .legend-road-network,
@@ -2347,6 +2347,394 @@
 .intelligence-workspace .road-detail-card h3 { margin-bottom: 9px; font-size: 0.84rem; }
 .intelligence-workspace .road-detail-card dl div { min-height: 28px; }
 .intelligence-workspace .inspector-footnote { margin-top: 15px; }
+
+.simplified-workspace-query {
+  padding-top: 15px;
+}
+
+.primary-module-grid {
+  padding: 10px 12px;
+  border-bottom: 1px solid #d8e2dc;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  background: #f7faf8;
+}
+
+.primary-module-grid > button {
+  min-width: 0;
+  min-height: 116px;
+  border: 1px solid #c9ded3;
+  border-radius: 12px;
+  padding: 11px;
+  display: flex;
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 8px;
+  color: #315c51;
+  text-align: left;
+  background: #edf6f1;
+  box-shadow: 0 4px 12px rgba(28, 77, 63, 0.05);
+  transition: border-color 130ms ease, box-shadow 130ms ease, background-color 130ms ease;
+}
+
+.primary-module-grid > button:hover {
+  border-color: #8fbba9;
+  background: #e7f2ec;
+  box-shadow: 0 7px 17px rgba(28, 77, 63, 0.09);
+}
+
+.primary-module-grid > button.is-active {
+  border-color: #43866f;
+  background: #e1f0e8;
+  box-shadow: 0 0 0 2px rgba(67, 134, 111, 0.12), 0 7px 17px rgba(28, 77, 63, 0.08);
+}
+
+.primary-module-grid > button > span {
+  width: 35px;
+  height: 35px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  color: #34715e;
+  background: rgba(255, 255, 255, 0.78);
+}
+
+.primary-module-grid svg { width: 25px; height: 25px; }
+.primary-module-grid button div { min-width: 0; display: grid; gap: 4px; }
+.primary-module-grid button strong { color: #204f44; font-size: 0.66rem; line-height: 1.25; text-transform: uppercase; }
+.primary-module-grid button small { color: #668078; font-size: 0.54rem; line-height: 1.35; }
+
+.simplified-workspace-scroll {
+  padding-top: 16px;
+  container-type: inline-size;
+}
+
+.domain-intro {
+  margin-bottom: 15px;
+}
+
+.domain-intro span {
+  color: #204c43;
+  font-size: 0.88rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  text-transform: uppercase;
+}
+
+.domain-intro p {
+  margin: 4px 0 0;
+  color: #73847f;
+  font-size: 0.62rem;
+  line-height: 1.45;
+}
+
+.visual-analysis-section > h2,
+.secondary-analysis-section > h2,
+.property-matching-section h2,
+.embedded-dashboard header > span {
+  margin: 0;
+  color: #344e52;
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
+}
+
+.visual-card-grid {
+  margin-top: 9px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.visual-card-grid button {
+  min-width: 0;
+  min-height: 88px;
+  border: 1px solid #dce6e0;
+  border-radius: 10px;
+  padding: 0;
+  overflow: hidden;
+  color: #42645a;
+  text-align: left;
+  background: #fff;
+  box-shadow: 0 3px 9px rgba(10, 41, 48, 0.035);
+}
+
+.visual-card-grid button > span {
+  min-height: 54px;
+  display: grid;
+  place-items: center;
+  color: #4f8172;
+  background: #edf5f0;
+}
+
+.visual-card-grid button svg {
+  width: 36px;
+  height: 36px;
+}
+
+.visual-card-grid button strong {
+  min-height: 31px;
+  padding: 5px 7px;
+  display: flex;
+  align-items: center;
+  color: #40575b;
+  font-size: 0.54rem;
+  line-height: 1.25;
+}
+
+.visual-card-grid button:hover {
+  border-color: #9fc5b5;
+  box-shadow: 0 7px 16px rgba(10, 41, 48, 0.07);
+}
+
+.visual-card-grid button.is-active {
+  border-color: #43866f;
+  box-shadow: 0 0 0 2px rgba(67, 134, 111, 0.12);
+}
+
+.visual-card-grid button.is-active > span {
+  color: #24614f;
+  background: #dceee5;
+}
+
+.secondary-analysis-section {
+  margin-top: 18px;
+}
+
+.secondary-analysis-section > div {
+  margin-top: 8px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.secondary-analysis-section button {
+  border: 0;
+  border-radius: 7px;
+  padding: 7px 9px;
+  color: #59706a;
+  background: #edf2ef;
+  font-size: 0.57rem;
+  font-weight: 700;
+}
+
+.secondary-analysis-section button:hover,
+.secondary-analysis-section button.is-active {
+  color: #174d41;
+  background: #dcece4;
+}
+
+.compact-empty {
+  margin-top: 13px;
+  padding: 12px 9px;
+}
+
+.embedded-dashboard {
+  margin-top: 22px;
+  border-top: 1px solid #d8e2dc;
+  padding-top: 17px;
+}
+
+.embedded-dashboard header p {
+  margin: 4px 0 0;
+  color: #7a8985;
+  font-size: 0.58rem;
+  line-height: 1.4;
+}
+
+.embedded-kpis {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.embedded-kpis div {
+  min-height: 52px;
+  border: 0;
+  background: #eef3f0;
+}
+
+.embedded-kpis span { line-height: 1.2; }
+
+.embedded-charts {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.embedded-charts > button {
+  min-width: 0;
+  min-height: 96px;
+  border: 1px solid #e0e7e3;
+  border-radius: 9px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  color: inherit;
+  text-align: left;
+  background: #fff;
+}
+
+.embedded-charts > button:hover,
+.embedded-charts > button.is-active {
+  border-color: #98bbae;
+  background: #f3f8f5;
+}
+
+.embedded-charts > button > strong {
+  color: #4a615e;
+  font-size: 0.56rem;
+  text-transform: uppercase;
+}
+
+.embedded-charts > button > span {
+  margin-top: 3px;
+  color: #8a9693;
+  font-size: 0.51rem;
+  line-height: 1.3;
+}
+
+.embedded-charts > button > i {
+  height: 29px;
+  margin-top: auto;
+  border-bottom: 1px solid #d8e2dd;
+  border-left: 1px solid #d8e2dd;
+  display: block;
+  opacity: 0.72;
+}
+
+.dashboard-interaction-note {
+  margin: 9px 0 0;
+  color: #788783;
+  font-size: 0.53rem;
+  line-height: 1.4;
+}
+
+.simplified-map-context {
+  margin-top: 20px;
+}
+
+.compact-road-card {
+  margin-bottom: 0;
+}
+
+.simplified-property-search {
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  background: transparent;
+}
+
+.building-characteristics {
+  margin-top: 18px;
+}
+
+.characteristic-grid button {
+  min-height: 86px;
+}
+
+.characteristic-grid button > span {
+  min-height: 52px;
+  background: #f0f3f1;
+}
+
+@container (max-width: 330px) {
+  .visual-card-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@container (max-width: 230px) {
+  .visual-card-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.property-matching-section {
+  margin-top: 22px;
+  border-top: 1px solid #d8e2dc;
+  padding-top: 17px;
+}
+
+.property-matching-section header p {
+  margin: 4px 0 0;
+  color: #7a8985;
+  font-size: 0.58rem;
+  line-height: 1.4;
+}
+
+.property-status-filters {
+  margin-top: 10px;
+}
+
+.matching-flow {
+  margin-top: 11px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: #73847f;
+  font-size: 0.5rem;
+  line-height: 1.25;
+}
+
+.matching-flow span {
+  min-width: 0;
+  flex: 1;
+  text-align: center;
+}
+
+.matching-flow i {
+  color: #60917f;
+  font-style: normal;
+}
+
+.task-five-card {
+  width: 100%;
+  margin-top: 13px;
+  border: 1px solid #d8c89d;
+  border-radius: 11px;
+  padding: 11px;
+  display: grid;
+  grid-template-columns: 41px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  color: #6b5928;
+  text-align: left;
+  background: #faf7ed;
+}
+
+.task-five-card > span {
+  width: 41px;
+  height: 41px;
+  border-radius: 9px;
+  display: grid;
+  place-items: center;
+  color: #887332;
+  background: #fff;
+}
+
+.task-five-card svg { width: 31px; height: 31px; }
+.task-five-card div { display: grid; gap: 3px; }
+.task-five-card strong { color: #655321; font-size: 0.62rem; text-transform: uppercase; }
+.task-five-card small { color: #7b704e; font-size: 0.53rem; line-height: 1.35; }
+.task-five-card > b { font-size: 0.9rem; }
+.task-five-card:hover,
+.task-five-card.is-active { border-color: #a88c42; box-shadow: 0 0 0 2px rgba(168, 140, 66, 0.1); }
+
+.property-result-card {
+  margin: 12px 0 0;
+}
+
+.property-result-card div {
+  min-height: 31px;
+  border-bottom: 1px solid #e4e9e6;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 0.58rem;
+}
+
+.property-result-card dt { color: #74837f; }
+.property-result-card dd { margin: 0; color: #395155; font-weight: 700; text-align: right; }
 
 @media (max-width: 1040px) {
   .hero-grid { grid-template-columns: 1fr 0.72fr; gap: 30px; }

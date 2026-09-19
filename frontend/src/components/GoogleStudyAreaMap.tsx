@@ -93,12 +93,66 @@ function geometryCenter(coordinates: unknown): { lat: number; lng: number } | nu
   return { lat: (north + south) / 2, lng: (east + west) / 2 }
 }
 
+function closestRoadAtLocation(
+  location: RoadClickLocation,
+  roads: globalThis.Map<number, RoadFeature>,
+): RoadFeature | null {
+  const longitudeScale = Math.cos(location.lat * Math.PI / 180)
+  let closestRoad: RoadFeature | null = null
+  let closestDistanceSquared = Infinity
+
+  roads.forEach((road) => {
+    road.geometry.coordinates.forEach((line) => {
+      for (let index = 1; index < line.length; index += 1) {
+        const startX = (line[index - 1][0] - location.lng) * longitudeScale
+        const startY = line[index - 1][1] - location.lat
+        const endX = (line[index][0] - location.lng) * longitudeScale
+        const endY = line[index][1] - location.lat
+        const deltaX = endX - startX
+        const deltaY = endY - startY
+        const segmentLengthSquared = deltaX * deltaX + deltaY * deltaY
+        const fraction = segmentLengthSquared === 0
+          ? 0
+          : Math.max(0, Math.min(1, -(startX * deltaX + startY * deltaY) / segmentLengthSquared))
+        const nearestX = startX + fraction * deltaX
+        const nearestY = startY + fraction * deltaY
+        const distanceSquared = nearestX * nearestX + nearestY * nearestY
+        if (distanceSquared < closestDistanceSquared) {
+          closestDistanceSquared = distanceSquared
+          closestRoad = road
+        }
+      }
+    })
+  })
+
+  return closestRoad
+}
+
 function roadStyle(
   _feature: google.maps.Data.Feature,
   layers: LayerVisibility,
 ): google.maps.Data.StyleOptions {
   if (layers.roads) {
-    return { strokeColor: '#66767a', strokeOpacity: 0.82, strokeWeight: 2.25, zIndex: 3 }
+    return {
+      strokeColor: '#66767a',
+      strokeOpacity: 0.82,
+      strokeWeight: 3.5,
+      clickable: false,
+      zIndex: 3,
+    }
+  }
+  return { visible: false }
+}
+
+function roadHitStyle(layers: LayerVisibility): google.maps.Data.StyleOptions {
+  if (layers.roads) {
+    return {
+      strokeColor: '#000000',
+      strokeOpacity: 0,
+      strokeWeight: 11,
+      clickable: true,
+      zIndex: 7,
+    }
   }
   return { visible: false }
 }
@@ -114,6 +168,7 @@ function GoogleStudyAreaMap({
   const mapRef = useRef<google.maps.Map | null>(null)
   const boundaryLayerRef = useRef<google.maps.Data | null>(null)
   const roadLayerRef = useRef<google.maps.Data | null>(null)
+  const roadHitLayerRef = useRef<google.maps.Data | null>(null)
   const unavailableLayerRef = useRef<google.maps.Data | null>(null)
   const corridorLayerRef = useRef<google.maps.Data | null>(null)
   const corridorLabelsRef = useRef<google.maps.Marker[]>([])
@@ -152,6 +207,7 @@ function GoogleStudyAreaMap({
     boundaryLayerRef.current?.setMap(layers.studyArea ? mapRef.current : null)
     roadLayerRef.current?.revertStyle()
     roadLayerRef.current?.setStyle((feature) => roadStyle(feature, layers))
+    roadHitLayerRef.current?.setStyle(() => roadHitStyle(layers))
   }, [layers])
 
   useEffect(() => {
@@ -195,11 +251,11 @@ function GoogleStudyAreaMap({
         boundaryLayerRef.current = boundaryLayer
         boundaryLayer.addGeoJson(studyArea as object)
         boundaryLayer.setStyle({
-          fillColor: '#2b8a70',
-          fillOpacity: 0.1,
-          strokeColor: '#075c50',
-          strokeOpacity: 0.95,
-          strokeWeight: 2.5,
+          fillColor: '#60a5fa',
+          fillOpacity: 0.12,
+          strokeColor: '#2563eb',
+          strokeOpacity: 1,
+          strokeWeight: 3.25,
           clickable: false,
           zIndex: 4,
         })
@@ -213,6 +269,10 @@ function GoogleStudyAreaMap({
         const roadLayer = new google.maps.Data({ map })
         roadLayer.setStyle((feature) => roadStyle(feature, INITIAL_LAYERS))
         roadLayerRef.current = roadLayer
+
+        const roadHitLayer = new google.maps.Data({ map })
+        roadHitLayer.setStyle(() => roadHitStyle(INITIAL_LAYERS))
+        roadHitLayerRef.current = roadHitLayer
 
         const unavailableLayer = new google.maps.Data({ map })
         unavailableLayer.setStyle((feature) => (
@@ -252,6 +312,8 @@ function GoogleStudyAreaMap({
 
             roadLayerRef.current.forEach((feature) => roadLayerRef.current?.remove(feature))
             roadLayerRef.current.addGeoJson(roads as object)
+            roadHitLayerRef.current?.forEach((feature) => roadHitLayerRef.current?.remove(feature))
+            roadHitLayerRef.current?.addGeoJson(roads as object)
             unavailableLayerRef.current?.forEach((feature) => (
               unavailableLayerRef.current?.remove(feature)
             ))
@@ -300,11 +362,12 @@ function GoogleStudyAreaMap({
         }
         reloadRoadsRef.current = loadRoads
 
-        listeners.push(
-          roadLayer.addListener('click', (event: google.maps.Data.MouseEvent) => {
+        const selectRoad = (event: google.maps.Data.MouseEvent) => {
             const roadId = Number(event.feature.getProperty('id'))
-            const road = roadsById.get(roadId) ?? null
             const clicked = event.latLng?.toJSON() ?? null
+            const road = clicked
+              ? closestRoadAtLocation(clicked, roadsById)
+              : roadsById.get(roadId) ?? null
             selectedMarker?.setMap(null)
             if (clicked && map) {
               selectedMarker = new google.maps.Marker({
@@ -324,11 +387,14 @@ function GoogleStudyAreaMap({
               })
             }
             onRoadSelectRef.current(road, clicked)
-          }),
-          roadLayer.addListener('mouseover', () => {
+          }
+
+        listeners.push(
+          roadHitLayer.addListener('click', selectRoad),
+          roadHitLayer.addListener('mouseover', () => {
             if (map) map.setOptions({ draggableCursor: 'pointer' })
           }),
-          roadLayer.addListener('mouseout', () => {
+          roadHitLayer.addListener('mouseout', () => {
             if (map) map.setOptions({ draggableCursor: null })
           }),
         )
@@ -357,6 +423,8 @@ function GoogleStudyAreaMap({
       boundaryLayerRef.current = null
       roadLayerRef.current?.setMap(null)
       roadLayerRef.current = null
+      roadHitLayerRef.current?.setMap(null)
+      roadHitLayerRef.current = null
       unavailableLayerRef.current?.setMap(null)
       unavailableLayerRef.current = null
       selectedMarker?.setMap(null)
