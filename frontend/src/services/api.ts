@@ -50,6 +50,30 @@ export type RoadCollection = {
   features: RoadFeature[]
 }
 
+export type StreetViewCoverageCollection = {
+  type: 'FeatureCollection'
+  features: Array<{
+    type: 'Feature'
+    id: number
+    geometry: { type: 'LineString'; coordinates: number[][] }
+    properties: {
+      road_id: number
+      availability: 'available' | 'unavailable'
+      length_m: number
+    }
+  }>
+}
+
+export type CorridorCollection = {
+  type: 'FeatureCollection'
+  features: Array<{
+    type: 'Feature'
+    id: number
+    geometry: { type: 'MultiPolygon'; coordinates: number[][][][] }
+    properties: { corridor_id: string; street_name: string | null }
+  }>
+}
+
 export type RoadSummary = {
   selected_streets: number
   total_length_m: number
@@ -107,6 +131,24 @@ export type RoadStreetViewResult = {
   checked_at?: string | null
   samples: StreetViewSample[]
   coverage_note: string
+}
+
+export type ClickedStreetViewResult = {
+  road_id: number
+  clicked_latitude: number
+  clicked_longitude: number
+  cached: boolean
+  cache_distance_m: number
+  metadata_requests: number
+  availability: 'available' | 'unavailable' | 'error'
+  status_detail: string
+  panorama_id?: string | null
+  panorama_latitude?: number | null
+  panorama_longitude?: number | null
+  imagery_date?: string | null
+  panorama_road_distance_m?: number | null
+  panorama_click_distance_m?: number | null
+  checked_at: string
 }
 
 export type StreetViewSummary = {
@@ -196,6 +238,20 @@ export function fetchSelectedRoads(signal?: AbortSignal): Promise<RoadCollection
   return fetchRoadCollection('/roads/selected', signal)
 }
 
+export async function fetchStreetViewCoverage(
+  signal?: AbortSignal,
+): Promise<StreetViewCoverageCollection> {
+  const response = await fetch(`${API_BASE_URL}/streetview/coverage`, { signal })
+  if (!response.ok) throw new Error('Street View coverage request failed')
+  return response.json() as Promise<StreetViewCoverageCollection>
+}
+
+export async function fetchCorridors(signal?: AbortSignal): Promise<CorridorCollection> {
+  const response = await fetch(`${API_BASE_URL}/roads/corridors`, { signal })
+  if (!response.ok) throw new Error('Road-corridor request failed')
+  return response.json() as Promise<CorridorCollection>
+}
+
 export async function fetchRoadSummary(signal?: AbortSignal): Promise<RoadSummary> {
   const response = await fetch(`${API_BASE_URL}/roads/summary`, { signal })
   if (!response.ok) throw new Error('Road-summary request failed')
@@ -226,11 +282,27 @@ export async function fetchRoadStreetView(
 
 export async function checkRoadStreetView(roadId: number): Promise<RoadStreetViewResult> {
   const response = await fetch(
-    `${API_BASE_URL}/streetview/roads/${roadId}/check?spacing_m=100&radius_m=50`,
+    `${API_BASE_URL}/streetview/roads/${roadId}/check?spacing_m=50&radius_m=50`,
     { method: 'POST' },
   )
   if (!response.ok) throw new Error('Street View metadata check failed')
   return response.json() as Promise<RoadStreetViewResult>
+}
+
+export async function checkClickedStreetView(
+  roadId: number,
+  latitude: number,
+  longitude: number,
+  signal?: AbortSignal,
+): Promise<ClickedStreetViewResult> {
+  const response = await fetch(`${API_BASE_URL}/streetview/locations/check`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ road_id: roadId, latitude, longitude }),
+    signal,
+  })
+  if (!response.ok) throw new Error('Clicked-location Street View check failed')
+  return response.json() as Promise<ClickedStreetViewResult>
 }
 
 export async function fetchStreetViewSummary(

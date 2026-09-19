@@ -4,6 +4,7 @@ from pydantic import BaseModel
 
 from services.road_service import (
     get_analysis_street_summary,
+    get_logical_corridors_collection,
     get_nearby_parcels,
     get_road,
     get_roads_collection,
@@ -41,6 +42,14 @@ def get_selected_roads():
 def get_road_summary():
     try:
         return get_analysis_street_summary()
+    except (psycopg.Error, OSError, ValueError) as error:
+        raise _unavailable(error) from error
+
+
+@router.get("/corridors")
+def get_logical_corridors():
+    try:
+        return get_logical_corridors_collection()
     except (psycopg.Error, OSError, ValueError) as error:
         raise _unavailable(error) from error
 

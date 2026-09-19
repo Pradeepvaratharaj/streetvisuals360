@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import type { RoadFeature } from '../services/api'
+import type { ClickedStreetViewResult, RoadFeature } from '../services/api'
 import { loadGoogleMapLibraries } from '../services/googleMaps'
 import type { RoadClickLocation } from './GoogleStudyAreaMap'
 
@@ -8,39 +8,44 @@ type ViewerState = 'idle' | 'loading' | 'available' | 'unavailable' | 'error'
 type StreetViewPanelProps = {
   road: RoadFeature | null
   location: RoadClickLocation | null
+  result: ClickedStreetViewResult | null
+  loading: boolean
 }
 
-function StreetViewPanel({ road, location }: StreetViewPanelProps) {
+function StreetViewPanel({ road, location, result, loading }: StreetViewPanelProps) {
   const panoramaContainer = useRef<HTMLDivElement>(null)
   const panoramaRef = useRef<google.maps.StreetViewPanorama | null>(null)
-  const serviceRef = useRef<google.maps.StreetViewService | null>(null)
   const [viewerState, setViewerState] = useState<ViewerState>('idle')
-  const [imageryDate, setImageryDate] = useState<string | null>(null)
   const [collapsed, setCollapsed] = useState(false)
 
   useEffect(() => {
     if (!road || !location || !panoramaContainer.current) {
       panoramaRef.current?.setVisible(false)
-      setViewerState('idle')
-      setImageryDate(null)
       return
     }
 
-    if (road.properties.streetview_status === 'unavailable') {
+    if (loading) {
+      panoramaRef.current?.setVisible(false)
+      return
+    }
+
+    if (!result) {
+      panoramaRef.current?.setVisible(false)
+      return
+    }
+    if (result.availability === 'unavailable' || !result.panorama_id) {
       panoramaRef.current?.setVisible(false)
       return
     }
 
     let active = true
+    const panoramaId = result.panorama_id
 
     const openPanorama = async () => {
-      setViewerState('loading')
-      setImageryDate(null)
       try {
         const { streetView } = await loadGoogleMapLibraries()
         if (!active || !panoramaContainer.current) return
 
-        if (!serviceRef.current) serviceRef.current = new streetView.StreetViewService()
         if (!panoramaRef.current) {
           panoramaRef.current = new streetView.StreetViewPanorama(
             panoramaContainer.current,
@@ -56,28 +61,9 @@ function StreetViewPanel({ road, location }: StreetViewPanelProps) {
           )
         }
 
-        const response = await serviceRef.current.getPanorama({
-          location,
-          radius: 50,
-          preference: streetView.StreetViewPreference.NEAREST,
-          sources: [
-            streetView.StreetViewSource.GOOGLE,
-            streetView.StreetViewSource.OUTDOOR,
-          ],
-        })
-        if (!active) return
-
-        const panoramaId = response.data.location?.pano
-        if (!panoramaId) {
-          panoramaRef.current.setVisible(false)
-          setViewerState('unavailable')
-          return
-        }
-
         panoramaRef.current.setPano(panoramaId)
         panoramaRef.current.setPov({ heading: 0, pitch: 0 })
         panoramaRef.current.setVisible(true)
-        setImageryDate(response.data.imageDate ?? null)
         setViewerState('available')
       } catch (error) {
         if (!active) return
@@ -91,11 +77,23 @@ function StreetViewPanel({ road, location }: StreetViewPanelProps) {
     return () => {
       active = false
     }
-  }, [location, road])
+  }, [loading, location, result, road])
 
-  const displayState: ViewerState = road?.properties.streetview_status === 'unavailable'
-    ? 'unavailable'
-    : viewerState
+  const displayState: ViewerState = !road || !location
+    ? 'idle'
+    : loading
+      ? 'loading'
+      : !result
+        ? 'error'
+        : result.availability === 'unavailable'
+          ? 'unavailable'
+          : result.availability === 'error' || !result.panorama_id
+            ? 'error'
+            : viewerState === 'available'
+              ? 'available'
+              : viewerState === 'error'
+                ? 'error'
+                : 'loading'
 
   return (
     <section
@@ -106,8 +104,8 @@ function StreetViewPanel({ road, location }: StreetViewPanelProps) {
         <span>Interactive Street View</span>
         <div>
           <small>
-            {displayState === 'available' && imageryDate
-              ? `Imagery ${imageryDate}`
+            {displayState === 'available' && result?.imagery_date
+              ? `Imagery ${result.imagery_date}`
               : 'Google Maps Platform'}
           </small>
           {road && location && (
@@ -127,14 +125,14 @@ function StreetViewPanel({ road, location }: StreetViewPanelProps) {
           <strong>
             {displayState === 'idle' && 'Select a road on the map'}
             {displayState === 'loading' && 'Finding nearby Street View...'}
-            {displayState === 'unavailable' && 'No verified Street View panorama'}
+            {displayState === 'unavailable' && 'No Street View available'}
             {displayState === 'error' && 'Street View could not load'}
           </strong>
           <p>
             {displayState === 'idle'
               ? 'A road click opens permitted interactive Street View context.'
               : displayState === 'unavailable'
-                ? 'No verified Street View panorama is available near this location.'
+                ? 'No associated Street View panorama is available at this location.'
                 : displayState === 'error'
                   ? 'Check the Maps JavaScript API key restrictions and network connection.'
                   : 'This request does not download or store Street View imagery.'}

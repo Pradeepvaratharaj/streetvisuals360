@@ -1,32 +1,37 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import Brand from './Brand'
-import SearchPanel from './SearchPanel'
 import GoogleStudyAreaMap, { type RoadClickLocation } from './GoogleStudyAreaMap'
+import IntelligenceWorkspace from './IntelligenceWorkspace'
 import StreetViewPanel from './StreetViewPanel'
 import {
-  checkRoadStreetView,
-  fetchRoadStreetView,
+  checkClickedStreetView,
   updateRoadSelection,
+  type ClickedStreetViewResult,
   type RoadFeature,
   type RoadSummary,
-  type RoadStreetViewResult,
 } from '../services/api'
+import type {
+  IntelligenceMapCallbacks,
+  IntelligenceQueryRequest,
+  MapFocusTarget,
+} from '../types/intelligence'
 
 type PlatformWorkspaceProps = {
   onExit: () => void
 }
 
 function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
-  const [queryNotice, setQueryNotice] = useState('')
   const [selectedRoad, setSelectedRoad] = useState<RoadFeature | null>(null)
   const [roadClickLocation, setRoadClickLocation] = useState<RoadClickLocation | null>(null)
-  const [roadStreetView, setRoadStreetView] = useState<RoadStreetViewResult | null>(null)
+  const [clickedStreetView, setClickedStreetView] = useState<ClickedStreetViewResult | null>(null)
   const [, setRoadSummary] = useState<RoadSummary | null>(null)
   const [selectionRevision, setSelectionRevision] = useState(0)
   const [selectionNotice, setSelectionNotice] = useState('')
   const [selectionPending, setSelectionPending] = useState(false)
   const [streetViewCheckPending, setStreetViewCheckPending] = useState(false)
   const [streetViewCheckNotice, setStreetViewCheckNotice] = useState('')
+  const [mapFocusTarget, setMapFocusTarget] = useState<MapFocusTarget | null>(null)
+  const [, setPreparedQuery] = useState<IntelligenceQueryRequest | null>(null)
   const selectedRoadId = selectedRoad?.properties.id
 
   const handleRoadSelect = useCallback((
@@ -35,7 +40,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   ) => {
     setSelectedRoad(road)
     setRoadClickLocation(location)
-    setRoadStreetView(null)
+    setClickedStreetView(null)
+    setStreetViewCheckPending(Boolean(road && location))
     setSelectionNotice('')
     setStreetViewCheckNotice('')
   }, [])
@@ -45,14 +51,33 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   }, [])
 
   useEffect(() => {
-    if (selectedRoadId === undefined) return
+    if (selectedRoadId === undefined || !roadClickLocation) return
 
     const abortController = new AbortController()
-    fetchRoadStreetView(selectedRoadId, abortController.signal)
-      .then(setRoadStreetView)
-      .catch(() => setRoadStreetView(null))
+    checkClickedStreetView(
+      selectedRoadId,
+      roadClickLocation.lat,
+      roadClickLocation.lng,
+      abortController.signal,
+    )
+      .then((result) => {
+        setClickedStreetView(result)
+        setStreetViewCheckNotice(
+          result.cached
+            ? 'Street View metadata loaded from the persistent cache.'
+            : 'Street View metadata checked for the selected location.',
+        )
+      })
+      .catch((error) => {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        setClickedStreetView(null)
+        setStreetViewCheckNotice('Street View metadata could not be checked.')
+      })
+      .finally(() => {
+        if (!abortController.signal.aborted) setStreetViewCheckPending(false)
+      })
     return () => abortController.abort()
-  }, [selectedRoadId])
+  }, [roadClickLocation, selectedRoadId])
 
   const toggleRoadSelection = async () => {
     if (!selectedRoad || selectionPending) return
@@ -75,36 +100,15 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     }
   }
 
-  const checkStreetViewMetadata = async () => {
-    if (!selectedRoad || streetViewCheckPending) return
-
-    setStreetViewCheckPending(true)
-    setStreetViewCheckNotice('')
-    try {
-      const result = await checkRoadStreetView(selectedRoad.properties.id)
-      setRoadStreetView(result)
-      setSelectedRoad({
-        ...selectedRoad,
-        properties: {
-          ...selectedRoad.properties,
-          streetview_status: result.streetview_status,
-        },
-      })
-      setSelectionRevision((revision) => revision + 1)
-      setStreetViewCheckNotice(
-        `${result.metadata_requests ?? 0} new metadata request(s), ${result.cached_sample_count} cached; ${result.unique_panorama_count} unique panoramas.`,
-      )
-    } catch {
-      setStreetViewCheckNotice('Metadata check failed. No Street View imagery was requested.')
-    } finally {
-      setStreetViewCheckPending(false)
-    }
-  }
-
-  const submitQuery = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    setQueryNotice('Query processing is a future integration.')
-  }
+  const mapCallbacks = useMemo<IntelligenceMapCallbacks>(() => ({
+    onFocusRecord: (target) => setMapFocusTarget(target),
+    onFocusStreet: (streetId, domain) => setMapFocusTarget({
+      domain,
+      recordId: `street:${streetId}`,
+      streetId,
+    }),
+    onClearMapResults: () => setMapFocusTarget(null),
+  }), [])
 
   return (
     <main className="workspace">
@@ -122,141 +126,32 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
 
       <div className="workspace-grid">
         <GoogleStudyAreaMap
+          dataRevision={selectionRevision}
+          focusTarget={mapFocusTarget}
           onRoadSelect={handleRoadSelect}
           onSummaryLoad={handleSummaryLoad}
-          dataRevision={selectionRevision}
           streetViewPanel={(
-            <StreetViewPanel road={selectedRoad} location={roadClickLocation} />
+            <StreetViewPanel
+              loading={streetViewCheckPending}
+              location={roadClickLocation}
+              result={clickedStreetView}
+              road={selectedRoad}
+            />
           )}
         />
 
-        <aside className="workspace-intelligence">
-          <div className="intelligence-heading">
-            <div>
-              <span className="section-kicker">Map services</span>
-              <h1>Urban Intelligence</h1>
-            </div>
-            <span className="demo-pill">Prototype</span>
-          </div>
-
-          <section className="intelligence-section">
-            <div className="intelligence-section__heading">
-              <span>01</span>
-              <div><strong>Property / area search</strong><small>Reference lookup preview</small></div>
-            </div>
-            <SearchPanel compact />
-          </section>
-
-          <section className="intelligence-section">
-            <div className="intelligence-section__heading">
-              <span>02</span>
-              <div><strong>AI analysis</strong><small>Query interface · not connected yet</small></div>
-            </div>
-            <form className="query-box" onSubmit={submitQuery}>
-              <label className="sr-only" htmlFor="workspace-query">Ask about an area</label>
-              <textarea
-                id="workspace-query"
-                placeholder="Example: Show observations that require review…"
-                rows={3}
-              />
-              <button type="submit">Run query <span aria-hidden="true">→</span></button>
-              <p aria-live="polite">{queryNotice || 'No AI inference is performed in this preview.'}</p>
-            </form>
-          </section>
-
-          <section className="intelligence-section intelligence-section--details">
-            <div className="intelligence-section__heading">
-              <span>03</span>
-              <div><strong>Selected feature</strong><small>Road, reference, and evidence details</small></div>
-            </div>
-
-            {selectedRoad ? (
-              <div className="road-detail-card">
-                <span>Street / road segment</span>
-                <h3>{selectedRoad.properties.street_name || 'Unnamed road'}</h3>
-                <dl>
-                  <div><dt>OSM ID</dt><dd>{selectedRoad.properties.source_id}</dd></div>
-                  <div><dt>Road type</dt><dd>{selectedRoad.properties.road_type}</dd></div>
-                  <div><dt>Length</dt><dd>{selectedRoad.properties.length_m.toFixed(1)} m</dd></div>
-                  <div>
-                    <dt>Analysis street</dt>
-                    <dd>{selectedRoad.properties.selected_for_analysis ? 'Member' : 'Not selected'}</dd>
-                  </div>
-                  <div><dt>Street View</dt><dd>{selectedRoad.properties.streetview_status}</dd></div>
-                  <div>
-                    <dt>Samples</dt>
-                    <dd>{roadStreetView?.sample_count ?? 0} representative</dd>
-                  </div>
-                  <div>
-                    <dt>Available samples</dt>
-                    <dd>{roadStreetView?.available_sample_count ?? 0}</dd>
-                  </div>
-                  <div>
-                    <dt>Unavailable samples</dt>
-                    <dd>{roadStreetView?.unavailable_sample_count ?? 0}</dd>
-                  </div>
-                  <div><dt>Sample errors</dt><dd>{roadStreetView?.error_sample_count ?? 0}</dd></div>
-                  <div>
-                    <dt>Last metadata check</dt>
-                    <dd>
-                      {roadStreetView?.checked_at
-                        ? new Date(roadStreetView.checked_at).toLocaleString()
-                        : 'Not checked'}
-                    </dd>
-                  </div>
-                  <div><dt>Unique panoramas</dt><dd>{roadStreetView?.unique_panorama_count ?? 0}</dd></div>
-                </dl>
-                <div className="road-detail-actions">
-                  <button
-                    className="road-selection-button"
-                    disabled={selectionPending}
-                    onClick={toggleRoadSelection}
-                    type="button"
-                  >
-                    {selectionPending
-                      ? 'Updating...'
-                      : selectedRoad.properties.selected_for_analysis
-                        ? 'Remove from analysis streets'
-                        : 'Select for analysis'}
-                  </button>
-                  <button
-                    className="streetview-check-button"
-                    disabled={streetViewCheckPending}
-                    onClick={checkStreetViewMetadata}
-                    type="button"
-                  >
-                    {streetViewCheckPending ? 'Checking metadata...' : 'Check Street View'}
-                  </button>
-                </div>
-                <p className="road-selection-notice" aria-live="polite">
-                  {selectionNotice || streetViewCheckNotice || roadStreetView?.coverage_note}
-                </p>
-                <small>Independent reference: OpenStreetMap / ODbL</small>
-              </div>
-            ) : (
-              <div className="selected-feature-empty">
-                <strong>Select a road on the map</strong>
-                <p>Road attributes and representative Street View status will appear here.</p>
-              </div>
-            )}
-
-            <div className="reference-status-list">
-              <div><span>Parcel reference</span><strong>No parcel selected</strong></div>
-              <div><span>Building information</span><strong>Awaiting selection</strong></div>
-            </div>
-            <div className="evidence-list">
-              <div><span>AI observations</span><strong>Not analyzed</strong></div>
-              <div><span>Evidence</span><strong>Not available</strong></div>
-              <div><span>Match status</span><strong>Awaiting comparison</strong></div>
-            </div>
-          </section>
-
-          <p className="inspector-footnote">
-            The map combines the official boundary, independent-reference OpenStreetMap roads,
-            and permitted interactive Google Street View. Representative metadata checks do not
-            claim complete Street View coverage. No imagery is downloaded or stored.
-          </p>
-        </aside>
+        <IntelligenceWorkspace
+          location={roadClickLocation}
+          mapCallbacks={mapCallbacks}
+          onQueryRequest={setPreparedQuery}
+          onToggleRoadSelection={toggleRoadSelection}
+          selectedRoad={selectedRoad}
+          selectionNotice={selectionNotice}
+          selectionPending={selectionPending}
+          streetViewLoading={streetViewCheckPending}
+          streetViewNotice={streetViewCheckNotice}
+          streetViewResult={clickedStreetView}
+        />
       </div>
     </main>
   )

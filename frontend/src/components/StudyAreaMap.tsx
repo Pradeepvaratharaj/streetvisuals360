@@ -3,6 +3,7 @@ import {
   AttributionControl,
   LngLatBounds,
   Map,
+  Marker,
   NavigationControl,
   setWorkerUrl,
   type GeoJSONSource,
@@ -13,8 +14,10 @@ import {
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import {
+  fetchCorridors,
   fetchRoads,
   fetchRoadSummary,
+  fetchStreetViewCoverage,
   fetchStudyArea,
   type RoadFeature,
   type RoadSummary,
@@ -46,7 +49,10 @@ const BASEMAP_STYLE: StyleSpecification = {
 type LoadState = 'loading' | 'ready' | 'empty' | 'error'
 
 type StudyAreaMapProps = {
-  onRoadSelect: (road: RoadFeature | null) => void
+  onRoadSelect: (
+    road: RoadFeature | null,
+    location: { lat: number; lng: number } | null,
+  ) => void
   onSummaryLoad: (summary: RoadSummary | null) => void
   selectionRevision: number
 }
@@ -66,6 +72,27 @@ function extendBounds(bounds: LngLatBounds, coordinates: unknown): void {
   coordinates.forEach((coordinate) => extendBounds(bounds, coordinate))
 }
 
+function corridorLabelCollection(corridors: Awaited<ReturnType<typeof fetchCorridors>>) {
+  return {
+    type: 'FeatureCollection' as const,
+    features: corridors.features.flatMap((feature) => {
+      const bounds = new LngLatBounds()
+      extendBounds(bounds, feature.geometry.coordinates)
+      if (bounds.isEmpty()) return []
+      const center = bounds.getCenter()
+      return [{
+        type: 'Feature' as const,
+        geometry: { type: 'Point' as const, coordinates: [center.lng, center.lat] },
+        properties: {
+          corridor_id: feature.properties.corridor_id,
+          display_name: feature.properties.street_name?.trim()
+            || `Street ${String(feature.id).padStart(2, '0')}`,
+        },
+      }]
+    }),
+  }
+}
+
 function StudyAreaMap({
   onRoadSelect,
   onSummaryLoad,
@@ -79,7 +106,6 @@ function StudyAreaMap({
   const [roadState, setRoadState] = useState<LoadState>('loading')
   const [message, setMessage] = useState('Loading official study boundary...')
   const [metadata, setMetadata] = useState<StudyAreaProperties | null>(null)
-  const [summary, setSummary] = useState<RoadSummary | null>(null)
 
   useEffect(() => {
     onRoadSelectRef.current = onRoadSelect
@@ -97,6 +123,7 @@ function StudyAreaMap({
     let active = true
     let styleLoaded = false
     let roadsById = new globalThis.Map<number, RoadFeature>()
+    let selectedMarker: Marker | null = null
 
     const map = new Map({
       container: mapContainer.current,
@@ -115,9 +142,11 @@ function StudyAreaMap({
     const loadRoadData = async () => {
       setRoadState('loading')
       try {
-        const [roads, roadSummary] = await Promise.all([
+        const [roads, roadSummary, coverage, corridors] = await Promise.all([
           fetchRoads(abortController.signal),
           fetchRoadSummary(abortController.signal),
+          fetchStreetViewCoverage(abortController.signal),
+          fetchCorridors(abortController.signal),
         ])
         if (!active) return
 
@@ -129,71 +158,78 @@ function StudyAreaMap({
 
         if (roadsSource) {
           roadsSource.setData(roads as GeoJSONSourceSpecification['data'])
+          const unavailableSource = map.getSource('streetview-unavailable') as GeoJSONSource | undefined
+          const corridorSource = map.getSource('logical-corridors') as GeoJSONSource | undefined
+          const corridorLabelSource = map.getSource('logical-corridor-labels') as GeoJSONSource | undefined
+          unavailableSource?.setData(coverage as GeoJSONSourceSpecification['data'])
+          corridorSource?.setData(corridors as GeoJSONSourceSpecification['data'])
+          corridorLabelSource?.setData(corridorLabelCollection(corridors) as GeoJSONSourceSpecification['data'])
         } else {
           map.addSource('road-network', { type: 'geojson', data: roads })
-          map.addLayer({
-            id: 'selected-analysis-corridors',
-            type: 'line',
-            source: 'road-network',
-            filter: ['==', ['get', 'selected_for_analysis'], true],
-            paint: {
-              'line-color': '#d5a21a',
-              'line-width': 2,
-              'line-opacity': 0.86,
-              'line-dasharray': [2, 2.5],
-            },
-          })
           map.addLayer({
             id: 'road-network',
             type: 'line',
             source: 'road-network',
             paint: {
-              'line-color': [
-                'match',
-                ['get', 'streetview_status'],
-                'available', '#0b8ef3',
-                'unavailable', '#d93025',
-                '#000000',
-              ],
-              'line-width': [
-                'match',
-                ['get', 'streetview_status'],
-                'available', 4,
-                'unavailable', 3.5,
-                10,
-              ],
-              'line-opacity': [
-                'match',
-                ['get', 'streetview_status'],
-                'available', 0.95,
-                'unavailable', 0.94,
-                0,
-              ],
+              'line-color': '#66767a',
+              'line-width': 2.25,
+              'line-opacity': 0.82,
             },
           })
-          map.moveLayer('selected-analysis-corridors')
-          map.addSource('road-selection-highlight', {
+          map.addSource('streetview-unavailable', {
             type: 'geojson',
-            data: { type: 'FeatureCollection', features: [] },
+            data: coverage,
           })
           map.addLayer({
-            id: 'road-selection-highlight',
+            id: 'streetview-unavailable',
             type: 'line',
-            source: 'road-selection-highlight',
+            source: 'streetview-unavailable',
             paint: {
-              'line-color': '#b9402c',
-              'line-width': ['interpolate', ['linear'], ['zoom'], 12, 5, 16, 8],
+              'line-color': '#d93025',
+              'line-width': 4,
+              'line-opacity': 0.96,
+            },
+            filter: ['==', ['get', 'availability'], 'unavailable'],
+          })
+          map.addSource('logical-corridors', { type: 'geojson', data: corridors })
+          map.addLayer({
+            id: 'logical-corridors',
+            type: 'line',
+            source: 'logical-corridors',
+            paint: {
+              'line-color': '#66767a',
+              'line-width': 1,
+              'line-opacity': 0.7,
+              'line-dasharray': [2, 2.5],
+            },
+          })
+          map.addSource('logical-corridor-labels', {
+            type: 'geojson',
+            data: corridorLabelCollection(corridors),
+          })
+          map.addLayer({
+            id: 'logical-corridor-labels',
+            type: 'symbol',
+            source: 'logical-corridor-labels',
+            layout: {
+              'text-field': ['get', 'display_name'],
+              'text-size': 10,
+              'text-font': ['Open Sans Semibold'],
+              'text-allow-overlap': false,
+            },
+            paint: {
+              'text-color': '#304b4f',
+              'text-halo-color': 'rgba(255, 255, 255, 0.94)',
+              'text-halo-width': 1.5,
             },
           })
         }
 
-        setSummary(roadSummary)
         onSummaryLoadRef.current(roadSummary)
         setRoadState(roads.features.length === 0 ? 'empty' : 'ready')
       } catch (error) {
         if (!active || (error instanceof DOMException && error.name === 'AbortError')) return
         setRoadState('error')
-        setSummary(null)
         onSummaryLoadRef.current(null)
       }
     }
@@ -264,13 +300,15 @@ function StudyAreaMap({
       const feature = map.queryRenderedFeatures(event.point, { layers: interactiveLayers })[0]
       const roadId = Number(feature?.properties?.id)
       const road = roadsById.get(roadId) ?? null
-      onRoadSelectRef.current(road)
-
-      const highlight = map.getSource('road-selection-highlight') as GeoJSONSource | undefined
-      highlight?.setData({
-        type: 'FeatureCollection',
-        features: road ? [road] : [],
+      selectedMarker?.remove()
+      selectedMarker = new Marker({ color: '#d93025' })
+        .setLngLat(event.lngLat)
+        .addTo(map)
+      onRoadSelectRef.current(road, {
+        lat: event.lngLat.lat,
+        lng: event.lngLat.lng,
       })
+
     }
 
     const updateCursor = (event: MapMouseEvent) => {
@@ -301,6 +339,7 @@ function StudyAreaMap({
       abortController.abort()
       resizeObserver.disconnect()
       reloadRoadLayers.current = null
+      selectedMarker?.remove()
       map.remove()
     }
   }, [])
@@ -313,25 +352,6 @@ function StudyAreaMap({
           <span className="demo-pill">OpenStreetMap basemap</span>
         </div>
       </div>
-      {summary && (
-        <div className="coverage-metrics" aria-label="Whole study-area road coverage">
-          <div>
-            <span>Total road length</span>
-            <strong>{summary.total_road_length_km.toFixed(2)} km</strong>
-            <small>{summary.total_road_count} OSM segments</small>
-          </div>
-          <div>
-            <span>Street View available</span>
-            <strong>{summary.streetview_available_length_km.toFixed(2)} km</strong>
-            <small>{summary.streetview_available_percentage.toFixed(1)}% verified</small>
-          </div>
-          <div>
-            <span>Street View not available</span>
-            <strong>{summary.streetview_unavailable_length_km.toFixed(2)} km</strong>
-            <small>{summary.streetview_unavailable_percentage.toFixed(1)}% confirmed</small>
-          </div>
-        </div>
-      )}
       <div className="map-canvas map-canvas--live">
         <div className="study-area-map" ref={mapContainer} />
 
@@ -369,9 +389,9 @@ function StudyAreaMap({
 
         <div className="study-area-legend" aria-label="Map legend">
           <span><i className="legend-boundary" aria-hidden="true" /> Official boundary</span>
-          <span><i className="legend-streetview" aria-hidden="true" /> Street View available</span>
+          <span><i className="legend-road-network" aria-hidden="true" /> OSM road network</span>
           <span><i className="legend-streetview-unavailable" aria-hidden="true" /> Street View not available</span>
-          <small>Our overlay uses authorized representative metadata checks.</small>
+          <span><i className="legend-corridor" aria-hidden="true" /> Logical street boundary</span>
         </div>
       </div>
     </section>

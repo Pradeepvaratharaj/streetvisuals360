@@ -1,6 +1,7 @@
 import json
 
 from database import get_database_connection
+from services.streetview_service import get_streetview_coverage_collection
 
 MINIMUM_TARGET_KM = 3.0
 
@@ -57,6 +58,93 @@ def get_roads_collection(selected_only: bool = False) -> dict:
     return {
         "type": "FeatureCollection",
         "features": [_road_feature(row) for row in rows],
+    }
+
+
+def get_logical_corridors_collection() -> dict:
+    """Build narrow, study-area-clipped outlines for selected logical corridors."""
+    with get_database_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                WITH named_clusters AS (
+                    SELECT
+                        BTRIM(street_name) AS street_name,
+                        UNNEST(ST_ClusterWithin(
+                            ST_Transform(geometry, 32643),
+                            5
+                        )) AS geometry
+                    FROM roads
+                    WHERE selected_for_analysis
+                      AND NULLIF(BTRIM(street_name), '') IS NOT NULL
+                    GROUP BY BTRIM(street_name)
+                ),
+                unnamed_clusters AS (
+                    SELECT
+                        NULL::text AS street_name,
+                        UNNEST(ST_ClusterWithin(
+                            ST_Transform(geometry, 32643),
+                            5
+                        )) AS geometry
+                    FROM roads
+                    WHERE selected_for_analysis
+                      AND NULLIF(BTRIM(street_name), '') IS NULL
+                ),
+                clusters AS (
+                    SELECT * FROM named_clusters
+                    UNION ALL
+                    SELECT * FROM unnamed_clusters
+                ),
+                numbered AS (
+                    SELECT
+                        ROW_NUMBER() OVER (
+                            ORDER BY street_name NULLS LAST, ST_XMin(geometry), ST_YMin(geometry)
+                        ) AS corridor_id,
+                        street_name,
+                        geometry
+                    FROM clusters
+                ),
+                official_boundary AS (
+                    SELECT ST_Transform(ST_UnaryUnion(ST_Collect(geometry)), 32643)
+                        AS geometry
+                    FROM study_areas
+                    WHERE data_source = 'FARMWISEAI_PROVIDED'
+                )
+                SELECT
+                    corridor_id,
+                    street_name,
+                    ST_AsGeoJSON(ST_Transform(
+                        ST_Multi(ST_CollectionExtract(
+                            ST_Intersection(
+                                ST_Buffer(numbered.geometry, 7, 'endcap=flat join=round'),
+                                official_boundary.geometry
+                            ),
+                            3
+                        )),
+                        4326
+                    ))
+                FROM numbered
+                CROSS JOIN official_boundary
+                ORDER BY corridor_id
+                """
+            )
+            rows = cursor.fetchall()
+
+    return {
+        "type": "FeatureCollection",
+        "features": [
+            {
+                "type": "Feature",
+                "id": row[0],
+                "geometry": json.loads(row[2]),
+                "properties": {
+                    "corridor_id": f"corridor-{row[0]}",
+                    "street_name": row[1],
+                },
+            }
+            for row in rows
+            if row[2]
+        ],
     }
 
 
@@ -127,6 +215,18 @@ def get_analysis_street_summary() -> dict:
             )
             unnamed_corridors = cursor.fetchone()[0]
 
+    coverage = get_streetview_coverage_collection()
+    available_length_m = sum(
+        feature["properties"]["length_m"]
+        for feature in coverage["features"]
+        if feature["properties"]["availability"] == "available"
+    )
+    unavailable_length_m = sum(
+        feature["properties"]["length_m"]
+        for feature in coverage["features"]
+        if feature["properties"]["availability"] == "unavailable"
+    )
+
     selected_streets = row[0]
     selected_length_m = round(float(row[1]), 2)
     selected_length_km = round(selected_length_m / 1000, 3)
@@ -151,13 +251,13 @@ def get_analysis_street_summary() -> dict:
         "selected_length_km": selected_length_km,
         "total_road_count": row[2],
         "total_road_length_km": kilometres(row[3]),
-        "streetview_available_length_km": kilometres(row[4]),
-        "streetview_unavailable_length_km": kilometres(row[5]),
+        "streetview_available_length_km": kilometres(available_length_m),
+        "streetview_unavailable_length_km": kilometres(unavailable_length_m),
         "streetview_partial_length_km": kilometres(row[6]),
         "streetview_unchecked_length_km": kilometres(row[7]),
         "streetview_error_length_km": kilometres(row[8]),
-        "streetview_available_percentage": percentage(row[4]),
-        "streetview_unavailable_percentage": percentage(row[5]),
+        "streetview_available_percentage": percentage(available_length_m),
+        "streetview_unavailable_percentage": percentage(unavailable_length_m),
         "streetview_partial_percentage": percentage(row[6]),
         "streetview_unchecked_percentage": percentage(row[7]),
         "streetview_error_percentage": percentage(row[8]),
@@ -170,8 +270,8 @@ def get_analysis_street_summary() -> dict:
         "selected_unnamed_corridor_count": unnamed_corridors,
         "selected_logical_corridor_count": named_corridors + unnamed_corridors,
         "coverage_method": (
-            "Whole road length is assigned only to its verified road status; "
-            "partial roads remain separate and are not counted as fully available."
+            "Lengths are calculated from conclusive checkpoint-to-checkpoint "
+            "road portions; unfinished or error portions are not colored."
         ),
     }
 

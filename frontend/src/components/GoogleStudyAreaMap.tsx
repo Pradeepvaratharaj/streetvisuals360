@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import {
+  fetchCorridors,
   fetchRoads,
   fetchRoadSummary,
+  fetchStreetViewCoverage,
   fetchStudyArea,
   type RoadFeature,
   type RoadSummary,
   type StudyAreaProperties,
 } from '../services/api'
 import { loadGoogleMapLibraries } from '../services/googleMaps'
+import type { MapFocusTarget } from '../types/intelligence'
 
 export type RoadClickLocation = {
   lat: number
@@ -20,19 +23,18 @@ type GoogleStudyAreaMapProps = {
   onRoadSelect: (road: RoadFeature | null, location: RoadClickLocation | null) => void
   onSummaryLoad: (summary: RoadSummary | null) => void
   dataRevision: number
+  focusTarget?: MapFocusTarget | null
   streetViewPanel?: ReactNode
 }
 
 type LayerVisibility = {
   studyArea: boolean
   roads: boolean
-  streetView: boolean
 }
 
 const INITIAL_LAYERS: LayerVisibility = {
   studyArea: true,
   roads: true,
-  streetView: true,
 }
 
 function extendBounds(
@@ -64,22 +66,39 @@ function addOsmAttribution(map: google.maps.Map): void {
   map.controls[google.maps.ControlPosition.BOTTOM_LEFT].push(attribution)
 }
 
+function geometryCenter(coordinates: unknown): { lat: number; lng: number } | null {
+  let north = -Infinity
+  let south = Infinity
+  let east = -Infinity
+  let west = Infinity
+
+  const visit = (value: unknown): void => {
+    if (!Array.isArray(value)) return
+    if (
+      value.length >= 2
+      && typeof value[0] === 'number'
+      && typeof value[1] === 'number'
+    ) {
+      west = Math.min(west, value[0])
+      east = Math.max(east, value[0])
+      south = Math.min(south, value[1])
+      north = Math.max(north, value[1])
+      return
+    }
+    value.forEach(visit)
+  }
+
+  visit(coordinates)
+  if (![north, south, east, west].every(Number.isFinite)) return null
+  return { lat: (north + south) / 2, lng: (east + west) / 2 }
+}
+
 function roadStyle(
-  feature: google.maps.Data.Feature,
+  _feature: google.maps.Data.Feature,
   layers: LayerVisibility,
 ): google.maps.Data.StyleOptions {
-  const status = feature.getProperty('streetview_status')
-  if (layers.streetView && status === 'available') {
-    return { strokeColor: '#0b8ef3', strokeOpacity: 0.96, strokeWeight: 4, zIndex: 4 }
-  }
-  if (layers.streetView && status === 'unavailable') {
-    return { strokeColor: '#d93025', strokeOpacity: 0.94, strokeWeight: 3.5, zIndex: 4 }
-  }
-  if (layers.streetView) {
-    return { strokeColor: '#000000', strokeOpacity: 0, strokeWeight: 10, zIndex: 1 }
-  }
   if (layers.roads) {
-    return { strokeColor: '#b4bfc1', strokeOpacity: 0.62, strokeWeight: 1.5, zIndex: 3 }
+    return { strokeColor: '#66767a', strokeOpacity: 0.82, strokeWeight: 2.25, zIndex: 3 }
   }
   return { visible: false }
 }
@@ -88,13 +107,17 @@ function GoogleStudyAreaMap({
   onRoadSelect,
   onSummaryLoad,
   dataRevision,
+  focusTarget,
   streetViewPanel,
 }: GoogleStudyAreaMapProps) {
   const mapContainer = useRef<HTMLDivElement>(null)
   const mapRef = useRef<google.maps.Map | null>(null)
   const boundaryLayerRef = useRef<google.maps.Data | null>(null)
   const roadLayerRef = useRef<google.maps.Data | null>(null)
-  const analysisCorridorLinesRef = useRef<google.maps.Polyline[]>([])
+  const unavailableLayerRef = useRef<google.maps.Data | null>(null)
+  const corridorLayerRef = useRef<google.maps.Data | null>(null)
+  const corridorLabelsRef = useRef<google.maps.Marker[]>([])
+  const corridorCentersRef = useRef(new globalThis.Map<string, { lat: number; lng: number }>())
   const reloadRoadsRef = useRef<(() => Promise<void>) | null>(null)
   const onRoadSelectRef = useRef(onRoadSelect)
   const onSummaryLoadRef = useRef(onSummaryLoad)
@@ -102,7 +125,6 @@ function GoogleStudyAreaMap({
   const [roadState, setRoadState] = useState<LoadState>('loading')
   const [message, setMessage] = useState('Loading Google Maps and official study area...')
   const [metadata, setMetadata] = useState<StudyAreaProperties | null>(null)
-  const [summary, setSummary] = useState<RoadSummary | null>(null)
   const [layers, setLayers] = useState<LayerVisibility>(INITIAL_LAYERS)
 
   useEffect(() => {
@@ -113,6 +135,18 @@ function GoogleStudyAreaMap({
   useEffect(() => {
     if (dataRevision > 0) void reloadRoadsRef.current?.()
   }, [dataRevision])
+
+  useEffect(() => {
+    if (!focusTarget || !mapRef.current) return
+    const position = focusTarget.latitude != null && focusTarget.longitude != null
+      ? { lat: focusTarget.latitude, lng: focusTarget.longitude }
+      : focusTarget.streetId
+        ? corridorCentersRef.current.get(focusTarget.streetId)
+        : null
+    if (!position) return
+    mapRef.current.panTo(position)
+    mapRef.current.setZoom(focusTarget.zoom ?? 18)
+  }, [focusTarget])
 
   useEffect(() => {
     boundaryLayerRef.current?.setMap(layers.studyArea ? mapRef.current : null)
@@ -126,7 +160,8 @@ function GoogleStudyAreaMap({
     const abortController = new AbortController()
     let active = true
     let map: google.maps.Map | null = null
-    let selectedFeature: google.maps.Data.Feature | null = null
+    let selectedMarker: google.maps.Marker | null = null
+    const corridorCenters = corridorCentersRef.current
     let roadsById = new globalThis.Map<number, RoadFeature>()
     const listeners: google.maps.MapsEventListener[] = []
 
@@ -179,54 +214,87 @@ function GoogleStudyAreaMap({
         roadLayer.setStyle((feature) => roadStyle(feature, INITIAL_LAYERS))
         roadLayerRef.current = roadLayer
 
+        const unavailableLayer = new google.maps.Data({ map })
+        unavailableLayer.setStyle((feature) => (
+          feature.getProperty('availability') === 'unavailable'
+            ? {
+                strokeColor: '#d93025',
+                strokeOpacity: 0.96,
+                strokeWeight: 4,
+                clickable: false,
+                zIndex: 4,
+              }
+            : { visible: false }
+        ))
+        unavailableLayerRef.current = unavailableLayer
+
+        const corridorLayer = new google.maps.Data({ map })
+        corridorLayer.setStyle({
+          fillOpacity: 0,
+          strokeColor: '#66767a',
+          strokeOpacity: 0.7,
+          strokeWeight: 1,
+          clickable: false,
+          zIndex: 5,
+        })
+        corridorLayerRef.current = corridorLayer
+
         const loadRoads = async () => {
           setRoadState('loading')
           try {
-            const [roads, roadSummary] = await Promise.all([
+            const [roads, roadSummary, coverage, corridors] = await Promise.all([
               fetchRoads(abortController.signal),
               fetchRoadSummary(abortController.signal),
+              fetchStreetViewCoverage(abortController.signal),
+              fetchCorridors(abortController.signal),
             ])
             if (!active || !roadLayerRef.current) return
 
             roadLayerRef.current.forEach((feature) => roadLayerRef.current?.remove(feature))
             roadLayerRef.current.addGeoJson(roads as object)
-            analysisCorridorLinesRef.current.forEach((line) => line.setMap(null))
-            analysisCorridorLinesRef.current = roads.features
-              .filter((feature) => feature.properties.selected_for_analysis)
-              .flatMap((feature) => feature.geometry.coordinates.map((coordinates) => (
-                new google.maps.Polyline({
-                  map,
-                  path: coordinates.map(([longitude, latitude]) => ({
-                    lat: latitude,
-                    lng: longitude,
-                  })),
-                  clickable: false,
+            unavailableLayerRef.current?.forEach((feature) => (
+              unavailableLayerRef.current?.remove(feature)
+            ))
+            unavailableLayerRef.current?.addGeoJson(coverage as object)
+            corridorLayerRef.current?.forEach((feature) => corridorLayerRef.current?.remove(feature))
+            corridorLayerRef.current?.addGeoJson(corridors as object)
+            corridorLabelsRef.current.forEach((marker) => marker.setMap(null))
+            corridorLabelsRef.current = []
+            corridorCenters.clear()
+            corridors.features.forEach((feature) => {
+              const center = geometryCenter(feature.geometry.coordinates)
+              if (!center || !map) return
+              const displayName = feature.properties.street_name?.trim()
+                || `Street ${String(feature.id).padStart(2, '0')}`
+              corridorCenters.set(feature.properties.corridor_id, center)
+              corridorLabelsRef.current.push(new google.maps.Marker({
+                map,
+                position: center,
+                clickable: false,
+                zIndex: 6,
+                icon: {
+                  path: google.maps.SymbolPath.CIRCLE,
+                  fillOpacity: 0,
                   strokeOpacity: 0,
-                  zIndex: 5,
-                  icons: [{
-                    icon: {
-                      path: 'M 0,-1 0,1',
-                      strokeColor: '#c99312',
-                      strokeOpacity: 0.86,
-                      strokeWeight: 1.25,
-                      scale: 2.2,
-                    },
-                    offset: '0',
-                    repeat: '13px',
-                  }],
-                })
-              )))
+                  scale: 0,
+                },
+                label: {
+                  text: displayName,
+                  className: 'logical-street-label',
+                  color: '#304b4f',
+                  fontSize: '10px',
+                  fontWeight: '700',
+                },
+              }))
+            })
             roadsById = new globalThis.Map(
               roads.features.map((feature) => [feature.properties.id, feature]),
             )
-            selectedFeature = null
-            setSummary(roadSummary)
             onSummaryLoadRef.current(roadSummary)
             setRoadState(roads.features.length === 0 ? 'empty' : 'ready')
           } catch (error) {
             if (!active || (error instanceof DOMException && error.name === 'AbortError')) return
             setRoadState('error')
-            setSummary(null)
             onSummaryLoadRef.current(null)
           }
         }
@@ -234,18 +302,27 @@ function GoogleStudyAreaMap({
 
         listeners.push(
           roadLayer.addListener('click', (event: google.maps.Data.MouseEvent) => {
-            if (selectedFeature) roadLayer.revertStyle(selectedFeature)
-            selectedFeature = event.feature
-            roadLayer.overrideStyle(event.feature, {
-              strokeColor: '#334f59',
-              strokeOpacity: 1,
-              strokeWeight: 5,
-              zIndex: 8,
-            })
-
             const roadId = Number(event.feature.getProperty('id'))
             const road = roadsById.get(roadId) ?? null
             const clicked = event.latLng?.toJSON() ?? null
+            selectedMarker?.setMap(null)
+            if (clicked && map) {
+              selectedMarker = new google.maps.Marker({
+                map,
+                position: clicked,
+                title: 'Selected location',
+                zIndex: 10,
+                icon: {
+                  path: google.maps.SymbolPath.CIRCLE,
+                  fillColor: '#d93025',
+                  fillOpacity: 1,
+                  strokeColor: '#ffffff',
+                  strokeOpacity: 1,
+                  strokeWeight: 2,
+                  scale: 7,
+                },
+              })
+            }
             onRoadSelectRef.current(road, clicked)
           }),
           roadLayer.addListener('mouseover', () => {
@@ -280,8 +357,14 @@ function GoogleStudyAreaMap({
       boundaryLayerRef.current = null
       roadLayerRef.current?.setMap(null)
       roadLayerRef.current = null
-      analysisCorridorLinesRef.current.forEach((line) => line.setMap(null))
-      analysisCorridorLinesRef.current = []
+      unavailableLayerRef.current?.setMap(null)
+      unavailableLayerRef.current = null
+      selectedMarker?.setMap(null)
+      corridorLayerRef.current?.setMap(null)
+      corridorLayerRef.current = null
+      corridorLabelsRef.current.forEach((marker) => marker.setMap(null))
+      corridorLabelsRef.current = []
+      corridorCenters.clear()
       mapRef.current = null
     }
   }, [])
@@ -294,25 +377,6 @@ function GoogleStudyAreaMap({
           <span className="demo-pill">Google basemap</span>
         </div>
       </div>
-      {summary && (
-        <div className="coverage-metrics" aria-label="Whole study-area road coverage">
-          <div>
-            <span>Total road length</span>
-            <strong>{summary.total_road_length_km.toFixed(2)} km</strong>
-            <small>{summary.total_road_count} OSM segments</small>
-          </div>
-          <div>
-            <span>Street View available</span>
-            <strong>{summary.streetview_available_length_km.toFixed(2)} km</strong>
-            <small>{summary.streetview_available_percentage.toFixed(1)}% verified</small>
-          </div>
-          <div>
-            <span>Street View not available</span>
-            <strong>{summary.streetview_unavailable_length_km.toFixed(2)} km</strong>
-            <small>{summary.streetview_unavailable_percentage.toFixed(1)}% confirmed</small>
-          </div>
-        </div>
-      )}
       <div className="map-canvas google-map-canvas">
         <div className="google-study-area-map" ref={mapContainer} />
 
@@ -339,17 +403,6 @@ function GoogleStudyAreaMap({
               type="checkbox"
             />
             Road network
-          </label>
-          <label>
-            <input
-              checked={layers.streetView}
-              onChange={(event) => setLayers((current) => ({
-                ...current,
-                streetView: event.target.checked,
-              }))}
-              type="checkbox"
-            />
-            Street View
           </label>
           <label className="is-disabled">
             <input disabled type="checkbox" /> Parcels
@@ -385,9 +438,9 @@ function GoogleStudyAreaMap({
 
         <div className="study-area-legend" aria-label="Map legend">
           <span><i className="legend-boundary" aria-hidden="true" /> Official study area</span>
-          <span><i className="legend-streetview" aria-hidden="true" /> Street View available</span>
+          <span><i className="legend-road-network" aria-hidden="true" /> OSM road network</span>
           <span><i className="legend-streetview-unavailable" aria-hidden="true" /> Street View not available</span>
-          <small>Our overlay uses authorized representative metadata checks.</small>
+          <span><i className="legend-corridor" aria-hidden="true" /> Logical street boundary</span>
         </div>
 
         {streetViewPanel && (
