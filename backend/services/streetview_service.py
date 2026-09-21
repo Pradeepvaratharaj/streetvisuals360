@@ -12,13 +12,14 @@ from database import get_database_connection
 STREETVIEW_METADATA_URL = "https://maps.googleapis.com/maps/api/streetview/metadata"
 DEFAULT_SAMPLE_SPACING_M = 50.0
 DEFAULT_SEARCH_RADIUS_M = 50
-FALLBACK_SEARCH_RADIUS_M = 100
 MAX_PANORAMA_ROAD_DISTANCE_M = 30.0
-CLASSIFICATION_VERSION = "V2"
+PANORAMA_ASSOCIATION_TOLERANCE_M = 2.0
+CLASSIFICATION_VERSION = "V3"
 TURN_THRESHOLD_DEGREES = 20.0
 CHECKPOINT_DEDUPLICATION_M = 8.0
-LOCATION_CACHE_RADIUS_M = 10.0
-MAX_SAMPLES_PER_ROAD = 100
+LOCATION_CACHE_RADIUS_M = 1.0
+MAX_PANORAMA_CLICK_DISTANCE_M = 10.0
+MAX_SAMPLES_PER_ROAD = 200
 REQUEST_TIMEOUT_SECONDS = 8
 
 CHECKPOINT_CTE = """
@@ -216,6 +217,10 @@ class StreetViewConfigurationError(ValueError):
 
 
 class StreetViewRoadError(ValueError):
+    pass
+
+
+class StreetViewNetworkError(RuntimeError):
     pass
 
 
@@ -422,50 +427,99 @@ def check_streetview_metadata(
     return {"availability": "error", "status_detail": "NETWORK_ERROR"}
 
 
-def _panorama_road_distance_m(
+def _panorama_road_distances_m(
     road_id: int,
     panorama_latitude: float,
     panorama_longitude: float,
-) -> float:
+) -> tuple[float, float | None]:
     with get_database_connection() as connection:
         with connection.cursor() as cursor:
             cursor.execute(
                 """
-                SELECT ST_Distance(
-                    ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography,
-                    geometry::geography
+                WITH target AS (
+                    SELECT id, logical_street_number, geometry
+                    FROM roads
+                    WHERE id = %s
+                ),
+                intended AS (
+                    SELECT CASE
+                        WHEN target.logical_street_number IS NULL
+                            THEN target.geometry
+                        ELSE COALESCE((
+                            SELECT ST_UnaryUnion(ST_Collect(road.geometry))
+                            FROM roads AS road
+                            WHERE road.selected_for_analysis
+                              AND road.logical_street_number = target.logical_street_number
+                        ), target.geometry)
+                    END AS geometry,
+                    target.logical_street_number
+                    FROM target
+                ),
+                panorama AS (
+                    SELECT ST_SetSRID(ST_MakePoint(%s, %s), 4326) AS geometry
                 )
-                FROM roads
-                WHERE id = %s
+                SELECT
+                    ST_Distance(panorama.geometry::geography, intended.geometry::geography),
+                    (
+                        SELECT MIN(ST_Distance(
+                            panorama.geometry::geography,
+                            other.geometry::geography
+                        ))
+                        FROM roads AS other
+                        CROSS JOIN target
+                        WHERE other.id <> target.id
+                          AND (
+                              target.logical_street_number IS NULL
+                              OR NOT (
+                                  other.selected_for_analysis
+                                  AND other.logical_street_number = target.logical_street_number
+                              )
+                          )
+                    )
+                FROM intended
+                CROSS JOIN panorama
                 """,
-                (panorama_longitude, panorama_latitude, road_id),
+                (road_id, panorama_longitude, panorama_latitude),
             )
             row = cursor.fetchone()
 
     if row is None:
         raise StreetViewRoadError("Road not found")
-    return float(row[0])
+    return float(row[0]), float(row[1]) if row[1] is not None else None
 
 
 def _associate_metadata_with_road(road_id: int, metadata: dict) -> dict:
     if metadata["availability"] != "available":
         return metadata
 
-    road_distance_m = _panorama_road_distance_m(
+    road_distance_m, unrelated_distance_m = _panorama_road_distances_m(
         road_id,
         metadata["panorama_latitude"],
         metadata["panorama_longitude"],
     )
-    associated = road_distance_m <= MAX_PANORAMA_ROAD_DISTANCE_M
+    associated = (
+        road_distance_m <= MAX_PANORAMA_ROAD_DISTANCE_M
+        and (
+            unrelated_distance_m is None
+            or road_distance_m
+            <= unrelated_distance_m + PANORAMA_ASSOCIATION_TOLERANCE_M
+        )
+    )
     return {
         **metadata,
-        "availability": "available" if associated else "error",
+        "availability": "available" if associated else "unavailable",
+        "panorama_id": metadata.get("panorama_id") if associated else None,
         "status_detail": (
             f"OK_ASSOCIATED_{CLASSIFICATION_VERSION}"
             if associated
-            else f"UNASSOCIATED_PANORAMA_{CLASSIFICATION_VERSION}"
+            else f"REJECTED_NEARBY_ROAD_{CLASSIFICATION_VERSION}"
         ),
         "panorama_road_distance_m": round(road_distance_m, 2),
+        "nearest_unrelated_road_distance_m": (
+            round(unrelated_distance_m, 2)
+            if unrelated_distance_m is not None
+            else None
+        ),
     }
 
 
@@ -498,7 +552,7 @@ def check_clicked_location_streetview(
     longitude: float,
     radius_m: int = DEFAULT_SEARCH_RADIUS_M,
 ) -> dict:
-    """Check one clicked map position, reusing nearby persistent results."""
+    """Resolve one clicked position without widening or relocating to another road."""
     _validate_coordinate(latitude, longitude)
     with get_database_connection() as connection:
         with connection.cursor() as cursor:
@@ -508,6 +562,7 @@ def check_clicked_location_streetview(
             cursor.execute(
                 """
                 SELECT
+                    id,
                     ST_Y(clicked_geometry),
                     ST_X(clicked_geometry),
                     panorama_id,
@@ -549,36 +604,91 @@ def check_clicked_location_streetview(
             cached = cursor.fetchone()
 
     if cached:
+        availability = cached[7]
+        status_detail = cached[8]
+        panorama_road_distance_m = cached[9]
+        if availability == "available" and cached[4] is not None and cached[5] is not None:
+            validated = _associate_metadata_with_road(
+                road_id,
+                {
+                    "availability": "available",
+                    "status_detail": "OK",
+                    "panorama_id": cached[3],
+                    "panorama_latitude": float(cached[4]),
+                    "panorama_longitude": float(cached[5]),
+                    "imagery_date": cached[6],
+                },
+            )
+            availability = validated["availability"]
+            status_detail = validated["status_detail"]
+            panorama_road_distance_m = validated["panorama_road_distance_m"]
+            if availability != "available":
+                with get_database_connection() as connection:
+                    with connection.cursor() as cursor:
+                        cursor.execute(
+                            """
+                            UPDATE streetview_location_cache
+                            SET availability = 'unavailable',
+                                status_detail = %s,
+                                panorama_id = NULL,
+                                panorama_road_distance_m = %s,
+                                checked_at = NOW()
+                            WHERE id = %s
+                            """,
+                            (status_detail, panorama_road_distance_m, cached[0]),
+                        )
+
         panorama_click_distance_m = None
-        if cached[3] is not None and cached[4] is not None:
+        if cached[4] is not None and cached[5] is not None:
             panorama_click_distance_m = _coordinate_distance_m(
                 latitude,
                 longitude,
-                float(cached[3]),
                 float(cached[4]),
+                float(cached[5]),
             )
+        if (
+            availability == "available"
+            and panorama_click_distance_m is not None
+            and panorama_click_distance_m > MAX_PANORAMA_CLICK_DISTANCE_M
+        ):
+            availability = "unavailable"
+            status_detail = f"REJECTED_DISTANT_PANORAMA_{CLASSIFICATION_VERSION}"
+            with get_database_connection() as connection:
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        """
+                        UPDATE streetview_location_cache
+                        SET availability = 'unavailable',
+                            status_detail = %s,
+                            panorama_id = NULL,
+                            checked_at = NOW()
+                        WHERE id = %s
+                        """,
+                        (status_detail, cached[0]),
+                    )
         return {
             "road_id": road_id,
             "clicked_latitude": latitude,
             "clicked_longitude": longitude,
             "cached": True,
-            "cache_distance_m": round(float(cached[10]), 2),
+            "cache_distance_m": round(float(cached[11]), 2),
             "metadata_requests": 0,
-            "availability": cached[6],
-            "status_detail": cached[7],
-            "panorama_id": cached[2],
-            "panorama_latitude": float(cached[3]) if cached[3] is not None else None,
-            "panorama_longitude": float(cached[4]) if cached[4] is not None else None,
-            "imagery_date": cached[5],
+            "availability": availability,
+            "status_detail": status_detail,
+            "panorama_id": cached[3] if availability == "available" else None,
+            "panorama_latitude": float(cached[4]) if cached[4] is not None else None,
+            "panorama_longitude": float(cached[5]) if cached[5] is not None else None,
+            "imagery_date": cached[6],
             "panorama_road_distance_m": (
-                round(float(cached[8]), 2) if cached[8] is not None else None
+                round(float(panorama_road_distance_m), 2)
+                if panorama_road_distance_m is not None else None
             ),
             "panorama_click_distance_m": (
                 round(panorama_click_distance_m, 2)
                 if panorama_click_distance_m is not None
                 else None
             ),
-            "checked_at": cached[9].isoformat(),
+            "checked_at": cached[10].isoformat(),
         }
 
     metadata = check_streetview_metadata(
@@ -588,15 +698,6 @@ def check_clicked_location_streetview(
         max_attempts=1,
     )
     metadata = _associate_metadata_with_road(road_id, metadata)
-    if (
-        metadata["availability"] == "error"
-        and metadata["status_detail"] == f"UNASSOCIATED_PANORAMA_{CLASSIFICATION_VERSION}"
-    ):
-        metadata = {
-            **metadata,
-            "availability": "unavailable",
-            "status_detail": "NO_ASSOCIATED_PANORAMA",
-        }
 
     panorama_latitude = metadata.get("panorama_latitude")
     panorama_longitude = metadata.get("panorama_longitude")
@@ -608,6 +709,17 @@ def check_clicked_location_streetview(
             panorama_latitude,
             panorama_longitude,
         )
+    if (
+        metadata["availability"] == "available"
+        and panorama_click_distance_m is not None
+        and panorama_click_distance_m > MAX_PANORAMA_CLICK_DISTANCE_M
+    ):
+        metadata = {
+            **metadata,
+            "availability": "unavailable",
+            "panorama_id": None,
+            "status_detail": f"REJECTED_DISTANT_PANORAMA_{CLASSIFICATION_VERSION}",
+        }
     checked_at = datetime.now(timezone.utc)
 
     with get_database_connection() as connection:
@@ -678,45 +790,29 @@ def _check_sample_streetview(
     longitude: float,
     radius_m: int,
 ) -> tuple[dict, int]:
-    primary = check_streetview_metadata(
+    metadata = check_streetview_metadata(
         latitude,
         longitude,
         radius_m,
     )
-    request_count = 1
-
-    if primary["availability"] == "available":
-        return _associate_metadata_with_road(road_id, primary), request_count
-    if primary["availability"] == "error":
-        return primary, request_count
-
-    fallback_radius_m = max(radius_m, FALLBACK_SEARCH_RADIUS_M)
-    if fallback_radius_m == radius_m:
-        return {
-            **primary,
-            "status_detail": f"{primary['status_detail']}_{CLASSIFICATION_VERSION}",
-        }, request_count
-
-    fallback = check_streetview_metadata(
-        latitude,
-        longitude,
-        fallback_radius_m,
-    )
-    request_count += 1
-    if fallback["availability"] == "available":
-        return _associate_metadata_with_road(road_id, fallback), request_count
-    if fallback["availability"] == "unavailable":
-        fallback = {
-            **fallback,
-            "status_detail": f"{fallback['status_detail']}_{CLASSIFICATION_VERSION}",
+    if metadata["availability"] == "available":
+        return _associate_metadata_with_road(road_id, metadata), 1
+    if metadata["availability"] == "unavailable":
+        metadata = {
+            **metadata,
+            "status_detail": f"{metadata['status_detail']}_{CLASSIFICATION_VERSION}",
         }
-    return fallback, request_count
+    return metadata, 1
 
 
 def _checkpoint_query_parameters(
     road_id: int | None,
     spacing_m: float,
 ) -> tuple:
+    deduplication_m = min(
+        CHECKPOINT_DEDUPLICATION_M,
+        max(1.0, spacing_m * 0.4),
+    )
     return (
         road_id,
         road_id,
@@ -724,8 +820,8 @@ def _checkpoint_query_parameters(
         spacing_m,
         spacing_m,
         spacing_m,
-        CHECKPOINT_DEDUPLICATION_M,
-        CHECKPOINT_DEDUPLICATION_M,
+        deduplication_m,
+        deduplication_m,
     )
 
 
@@ -755,8 +851,8 @@ def _generate_checkpoint_rows(
 
 
 def generate_road_sample_points(road_id: int, spacing_m: float) -> list[dict]:
-    if not 25 <= spacing_m <= 500:
-        raise ValueError("Sample spacing must be between 25 and 500 metres")
+    if not 5 <= spacing_m <= 500:
+        raise ValueError("Sample spacing must be between 5 and 500 metres")
 
     rows = _generate_checkpoint_rows(road_id, spacing_m)
     if not rows:
@@ -802,16 +898,16 @@ def preview_road_samples(road_id: int, spacing_m: float) -> dict:
         "sample_count": len(samples),
         "cached_sample_count": cached_count,
         "minimum_new_metadata_requests": uncached_count,
-        "estimated_metadata_requests": uncached_count * 2,
-        "maximum_new_metadata_requests": uncached_count * 2,
+        "estimated_metadata_requests": uncached_count,
+        "maximum_new_metadata_requests": uncached_count,
         "samples": samples,
     }
 
 
 def preview_coverage_samples(spacing_m: float) -> dict:
     """Estimate whole-area sampling without contacting Google."""
-    if not 25 <= spacing_m <= 500:
-        raise ValueError("Sample spacing must be between 25 and 500 metres")
+    if not 5 <= spacing_m <= 500:
+        raise ValueError("Sample spacing must be between 5 and 500 metres")
 
     rows = _generate_checkpoint_rows(None, spacing_m)
     with get_database_connection() as connection:
@@ -834,7 +930,11 @@ def preview_coverage_samples(spacing_m: float) -> dict:
                     )
                 ) OR (
                     sample.availability = 'unavailable'
-                    AND sample.status_detail IN ('ZERO_RESULTS_V2', 'NOT_FOUND_V2')
+                    AND sample.status_detail IN (
+                        'ZERO_RESULTS_V2', 'NOT_FOUND_V2',
+                        'ZERO_RESULTS_V3', 'NOT_FOUND_V3',
+                        'REJECTED_NEARBY_ROAD_V3'
+                    )
                 )
                 """,
                 (MAX_PANORAMA_ROAD_DISTANCE_M,),
@@ -865,16 +965,19 @@ def preview_coverage_samples(spacing_m: float) -> dict:
         "total_road_count": len(per_road),
         "spacing_m": spacing_m,
         "turn_threshold_degrees": TURN_THRESHOLD_DEGREES,
-        "deduplication_distance_m": CHECKPOINT_DEDUPLICATION_M,
+        "deduplication_distance_m": min(
+            CHECKPOINT_DEDUPLICATION_M,
+            max(1.0, spacing_m * 0.4),
+        ),
         "estimated_sample_count": len(rows),
         "checkpoint_kinds": checkpoint_kinds,
         "cached_sample_count": cached_samples,
         "minimum_new_metadata_requests": uncached_samples,
-        "estimated_new_metadata_requests": uncached_samples * 2,
-        "maximum_new_metadata_requests": uncached_samples * 2,
+        "estimated_new_metadata_requests": uncached_samples,
+        "maximum_new_metadata_requests": uncached_samples,
         "request_estimate_note": (
-            "Each uncached sample uses one 50 m request and only uses a second "
-            "100 m request after a conclusive zero-result."
+            "Each uncached sample uses one 50 m metadata request; no wider "
+            "nearby-road fallback is performed."
         ),
         "maximum_samples_for_one_road": max(per_road.values(), default=0),
         "roads_exceeding_per_road_limit": sum(
@@ -911,32 +1014,45 @@ def _get_cached_samples(road_id: int) -> dict[tuple[float, float], dict]:
                     END
                 FROM streetview_samples AS sample
                 JOIN roads AS road ON road.id = sample.road_id
-                WHERE sample.road_id = %s
+                CROSS JOIN LATERAL (
+                    SELECT logical_street_number, selected_for_analysis
+                    FROM roads
+                    WHERE id = %s
+                ) AS target
+                WHERE (
+                    sample.road_id = %s
+                    OR (
+                        target.selected_for_analysis
+                        AND target.logical_street_number IS NOT NULL
+                        AND road.selected_for_analysis
+                        AND road.logical_street_number = target.logical_street_number
+                    )
+                )
                   AND (
                       (
                           sample.availability = 'available'
                           AND sample.panorama_geometry IS NOT NULL
-                          AND ST_DWithin(
-                              sample.panorama_geometry::geography,
-                              road.geometry::geography,
-                              %s
-                          )
                       )
-                      OR (
+                          OR (
                           sample.availability = 'unavailable'
-                          AND sample.status_detail IN ('ZERO_RESULTS_V2', 'NOT_FOUND_V2')
+                          AND sample.status_detail IN (
+                              'ZERO_RESULTS_V2', 'NOT_FOUND_V2',
+                              'ZERO_RESULTS_V3', 'NOT_FOUND_V3',
+                              'REJECTED_NEARBY_ROAD_V3'
+                          )
                       )
                   )
                 """,
                 (
                     road_id,
-                    MAX_PANORAMA_ROAD_DISTANCE_M,
+                    road_id,
                 ),
             )
             rows = cursor.fetchall()
 
-    return {
-        (round(float(row[0]), 6), round(float(row[1]), 6)): {
+    cached_samples = {}
+    for row in rows:
+        sample = {
             "latitude": float(row[0]),
             "longitude": float(row[1]),
             "panorama_id": row[2],
@@ -955,17 +1071,123 @@ def _get_cached_samples(road_id: int) -> dict[tuple[float, float], dict]:
             ),
             "cached": True,
         }
-        for row in rows
-    }
+        if sample["availability"] == "available":
+            validated = _associate_metadata_with_road(
+                road_id,
+                {
+                    "availability": "available",
+                    "status_detail": "OK",
+                    "panorama_id": sample["panorama_id"],
+                    "panorama_latitude": sample["panorama_latitude"],
+                    "panorama_longitude": sample["panorama_longitude"],
+                    "imagery_date": sample["imagery_date"],
+                },
+            )
+            sample.update(validated)
+        cached_samples[(round(float(row[0]), 6), round(float(row[1]), 6))] = sample
+    return cached_samples
 
 
-def _derive_road_status(results: list[dict]) -> str:
-    availability = [result["availability"] for result in results]
+def _persist_checkpoint_result(road_id: int, result: dict) -> None:
+    """Persist one checkpoint immediately so an interrupted pass can resume safely."""
+    if result["availability"] == "error":
+        return
+    panorama_longitude = result.get("panorama_longitude")
+    panorama_latitude = result.get("panorama_latitude")
+    with get_database_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT id, availability
+                FROM streetview_samples
+                WHERE road_id = %s
+                  AND ROUND(ST_Y(sample_geometry)::numeric, 6) = %s
+                  AND ROUND(ST_X(sample_geometry)::numeric, 6) = %s
+                ORDER BY checked_at DESC
+                LIMIT 1
+                """,
+                (
+                    road_id,
+                    round(result["latitude"], 6),
+                    round(result["longitude"], 6),
+                ),
+            )
+            existing = cursor.fetchone()
+            if existing and existing[1] in ("available", "unavailable"):
+                return
+            cursor.execute(
+                """
+                SELECT COALESCE(MAX(sample_index), -1) + 1
+                FROM streetview_samples
+                WHERE road_id = %s
+                """,
+                (road_id,),
+            )
+            next_sample_index = cursor.fetchone()[0]
+            cursor.execute(
+                """
+                INSERT INTO streetview_samples (
+                    road_id,
+                    sample_index,
+                    sample_geometry,
+                    component_index,
+                    measure_fraction,
+                    checkpoint_kind,
+                    panorama_id,
+                    panorama_geometry,
+                    imagery_date,
+                    availability,
+                    status_detail,
+                    checked_at
+                )
+                VALUES (
+                    %s,
+                    %s,
+                    ST_SetSRID(ST_MakePoint(%s, %s), 4326),
+                    %s,
+                    %s,
+                    %s,
+                    %s,
+                    CASE
+                        WHEN %s::double precision IS NULL
+                          OR %s::double precision IS NULL THEN NULL
+                        ELSE ST_SetSRID(ST_MakePoint(%s, %s), 4326)
+                    END,
+                    %s, %s, %s, %s
+                )
+                """,
+                (
+                    road_id,
+                    next_sample_index,
+                    result["longitude"],
+                    result["latitude"],
+                    result["component_index"],
+                    result["measure_fraction"],
+                    result["checkpoint_kind"],
+                    result.get("panorama_id"),
+                    panorama_longitude,
+                    panorama_latitude,
+                    panorama_longitude,
+                    panorama_latitude,
+                    result.get("imagery_date"),
+                    result["availability"],
+                    result["status_detail"],
+                    result["checked_at"],
+                ),
+            )
+
+
+def _derive_road_status(results: list[dict]) -> str | None:
+    availability = [
+        result["availability"]
+        for result in results
+        if result["availability"] in ("available", "unavailable")
+    ]
     if "available" in availability:
         return "available"
     if availability and all(status == "unavailable" for status in availability):
         return "unavailable"
-    return "error"
+    return None
 
 
 def check_road_streetview(
@@ -973,6 +1195,8 @@ def check_road_streetview(
     spacing_m: float = DEFAULT_SAMPLE_SPACING_M,
     radius_m: int = DEFAULT_SEARCH_RADIUS_M,
     refresh: bool = False,
+    transient_cache: dict[tuple[float, float], dict] | None = None,
+    stop_on_network_error: bool = False,
 ) -> dict:
     samples = generate_road_sample_points(road_id, spacing_m)
     checked_at = datetime.now(timezone.utc)
@@ -987,8 +1211,12 @@ def check_road_streetview(
             round(sample["longitude"], 6),
         )
         cached = cached_by_location.get(cache_key)
+        if cached is None and transient_cache is not None:
+            cached = transient_cache.get(cache_key)
         if cached:
-            results.append({**sample, **cached})
+            cached_result = {**sample, **cached}
+            results.append(cached_result)
+            _persist_checkpoint_result(road_id, cached_result)
             continue
 
         metadata, request_count = _check_sample_streetview(
@@ -998,6 +1226,10 @@ def check_road_streetview(
             radius_m,
         )
         metadata_request_count += request_count
+        if stop_on_network_error and metadata.get("status_detail") == "NETWORK_ERROR":
+            raise StreetViewNetworkError(
+                "Street View metadata network access is unavailable"
+            )
         result = {
             **sample,
             **metadata,
@@ -1006,6 +1238,13 @@ def check_road_streetview(
         }
         results.append(result)
         new_results.append(result)
+        _persist_checkpoint_result(road_id, result)
+        if transient_cache is not None:
+            transient_cache[cache_key] = {
+                **metadata,
+                "checked_at": checked_at,
+                "cached": True,
+            }
         cached_by_location[cache_key] = {
             **metadata,
             "checked_at": checked_at,
@@ -1014,95 +1253,18 @@ def check_road_streetview(
 
     road_status = _derive_road_status(results)
 
-    with get_database_connection() as connection:
-        with connection.cursor() as cursor:
-            for result in results:
-                panorama_longitude = result.get("panorama_longitude")
-                panorama_latitude = result.get("panorama_latitude")
+    if road_status is not None:
+        with get_database_connection() as connection:
+            with connection.cursor() as cursor:
                 cursor.execute(
                     """
-                    INSERT INTO streetview_samples (
-                        road_id,
-                        sample_index,
-                        sample_geometry,
-                        component_index,
-                        measure_fraction,
-                        checkpoint_kind,
-                        panorama_id,
-                        panorama_geometry,
-                        imagery_date,
-                        availability,
-                        status_detail,
-                        checked_at
-                    )
-                    VALUES (
-                        %s,
-                        %s,
-                        ST_SetSRID(ST_MakePoint(%s, %s), 4326),
-                        %s,
-                        %s,
-                        %s,
-                        %s,
-                        CASE
-                            WHEN %s::double precision IS NULL
-                              OR %s::double precision IS NULL THEN NULL
-                            ELSE ST_SetSRID(ST_MakePoint(%s, %s), 4326)
-                        END,
-                        %s,
-                        %s,
-                        %s,
-                        %s
-                    )
-                    ON CONFLICT (road_id, sample_index)
-                    DO UPDATE SET
-                        sample_geometry = EXCLUDED.sample_geometry,
-                        component_index = EXCLUDED.component_index,
-                        measure_fraction = EXCLUDED.measure_fraction,
-                        checkpoint_kind = EXCLUDED.checkpoint_kind,
-                        panorama_id = EXCLUDED.panorama_id,
-                        panorama_geometry = EXCLUDED.panorama_geometry,
-                        imagery_date = EXCLUDED.imagery_date,
-                        availability = EXCLUDED.availability,
-                        status_detail = EXCLUDED.status_detail,
-                        checked_at = EXCLUDED.checked_at
+                    UPDATE roads
+                    SET streetview_status = %s,
+                        updated_at = NOW()
+                    WHERE id = %s
                     """,
-                    (
-                        road_id,
-                        result["sample_index"],
-                        result["longitude"],
-                        result["latitude"],
-                        result["component_index"],
-                        result["measure_fraction"],
-                        result["checkpoint_kind"],
-                        result.get("panorama_id"),
-                        panorama_longitude,
-                        panorama_latitude,
-                        panorama_longitude,
-                        panorama_latitude,
-                        result.get("imagery_date"),
-                        result["availability"],
-                        result["status_detail"],
-                        result["checked_at"],
-                    ),
+                    (road_status, road_id),
                 )
-
-            cursor.execute(
-                """
-                DELETE FROM streetview_samples
-                WHERE road_id = %s AND sample_index >= %s
-                """,
-                (road_id, len(results)),
-            )
-
-            cursor.execute(
-                """
-                UPDATE roads
-                SET streetview_status = %s,
-                    updated_at = NOW()
-                WHERE id = %s
-                """,
-                (road_status, road_id),
-            )
 
     panorama_ids = sorted(
         {
@@ -1125,10 +1287,10 @@ def check_road_streetview(
     )
     return {
         "road_id": road_id,
-        "streetview_status": road_status,
+        "streetview_status": road_status or "error",
         "spacing_m": spacing_m,
         "search_radius_m": radius_m,
-        "fallback_search_radius_m": max(radius_m, FALLBACK_SEARCH_RADIUS_M),
+        "fallback_search_radius_m": None,
         "maximum_panorama_road_distance_m": MAX_PANORAMA_ROAD_DISTANCE_M,
         "refresh_requested": refresh,
         "sample_count": len(samples),
@@ -1239,6 +1401,8 @@ def _get_atomic_streetview_coverage_collection() -> dict:
                 WITH components AS (
                     SELECT
                         road.id AS road_id,
+                        road.logical_street_number,
+                        NULLIF(BTRIM(road.street_name), '') AS street_name,
                         dump.path[1] AS component_index,
                         dump.geom::geometry(LineString, 4326) AS geometry
                     FROM roads AS road
@@ -1255,16 +1419,16 @@ def _get_atomic_streetview_coverage_collection() -> dict:
                         sample.*,
                         CASE
                             WHEN sample.availability = 'available'
+                             AND sample.status_detail = 'OK_ASSOCIATED_V3'
                              AND sample.panorama_geometry IS NOT NULL
-                             AND ST_DWithin(
-                                sample.panorama_geometry::geography,
-                                road.geometry::geography,
-                                %s
-                             ) THEN 'available'
+                                THEN 'available'
                             WHEN sample.availability = 'unavailable'
                              AND sample.status_detail IN (
                                 'ZERO_RESULTS_V2',
-                                'NOT_FOUND_V2'
+                                'NOT_FOUND_V2',
+                                'ZERO_RESULTS_V3',
+                                'NOT_FOUND_V3',
+                                'REJECTED_NEARBY_ROAD_V3'
                              )
                                 THEN 'unavailable'
                             ELSE NULL
@@ -1289,6 +1453,13 @@ def _get_atomic_streetview_coverage_collection() -> dict:
                             component.geometry,
                             sample.sample_geometry
                         ) AS located_fraction,
+                        CASE WHEN sample.panorama_geometry IS NULL THEN NULL
+                            ELSE ST_LineLocatePoint(
+                                component.geometry,
+                                sample.panorama_geometry
+                            )
+                        END AS panorama_fraction,
+                        sample.checkpoint_kind,
                         sample.coverage_status,
                         sample.panorama_id,
                         CASE WHEN sample.panorama_geometry IS NULL
@@ -1299,6 +1470,12 @@ def _get_atomic_streetview_coverage_collection() -> dict:
                             AS panorama_longitude,
                         sample.imagery_date,
                         sample.checked_at,
+                        CASE WHEN sample.panorama_geometry IS NULL THEN NULL
+                            ELSE ST_Distance(
+                                sample.sample_geometry::geography,
+                                sample.panorama_geometry::geography
+                            )
+                        END AS panorama_sample_distance_m,
                         CASE WHEN sample.panorama_geometry IS NULL THEN NULL
                             ELSE ST_Distance(
                                 sample.panorama_geometry::geography,
@@ -1328,12 +1505,15 @@ def _get_atomic_streetview_coverage_collection() -> dict:
                         geometry,
                         COALESCE(measure_fraction, located_fraction)
                             AS measure_fraction,
+                        panorama_fraction,
+                        checkpoint_kind,
                         coverage_status,
                         panorama_id,
                         panorama_latitude,
                         panorama_longitude,
                         imagery_date,
                         checked_at,
+                        panorama_sample_distance_m,
                         panorama_road_distance_m
                     FROM located_raw
                     UNION ALL
@@ -1342,163 +1522,338 @@ def _get_atomic_streetview_coverage_collection() -> dict:
                         component_index,
                         geometry,
                         1.0 AS measure_fraction,
+                        1.0 AS panorama_fraction,
+                        checkpoint_kind,
                         coverage_status,
                         panorama_id,
                         panorama_latitude,
                         panorama_longitude,
                         imagery_date,
                         checked_at,
+                        panorama_sample_distance_m,
                         panorama_road_distance_m
                     FROM located_raw
                     WHERE measure_fraction IS NULL
                       AND ST_IsClosed(geometry)
                       AND located_fraction <= 0.000000001
                 ),
-                context AS (
+                ordered_checkpoints AS (
                     SELECT
                         located.*,
-                        LAG(coverage_status) OVER sample_order AS previous_status,
-                        LEAD(coverage_status) OVER sample_order AS next_status,
-                        LAG(panorama_id) OVER sample_order AS previous_panorama_id,
-                        LEAD(panorama_id) OVER sample_order AS next_panorama_id,
-                        LAG(panorama_latitude) OVER sample_order
-                            AS previous_panorama_latitude,
-                        LEAD(panorama_latitude) OVER sample_order
-                            AS next_panorama_latitude,
-                        LAG(panorama_longitude) OVER sample_order
-                            AS previous_panorama_longitude,
-                        LEAD(panorama_longitude) OVER sample_order
-                            AS next_panorama_longitude,
-                        LAG(imagery_date) OVER sample_order AS previous_imagery_date,
-                        LEAD(imagery_date) OVER sample_order AS next_imagery_date,
-                        LAG(panorama_road_distance_m) OVER sample_order
-                            AS previous_road_distance_m,
-                        LEAD(panorama_road_distance_m) OVER sample_order
-                            AS next_road_distance_m
+                        LAG(measure_fraction) OVER checkpoint_order
+                            AS previous_fraction,
+                        LEAD(measure_fraction) OVER checkpoint_order
+                            AS next_fraction,
+                        LEAD(coverage_status) OVER checkpoint_order
+                            AS next_coverage_status,
+                        LEAD(panorama_id) OVER checkpoint_order
+                            AS next_panorama_id,
+                        LEAD(panorama_sample_distance_m) OVER checkpoint_order
+                            AS next_panorama_sample_distance_m
                     FROM located
-                    WINDOW sample_order AS (
+                    WINDOW checkpoint_order AS (
                         PARTITION BY road_id, component_index
                         ORDER BY measure_fraction
                     )
                 ),
-                smoothed AS (
+                checkpoint_portions AS (
+                    SELECT
+                        checkpoint.road_id,
+                        checkpoint.component_index,
+                        COALESCE(
+                            (checkpoint.previous_fraction
+                                + checkpoint.measure_fraction) / 2,
+                            checkpoint.measure_fraction
+                        ) AS start_fraction,
+                        COALESCE(
+                            (checkpoint.measure_fraction
+                                + checkpoint.next_fraction) / 2,
+                            checkpoint.measure_fraction
+                        ) AS end_fraction,
+                        'available' AS availability,
+                        checkpoint.panorama_id,
+                        checkpoint.panorama_latitude,
+                        checkpoint.panorama_longitude,
+                        checkpoint.imagery_date,
+                        checkpoint.checked_at,
+                        checkpoint.panorama_road_distance_m,
+                        ST_CollectionExtract(
+                            ST_Intersection(
+                                ST_Transform(
+                                    ST_LineSubstring(
+                                        checkpoint.geometry,
+                                        COALESCE(
+                                            (checkpoint.previous_fraction
+                                                + checkpoint.measure_fraction) / 2,
+                                            checkpoint.measure_fraction
+                                        ),
+                                        COALESCE(
+                                            (checkpoint.measure_fraction
+                                                + checkpoint.next_fraction) / 2,
+                                            checkpoint.measure_fraction
+                                        )
+                                    ),
+                                    32643
+                                ),
+                                ST_Buffer(
+                                    ST_Transform(
+                                        ST_SetSRID(
+                                            ST_MakePoint(
+                                                checkpoint.panorama_longitude,
+                                                checkpoint.panorama_latitude
+                                            ),
+                                            4326
+                                        ),
+                                        32643
+                                    ),
+                                    %s
+                                )
+                            ),
+                            2
+                        ) AS geometry
+                    FROM ordered_checkpoints AS checkpoint
+                    WHERE checkpoint.coverage_status = 'available'
+                      AND checkpoint.panorama_id IS NOT NULL
+                      AND checkpoint.panorama_latitude IS NOT NULL
+                      AND checkpoint.panorama_longitude IS NOT NULL
+                      AND checkpoint.panorama_sample_distance_m <= %s
+                      AND COALESCE(
+                          (checkpoint.previous_fraction
+                              + checkpoint.measure_fraction) / 2,
+                          checkpoint.measure_fraction
+                      ) < COALESCE(
+                          (checkpoint.measure_fraction
+                              + checkpoint.next_fraction) / 2,
+                          checkpoint.measure_fraction
+                      )
+                ),
+                connecting_portions AS (
+                    SELECT
+                        checkpoint.road_id,
+                        checkpoint.component_index,
+                        checkpoint.measure_fraction AS start_fraction,
+                        checkpoint.next_fraction AS end_fraction,
+                        'available' AS availability,
+                        checkpoint.panorama_id,
+                        checkpoint.panorama_latitude,
+                        checkpoint.panorama_longitude,
+                        checkpoint.imagery_date,
+                        checkpoint.checked_at,
+                        checkpoint.panorama_road_distance_m,
+                        ST_Transform(
+                            ST_LineSubstring(
+                                checkpoint.geometry,
+                                checkpoint.measure_fraction,
+                                checkpoint.next_fraction
+                            ),
+                            32643
+                        ) AS geometry
+                    FROM ordered_checkpoints AS checkpoint
+                    WHERE checkpoint.coverage_status = 'available'
+                      AND checkpoint.next_coverage_status = 'available'
+                      AND EXISTS (
+                          SELECT 1
+                          FROM roads AS active_road
+                          WHERE active_road.id = checkpoint.road_id
+                            AND active_road.selected_for_analysis
+                            AND active_road.logical_street_number IS NOT NULL
+                      )
+                      AND checkpoint.panorama_id IS NOT NULL
+                      AND checkpoint.next_panorama_id IS NOT NULL
+                      AND checkpoint.panorama_sample_distance_m <= %s
+                      AND checkpoint.next_panorama_sample_distance_m <= %s
+                      AND checkpoint.measure_fraction < checkpoint.next_fraction
+                ),
+                junction_pairs AS (
+                    SELECT
+                        first.road_id AS first_road_id,
+                        first.component_index AS first_component_index,
+                        first.geometry AS first_geometry,
+                        second.road_id AS second_road_id,
+                        second.component_index AS second_component_index,
+                        second.geometry AS second_geometry,
+                        point.geom::geometry(Point, 4326) AS junction
+                    FROM components AS first
+                    JOIN components AS second
+                      ON (first.road_id, first.component_index)
+                         < (second.road_id, second.component_index)
+                     AND ST_Intersects(first.geometry, second.geometry)
+                     AND (
+                        (
+                            first.logical_street_number IS NOT NULL
+                            AND first.logical_street_number
+                                = second.logical_street_number
+                        )
+                        OR (
+                            first.street_name IS NOT NULL
+                            AND first.street_name = second.street_name
+                        )
+                     )
+                    CROSS JOIN LATERAL ST_Dump(
+                        ST_CollectionExtract(
+                            ST_Intersection(first.geometry, second.geometry),
+                            1
+                        )
+                    ) AS point
+                ),
+                junction_sides AS (
+                    SELECT
+                        first_road_id AS road_id,
+                        first_component_index AS component_index,
+                        first_geometry AS geometry,
+                        junction
+                    FROM junction_pairs
+                    UNION ALL
+                    SELECT
+                        second_road_id,
+                        second_component_index,
+                        second_geometry,
+                        junction
+                    FROM junction_pairs
+                ),
+                junction_evidence AS (
+                    SELECT
+                        side.*,
+                        evidence.measure_fraction,
+                        evidence.panorama_id,
+                        evidence.panorama_latitude,
+                        evidence.panorama_longitude,
+                        evidence.imagery_date,
+                        evidence.checked_at,
+                        evidence.panorama_road_distance_m,
+                        ST_LineLocatePoint(side.geometry, side.junction)
+                            AS junction_fraction
+                    FROM junction_sides AS side
+                    CROSS JOIN LATERAL (
+                        SELECT located.*
+                        FROM located
+                        WHERE located.road_id = side.road_id
+                          AND located.component_index = side.component_index
+                          AND located.coverage_status = 'available'
+                          AND located.panorama_sample_distance_m <= %s
+                          AND ST_DWithin(
+                            ST_SetSRID(ST_MakePoint(
+                                located.panorama_longitude,
+                                located.panorama_latitude
+                            ), 4326)::geography,
+                            side.junction::geography,
+                            %s
+                          )
+                        ORDER BY ABS(
+                            located.measure_fraction
+                            - ST_LineLocatePoint(side.geometry, side.junction)
+                        )
+                        LIMIT 1
+                    ) AS evidence
+                ),
+                junction_portions AS (
+                    SELECT
+                        evidence.road_id,
+                        evidence.component_index,
+                        LEAST(
+                            evidence.measure_fraction,
+                            evidence.junction_fraction
+                        ) AS start_fraction,
+                        GREATEST(
+                            evidence.measure_fraction,
+                            evidence.junction_fraction
+                        ) AS end_fraction,
+                        'available' AS availability,
+                        evidence.panorama_id,
+                        evidence.panorama_latitude,
+                        evidence.panorama_longitude,
+                        evidence.imagery_date,
+                        evidence.checked_at,
+                        evidence.panorama_road_distance_m,
+                        ST_CollectionExtract(
+                            ST_Intersection(
+                                ST_Transform(
+                                    ST_LineSubstring(
+                                        evidence.geometry,
+                                        LEAST(
+                                            evidence.measure_fraction,
+                                            evidence.junction_fraction
+                                        ),
+                                        GREATEST(
+                                            evidence.measure_fraction,
+                                            evidence.junction_fraction
+                                        )
+                                    ),
+                                    32643
+                                ),
+                                ST_Buffer(
+                                    ST_Transform(
+                                        ST_SetSRID(ST_MakePoint(
+                                            evidence.panorama_longitude,
+                                            evidence.panorama_latitude
+                                        ), 4326),
+                                        32643
+                                    ),
+                                    %s
+                                )
+                            ),
+                            2
+                        ) AS geometry
+                    FROM junction_evidence AS evidence
+                    WHERE ABS(
+                        evidence.measure_fraction - evidence.junction_fraction
+                    ) > 0.000000001
+                ),
+                portions AS (
+                    SELECT * FROM checkpoint_portions
+                    UNION ALL
+                    SELECT * FROM connecting_portions
+                    UNION ALL
+                    SELECT * FROM junction_portions
+                ),
+                official_boundary AS (
+                    SELECT ST_Transform(
+                        ST_Buffer(
+                            ST_Transform(
+                                ST_UnaryUnion(ST_Collect(geometry)),
+                                32643
+                            ),
+                            -3
+                        ),
+                        32643
+                    ) AS geometry
+                    FROM study_areas
+                    WHERE data_source = 'FARMWISEAI_PROVIDED'
+                ),
+                clipped_portions AS (
+                    SELECT
+                        portions.*,
+                        ST_CollectionExtract(
+                            ST_Intersection(
+                                portions.geometry,
+                                official_boundary.geometry
+                            ),
+                            2
+                        ) AS clipped_geometry
+                    FROM portions
+                    CROSS JOIN official_boundary
+                ),
+                merged_portions AS (
                     SELECT
                         road_id,
                         component_index,
-                        geometry,
-                        measure_fraction,
-                        CASE
-                            WHEN coverage_status = 'unavailable'
-                             AND previous_status = 'available'
-                             AND next_status = 'available'
-                                THEN 'available'
-                            ELSE coverage_status
-                        END AS coverage_status,
-                        CASE WHEN coverage_status = 'unavailable'
-                                  AND previous_status = 'available'
-                                  AND next_status = 'available'
-                            THEN COALESCE(previous_panorama_id, next_panorama_id)
-                            ELSE panorama_id END AS panorama_id,
-                        CASE WHEN coverage_status = 'unavailable'
-                                  AND previous_status = 'available'
-                                  AND next_status = 'available'
-                            THEN COALESCE(
-                                previous_panorama_latitude,
-                                next_panorama_latitude
-                            ) ELSE panorama_latitude END AS panorama_latitude,
-                        CASE WHEN coverage_status = 'unavailable'
-                                  AND previous_status = 'available'
-                                  AND next_status = 'available'
-                            THEN COALESCE(
-                                previous_panorama_longitude,
-                                next_panorama_longitude
-                            ) ELSE panorama_longitude END AS panorama_longitude,
-                        CASE WHEN coverage_status = 'unavailable'
-                                  AND previous_status = 'available'
-                                  AND next_status = 'available'
-                            THEN COALESCE(previous_imagery_date, next_imagery_date)
-                            ELSE imagery_date END AS imagery_date,
-                        checked_at,
-                        CASE WHEN coverage_status = 'unavailable'
-                                  AND previous_status = 'available'
-                                  AND next_status = 'available'
-                            THEN COALESCE(
-                                previous_road_distance_m,
-                                next_road_distance_m
-                            ) ELSE panorama_road_distance_m
-                        END AS panorama_road_distance_m
-                    FROM context
-                ),
-                paired AS (
-                    SELECT
-                        smoothed.*,
-                        LEAD(measure_fraction) OVER sample_order AS next_fraction,
-                        LEAD(coverage_status) OVER sample_order AS next_status,
-                        LEAD(panorama_id) OVER sample_order AS next_panorama_id,
-                        LEAD(panorama_latitude) OVER sample_order
-                            AS next_panorama_latitude,
-                        LEAD(panorama_longitude) OVER sample_order
-                            AS next_panorama_longitude,
-                        LEAD(imagery_date) OVER sample_order AS next_imagery_date,
-                        LEAD(checked_at) OVER sample_order AS next_checked_at,
-                        LEAD(panorama_road_distance_m) OVER sample_order
-                            AS next_road_distance_m
-                    FROM smoothed
-                    WINDOW sample_order AS (
-                        PARTITION BY road_id, component_index
-                        ORDER BY measure_fraction
-                    )
-                ),
-                portions AS (
-                    SELECT
-                        paired.road_id,
-                        paired.component_index,
-                        part.start_fraction,
-                        part.end_fraction,
-                        part.availability,
-                        part.panorama_id,
-                        part.panorama_latitude,
-                        part.panorama_longitude,
-                        part.imagery_date,
-                        part.checked_at,
-                        part.panorama_road_distance_m,
-                        ST_LineSubstring(
-                            paired.geometry,
-                            part.start_fraction,
-                            part.end_fraction
-                        ) AS geometry
-                    FROM paired
-                    CROSS JOIN LATERAL (
-                        SELECT
-                            paired.coverage_status AS availability,
-                            paired.panorama_id,
-                            paired.panorama_latitude,
-                            paired.panorama_longitude,
-                            paired.imagery_date,
-                            paired.checked_at,
-                            paired.panorama_road_distance_m,
-                            paired.measure_fraction AS start_fraction,
-                            CASE
-                                WHEN paired.coverage_status = paired.next_status
-                                    THEN paired.next_fraction
-                                ELSE (paired.measure_fraction + paired.next_fraction) / 2
-                            END AS end_fraction
-                        UNION ALL
-                        SELECT
-                            paired.next_status,
-                            paired.next_panorama_id,
-                            paired.next_panorama_latitude,
-                            paired.next_panorama_longitude,
-                            paired.next_imagery_date,
-                            paired.next_checked_at,
-                            paired.next_road_distance_m,
-                            (paired.measure_fraction + paired.next_fraction) / 2,
-                            paired.next_fraction
-                        WHERE paired.coverage_status <> paired.next_status
-                    ) AS part
-                    WHERE paired.next_fraction IS NOT NULL
-                      AND paired.coverage_status IN ('available', 'unavailable')
-                      AND paired.next_status IN ('available', 'unavailable')
+                        MIN(start_fraction) AS start_fraction,
+                        MAX(end_fraction) AS end_fraction,
+                        'available' AS availability,
+                        NULL::text AS panorama_id,
+                        NULL::double precision AS panorama_latitude,
+                        NULL::double precision AS panorama_longitude,
+                        MAX(imagery_date) AS imagery_date,
+                        MAX(checked_at) AS checked_at,
+                        MIN(panorama_road_distance_m) AS panorama_road_distance_m,
+                        ST_LineMerge(
+                            ST_UnaryUnion(ST_Collect(
+                                ST_SnapToGrid(clipped_geometry, 0.01)
+                            ))
+                        ) AS clipped_geometry
+                    FROM clipped_portions
+                    WHERE NOT ST_IsEmpty(clipped_geometry)
+                    GROUP BY road_id, component_index
                 )
                 SELECT
                     ROW_NUMBER() OVER (
@@ -1515,13 +1870,23 @@ def _get_atomic_streetview_coverage_collection() -> dict:
                     imagery_date,
                     checked_at,
                     panorama_road_distance_m,
-                    ST_Length(geometry::geography),
-                    ST_AsGeoJSON(geometry)
-                FROM portions
-                WHERE NOT ST_IsEmpty(geometry)
-                  AND ST_NPoints(geometry) >= 2
+                    ST_Length(
+                        ST_Transform(clipped_geometry, 4326)::geography
+                    ),
+                    ST_AsGeoJSON(ST_Transform(clipped_geometry, 4326))
+                FROM merged_portions
+                WHERE NOT ST_IsEmpty(clipped_geometry)
+                  AND ST_NPoints(clipped_geometry) >= 2
                 """,
-                (MAX_PANORAMA_ROAD_DISTANCE_M,),
+                (
+                    MAX_PANORAMA_CLICK_DISTANCE_M,
+                    MAX_PANORAMA_CLICK_DISTANCE_M,
+                    MAX_PANORAMA_CLICK_DISTANCE_M,
+                    MAX_PANORAMA_CLICK_DISTANCE_M,
+                    MAX_PANORAMA_CLICK_DISTANCE_M,
+                    MAX_PANORAMA_CLICK_DISTANCE_M,
+                    MAX_PANORAMA_CLICK_DISTANCE_M,
+                ),
             )
             rows = cursor.fetchall()
 
@@ -1561,6 +1926,29 @@ def _get_atomic_streetview_coverage_collection() -> dict:
 def get_streetview_coverage_collection() -> dict:
     """Return conclusively classified road portions for map rendering."""
     atomic = _get_atomic_streetview_coverage_collection()
+    road_ids = sorted({
+        feature["properties"]["road_id"]
+        for feature in atomic["features"]
+    })
+    road_context = {}
+    if road_ids:
+        with get_database_connection() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    """
+                    SELECT id, logical_street_number, selected_for_analysis
+                    FROM roads
+                    WHERE id = ANY(%s)
+                    """,
+                    (road_ids,),
+                )
+                road_context = {
+                    row[0]: {
+                        "logical_street_number": row[1],
+                        "selected_for_analysis": row[2],
+                    }
+                    for row in cursor.fetchall()
+                }
     return {
         "type": "FeatureCollection",
         "features": [
@@ -1572,6 +1960,20 @@ def get_streetview_coverage_collection() -> dict:
                     "road_id": feature["properties"]["road_id"],
                     "availability": feature["properties"]["availability"],
                     "length_m": feature["properties"]["length_m"],
+                    "logical_street_number": road_context.get(
+                        feature["properties"]["road_id"], {}
+                    ).get("logical_street_number"),
+                    "selected_for_analysis": road_context.get(
+                        feature["properties"]["road_id"], {}
+                    ).get("selected_for_analysis", False),
+                    "panorama_id": feature["properties"]["panorama_id"],
+                    "panorama_latitude": feature["properties"]["panorama_latitude"],
+                    "panorama_longitude": feature["properties"]["panorama_longitude"],
+                    "imagery_date": feature["properties"]["imagery_date"],
+                    "checked_at": feature["properties"]["checked_at"],
+                    "panorama_road_distance_m": feature["properties"][
+                        "panorama_road_distance_m"
+                    ],
                 },
             }
             for feature in atomic["features"]

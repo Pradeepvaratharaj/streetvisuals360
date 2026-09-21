@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import Brand from './Brand'
-import GoogleStudyAreaMap, { type RoadClickLocation } from './GoogleStudyAreaMap'
+import GoogleStudyAreaMap, {
+  type LogicalStreetContext,
+  type RoadClickLocation,
+} from './GoogleStudyAreaMap'
 import IntelligenceWorkspace from './IntelligenceWorkspace'
 import StreetViewPanel from './StreetViewPanel'
 import {
@@ -23,6 +26,8 @@ type PlatformWorkspaceProps = {
 function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [selectedRoad, setSelectedRoad] = useState<RoadFeature | null>(null)
   const [roadClickLocation, setRoadClickLocation] = useState<RoadClickLocation | null>(null)
+  const [streetViewPosition, setStreetViewPosition] = useState<RoadClickLocation | null>(null)
+  const [currentLogicalStreet, setCurrentLogicalStreet] = useState<LogicalStreetContext | null>(null)
   const [clickedStreetView, setClickedStreetView] = useState<ClickedStreetViewResult | null>(null)
   const [, setRoadSummary] = useState<RoadSummary | null>(null)
   const [selectionRevision, setSelectionRevision] = useState(0)
@@ -40,6 +45,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   ) => {
     setSelectedRoad(road)
     setRoadClickLocation(location)
+    setStreetViewPosition(location)
+    setCurrentLogicalStreet(null)
     setClickedStreetView(null)
     setStreetViewCheckPending(Boolean(road && location))
     setSelectionNotice('')
@@ -48,6 +55,10 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
 
   const handleSummaryLoad = useCallback((summary: RoadSummary | null) => {
     setRoadSummary(summary)
+  }, [])
+
+  const handleStreetViewPositionChange = useCallback((location: RoadClickLocation) => {
+    setStreetViewPosition(location)
   }, [])
 
   useEffect(() => {
@@ -126,14 +137,17 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
 
       <div className="workspace-grid">
         <GoogleStudyAreaMap
+          currentStreetViewPosition={streetViewPosition}
           dataRevision={selectionRevision}
           focusTarget={mapFocusTarget}
+          onLogicalStreetChange={setCurrentLogicalStreet}
           onRoadSelect={handleRoadSelect}
           onSummaryLoad={handleSummaryLoad}
           streetViewPanel={(
             <StreetViewPanel
               loading={streetViewCheckPending}
               location={roadClickLocation}
+              onPositionChange={handleStreetViewPositionChange}
               result={clickedStreetView}
               road={selectedRoad}
             />
@@ -141,7 +155,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
         />
 
         <IntelligenceWorkspace
-          location={roadClickLocation}
+          location={streetViewPosition ?? roadClickLocation}
+          logicalStreet={currentLogicalStreet}
           mapCallbacks={mapCallbacks}
           onQueryRequest={setPreparedQuery}
           onToggleRoadSelection={toggleRoadSelection}

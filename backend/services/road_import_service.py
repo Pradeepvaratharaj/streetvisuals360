@@ -104,6 +104,7 @@ def _create_roads_table(cursor) -> None:
             geometry geometry(MultiLineString, 4326) NOT NULL,
             length_m DOUBLE PRECISION NOT NULL CHECK (length_m >= 0),
             selected_for_analysis BOOLEAN NOT NULL DEFAULT FALSE,
+            logical_street_number INTEGER CHECK (logical_street_number > 0),
             area_character TEXT NOT NULL DEFAULT 'unknown'
                 CHECK (area_character IN ('residential', 'commercial', 'mixed', 'unknown')),
             streetview_status TEXT NOT NULL DEFAULT 'unchecked'
@@ -115,6 +116,13 @@ def _create_roads_table(cursor) -> None:
             created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
+        """
+    )
+    cursor.execute(
+        """
+        ALTER TABLE roads
+        ADD COLUMN IF NOT EXISTS logical_street_number INTEGER
+            CHECK (logical_street_number > 0)
         """
     )
     cursor.execute(

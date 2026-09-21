@@ -60,6 +60,14 @@ export type StreetViewCoverageCollection = {
       road_id: number
       availability: 'available' | 'unavailable'
       length_m: number
+      logical_street_number: number | null
+      selected_for_analysis: boolean
+      panorama_id: string | null
+      panorama_latitude: number | null
+      panorama_longitude: number | null
+      imagery_date: string | null
+      checked_at: string | null
+      panorama_road_distance_m: number | null
     }
   }>
 }
@@ -70,7 +78,26 @@ export type CorridorCollection = {
     type: 'Feature'
     id: number
     geometry: { type: 'MultiPolygon'; coordinates: number[][][][] }
-    properties: { corridor_id: string; street_name: string | null }
+    properties: {
+      corridor_id: string
+      street_name: string | null
+      logical_street_id: string
+      display_name: string
+      corridor_type: 'street' | 'road' | 'neutral'
+      name_source: 'osm' | 'google_geocoding' | 'unresolved'
+      naming_confidence: number
+      review_required: boolean
+      verified_length_m: number
+      maximum_continuous_verified_length_m: number
+      total_original_length_m: number
+      coverage_status: 'verified' | 'partial'
+      road_ids: number[]
+      verified_coverage_geometry: {
+        type: 'MultiLineString'
+        coordinates: number[][][]
+      }
+      label_position: { lat: number; lng: number }
+    }
   }>
 }
 
@@ -148,7 +175,7 @@ export type ClickedStreetViewResult = {
   imagery_date?: string | null
   panorama_road_distance_m?: number | null
   panorama_click_distance_m?: number | null
-  checked_at: string
+  checked_at: string | null
 }
 
 export type StreetViewSummary = {

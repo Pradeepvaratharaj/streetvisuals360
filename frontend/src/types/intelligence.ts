@@ -1,4 +1,4 @@
-export type IntelligenceDomain = 'urban' | 'property' | 'review'
+export type IntelligenceDomain = 'urban' | 'property' | 'satellite' | 'review'
 
 export type MapFocusTarget = {
   domain: IntelligenceDomain
@@ -115,6 +115,56 @@ export type PropertyMatchRecord = {
   review_status: ReviewStatus
   evidence: string | null
   observation_date: string | null
+}
+
+export type PropertySearchMode = 'Location' | 'Survey Number' | 'Patta'
+
+export type PropertySearchContext = {
+  mode: PropertySearchMode
+  query: string
+}
+
+export type PropertyComparisonData = {
+  propertyId?: string | null
+  buildingId?: string | null
+  surveyNumber?: string | null
+  street?: string | null
+  latitude?: number | null
+  longitude?: number | null
+  parcelLatitude?: number | null
+  parcelLongitude?: number | null
+  observedUsage?: BuildingUsage | null
+  recordedUsage?: string | null
+  observedFloors?: number | null
+  recordedFloors?: number | null
+  buildingType?: string | null
+  recordedBuildingType?: string | null
+  signageText?: string | null
+  referenceInformation?: string | null
+  recordAvailable?: boolean
+  matchStatus?: PropertyMatchStatus | null
+  matchConfidence?: number | null
+  evidence?: string | null
+  observationDate?: string | null
+  reviewStatus?: ReviewStatus | null
+}
+
+export type SatelliteAnalysisType =
+  | 'solar_potential'
+  | 'parking'
+  | 'building_rooftop'
+  | 'open_space_land_use'
+
+export type SatelliteObservationRecord = {
+  observationId: string
+  analysisType: SatelliteAnalysisType
+  latitude: number
+  longitude: number
+  geometryId?: string | null
+  areaLabel?: string | null
+  confidence?: number | null
+  evidence?: string | null
+  observationDate?: string | null
 }
 
 export type ReviewItem = {

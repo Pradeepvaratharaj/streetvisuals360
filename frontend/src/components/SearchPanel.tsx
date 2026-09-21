@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react'
+import type { PropertySearchContext, PropertySearchMode } from '../types/intelligence'
 
 const searchModes = ['Location', 'Survey Number', 'Patta'] as const
-type SearchMode = (typeof searchModes)[number]
+type SearchMode = (typeof searchModes)[number] & PropertySearchMode
 
 const placeholders: Record<SearchMode, string> = {
   Location: 'Enter an area or street',
@@ -11,14 +12,22 @@ const placeholders: Record<SearchMode, string> = {
 
 type SearchPanelProps = {
   compact?: boolean
+  onSearch?: (context: PropertySearchContext) => void
 }
 
-function SearchPanel({ compact = false }: SearchPanelProps) {
+function SearchPanel({ compact = false, onSearch }: SearchPanelProps) {
   const [mode, setMode] = useState<SearchMode>('Location')
+  const [query, setQuery] = useState('')
   const [notice, setNotice] = useState('')
 
   const submitSearch = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
+    const normalized = query.trim()
+    if (!normalized) {
+      setNotice(`Enter a ${mode.toLowerCase()} to search.`)
+      return
+    }
+    onSearch?.({ mode, query: normalized })
     setNotice('Demo only — parcel search will connect to PostGIS in a later step.')
   }
 
@@ -48,8 +57,10 @@ function SearchPanel({ compact = false }: SearchPanelProps) {
         <span className="search-form__icon" aria-hidden="true">⌖</span>
         <input
           id={compact ? 'workspace-search' : 'landing-search'}
+          onChange={(event) => setQuery(event.target.value)}
           placeholder={placeholders[mode]}
           type="search"
+          value={query}
         />
         <button type="submit">Search</button>
       </form>

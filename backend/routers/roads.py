@@ -10,6 +10,10 @@ from services.road_service import (
     get_roads_collection,
     update_road_selection,
 )
+from services.corridor_identity_service import (
+    get_corridor_identities,
+    resolve_corridor_identities,
+)
 
 router = APIRouter(prefix="/roads", tags=["roads"])
 
@@ -51,6 +55,22 @@ def get_logical_corridors():
     try:
         return get_logical_corridors_collection()
     except (psycopg.Error, OSError, ValueError) as error:
+        raise _unavailable(error) from error
+
+
+@router.get("/corridor-identities")
+def get_corridor_identity_records():
+    try:
+        return {"identities": list(get_corridor_identities().values())}
+    except (psycopg.Error, OSError, ValueError) as error:
+        raise _unavailable(error) from error
+
+
+@router.post("/corridor-identities/resolve")
+def resolve_corridor_identity_records():
+    try:
+        return resolve_corridor_identities()
+    except (psycopg.Error, OSError, RuntimeError, ValueError) as error:
         raise _unavailable(error) from error
 
 

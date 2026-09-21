@@ -40,7 +40,7 @@ def streetview_summary():
 
 @router.get("/coverage-preview")
 def coverage_preview(
-    spacing_m: float = Query(default=50, ge=25, le=500),
+    spacing_m: float = Query(default=50, ge=5, le=500),
 ):
     """Estimate whole-area metadata usage without making Google requests."""
     try:
@@ -77,7 +77,7 @@ def check_clicked_location(location: ClickedLocationCheck):
 @router.get("/roads/{road_id}/preview")
 def preview_streetview_samples(
     road_id: int,
-    spacing_m: float = Query(default=50, ge=25, le=500),
+    spacing_m: float = Query(default=50, ge=20, le=500),
 ):
     try:
         return preview_road_samples(road_id, spacing_m)
@@ -91,7 +91,7 @@ def preview_streetview_samples(
 @router.post("/roads/{road_id}/check")
 def check_streetview_for_road(
     road_id: int,
-    spacing_m: float = Query(default=50, ge=25, le=500),
+    spacing_m: float = Query(default=50, ge=5, le=500),
     radius_m: int = Query(default=50, ge=10, le=100),
     refresh: bool = Query(default=False),
 ):

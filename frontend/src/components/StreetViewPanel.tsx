@@ -10,9 +10,16 @@ type StreetViewPanelProps = {
   location: RoadClickLocation | null
   result: ClickedStreetViewResult | null
   loading: boolean
+  onPositionChange?: (location: RoadClickLocation) => void
 }
 
-function StreetViewPanel({ road, location, result, loading }: StreetViewPanelProps) {
+function StreetViewPanel({
+  road,
+  location,
+  result,
+  loading,
+  onPositionChange,
+}: StreetViewPanelProps) {
   const panoramaContainer = useRef<HTMLDivElement>(null)
   const panoramaRef = useRef<google.maps.StreetViewPanorama | null>(null)
   const [viewerState, setViewerState] = useState<ViewerState>('idle')
@@ -40,6 +47,7 @@ function StreetViewPanel({ road, location, result, loading }: StreetViewPanelPro
 
     let active = true
     const panoramaId = result.panorama_id
+    let positionListener: google.maps.MapsEventListener | null = null
 
     const openPanorama = async () => {
       try {
@@ -61,6 +69,11 @@ function StreetViewPanel({ road, location, result, loading }: StreetViewPanelPro
           )
         }
 
+        positionListener = panoramaRef.current.addListener('position_changed', () => {
+          const position = panoramaRef.current?.getPosition()
+          if (!active || !position) return
+          onPositionChange?.({ lat: position.lat(), lng: position.lng() })
+        })
         panoramaRef.current.setPano(panoramaId)
         panoramaRef.current.setPov({ heading: 0, pitch: 0 })
         panoramaRef.current.setVisible(true)
@@ -76,8 +89,9 @@ function StreetViewPanel({ road, location, result, loading }: StreetViewPanelPro
     void openPanorama()
     return () => {
       active = false
+      positionListener?.remove()
     }
-  }, [loading, location, result, road])
+  }, [loading, location, onPositionChange, result, road])
 
   const displayState: ViewerState = !road || !location
     ? 'idle'
@@ -124,8 +138,8 @@ function StreetViewPanel({ road, location, result, loading }: StreetViewPanelPro
         <div className={`streetview-panel__state streetview-panel__state--${displayState}`}>
           <strong>
             {displayState === 'idle' && 'Select a road on the map'}
-            {displayState === 'loading' && 'Finding nearby Street View...'}
-            {displayState === 'unavailable' && 'No Street View available'}
+            {displayState === 'loading' && 'Checking Street View at this location...'}
+            {displayState === 'unavailable' && 'No Street View available at this location'}
             {displayState === 'error' && 'Street View could not load'}
           </strong>
           <p>

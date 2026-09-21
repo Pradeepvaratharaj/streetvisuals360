@@ -1,15 +1,17 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import SearchPanel from './SearchPanel'
+import PropertyMatchingPanel, { type PropertyResultFilter } from './PropertyMatchingPanel'
 import type { ClickedStreetViewResult, RoadFeature } from '../services/api'
 import type {
   IntelligenceDomain,
   IntelligenceMapCallbacks,
   IntelligenceQueryRequest,
-  PropertyMatchRecord,
+  PropertyComparisonData,
+  PropertySearchContext,
 } from '../types/intelligence'
-import type { RoadClickLocation } from './GoogleStudyAreaMap'
+import type { LogicalStreetContext, RoadClickLocation } from './GoogleStudyAreaMap'
 
-type PrimaryModule = 'urban' | 'property'
+type PrimaryModule = 'urban' | 'property' | 'satellite'
 type UrbanAnalysis =
   | 'road-condition'
   | 'accessibility'
@@ -34,10 +36,22 @@ type VisualKind =
   | 'commercial'
   | 'ocr'
   | 'confidence'
+  | 'road-condition'
+  | 'accessibility'
+  | 'infrastructure-condition'
+  | 'gap-analysis'
+  | 'maintenance'
+  | 'field-verification'
+  | 'satellite'
+  | 'solar'
+  | 'parking'
+  | 'rooftop'
+  | 'open-space'
 
 type IntelligenceWorkspaceProps = {
   selectedRoad: RoadFeature | null
   location: RoadClickLocation | null
+  logicalStreet: LogicalStreetContext | null
   streetViewResult: ClickedStreetViewResult | null
   streetViewLoading: boolean
   selectionPending: boolean
@@ -58,13 +72,13 @@ const assetCategories: Array<{ id: VisualKind; label: string }> = [
   { id: 'signboard', label: 'Signboards & Signage' },
 ]
 
-const urbanAnalysisCategories: Array<{ id: UrbanAnalysis; label: string }> = [
-  { id: 'road-condition', label: 'Road Condition' },
-  { id: 'accessibility', label: 'Accessibility' },
-  { id: 'infrastructure-condition', label: 'Infrastructure Condition' },
-  { id: 'gap-analysis', label: 'Infrastructure Gaps' },
-  { id: 'maintenance', label: 'Maintenance' },
-  { id: 'field-verification', label: 'Field Verification' },
+const urbanAnalysisCategories: Array<{ id: UrbanAnalysis; label: string; visual: VisualKind }> = [
+  { id: 'road-condition', label: 'Road Condition', visual: 'road-condition' },
+  { id: 'accessibility', label: 'Accessibility', visual: 'accessibility' },
+  { id: 'infrastructure-condition', label: 'Infrastructure Condition', visual: 'infrastructure-condition' },
+  { id: 'gap-analysis', label: 'Infrastructure Gap Analysis', visual: 'gap-analysis' },
+  { id: 'maintenance', label: 'Maintenance', visual: 'maintenance' },
+  { id: 'field-verification', label: 'Field Verification', visual: 'field-verification' },
 ]
 
 const characteristicCategories: Array<{ id: VisualKind; label: string }> = [
@@ -74,6 +88,13 @@ const characteristicCategories: Array<{ id: VisualKind; label: string }> = [
   { id: 'commercial', label: 'Commercial Activity' },
   { id: 'ocr', label: 'Visible Signage / OCR' },
   { id: 'confidence', label: 'Review Confidence' },
+]
+
+const satelliteCategories: Array<{ id: VisualKind; label: string; description: string }> = [
+  { id: 'solar', label: 'Solar Potential', description: 'Rooftop visibility and potential usable rooftop-space observations.' },
+  { id: 'parking', label: 'Parking', description: 'Visible parking areas and parking-related land-use observations.' },
+  { id: 'rooftop', label: 'Building & Rooftop', description: 'Top-down building footprint, density and rooftop observations.' },
+  { id: 'open-space', label: 'Open Space & Land Use', description: 'Visible open areas, vegetation and broad land-use observations.' },
 ]
 
 function VisualIcon({ kind }: { kind: VisualKind }) {
@@ -125,6 +146,39 @@ function VisualIcon({ kind }: { kind: VisualKind }) {
       break
     case 'confidence':
       drawing = <><path d="M24 5l15 6v11c0 10-6 17-15 21-9-4-15-11-15-21V11z" /><path d="M16 24l5 5 11-12" /></>
+      break
+    case 'road-condition':
+      drawing = <><path d="M8 40l10-34M40 40L30 6M13 28h8M27 28h8" /><path d="M24 10v7M24 22v7M24 35v5" /></>
+      break
+    case 'accessibility':
+      drawing = <><circle cx="24" cy="9" r="4" /><path d="M24 14v13M24 19l-9 6M24 19l9 5M24 27l-7 14M24 27l9 14" /></>
+      break
+    case 'infrastructure-condition':
+      drawing = <><path d="M7 39h34M12 39V18h24v21M18 18V9h12v9" /><path d="M19 25h10M19 31h6M34 8l7 7M41 8l-7 7" /></>
+      break
+    case 'gap-analysis':
+      drawing = <><path d="M6 37h10V23H6zM20 37h8V9h-8zM32 37h10V29H32z" /><path d="M9 17l7-7 7 5 10-9" /></>
+      break
+    case 'maintenance':
+      drawing = <><path d="M10 39l15-15M29 20l9-9M7 42l6-1-5-5z" /><path d="M30 7a8 8 0 00-8 10l-11 11 9 9 11-11a8 8 0 0010-8l-7 3-5-5z" /></>
+      break
+    case 'field-verification':
+      drawing = <><path d="M10 7h28v36H10zM17 7V4h14v3M16 18h16M16 25h10" /><path d="M27 34l4 4 8-10" /></>
+      break
+    case 'satellite':
+      drawing = <><path d="M18 13l17 17M12 7l7 2 20 20 2 7-5 5-7-2L9 19 7 12z" /><path d="M8 40l10-10M13 45l10-10M32 8l8 8M28 12l8-8" /></>
+      break
+    case 'solar':
+      drawing = <><circle cx="36" cy="12" r="6" /><path d="M36 2v3M36 19v3M26 12h3M43 12h3M7 24h27l5 18H12zM13 30h21M15 36h21M20 24l-2 18M29 24l3 18" /></>
+      break
+    case 'parking':
+      drawing = <><rect x="7" y="5" width="34" height="38" rx="4" /><path d="M18 35V13h9a7 7 0 010 14h-9M18 27h9" /></>
+      break
+    case 'rooftop':
+      drawing = <><path d="M5 24L24 8l19 16M10 21v21h28V21" /><path d="M16 28h16v9H16zM20 28v9M28 28v9" /></>
+      break
+    case 'open-space':
+      drawing = <><path d="M5 38c8-9 13-8 19 0 6-11 12-9 19 0" /><circle cx="36" cy="10" r="5" /><path d="M12 31V18M12 18l-6 7M12 18l6 7M12 18l-4-6M12 18l4-6" /></>
       break
     case 'property':
       drawing = <><path d="M7 42V20L24 8l17 12v22M15 42V26h18v16" /><path d="M20 31h8M20 36h8M33 10l8 6" /></>
@@ -190,24 +244,39 @@ function DashboardSection({
   mapCallbacks: IntelligenceMapCallbacks
 }) {
   const urban = domain === 'urban'
+  const satellite = domain === 'satellite'
+  const title = urban
+    ? 'Urban Intelligence Dashboard'
+    : satellite
+      ? 'Satellite Intelligence Dashboard'
+      : 'Building & Property Dashboard'
+  const description = urban
+    ? 'Visualize detected assets and street-level observations.'
+    : satellite
+      ? 'Visualize future satellite-based land and infrastructure observations.'
+      : 'Visualize building characteristics and property-record comparison.'
+  const kpis = urban
+    ? ['Detected Assets', 'Streetlights', 'Electric Poles', 'Traffic Signals', 'Issues / Review']
+    : satellite
+      ? ['Solar Observations', 'Parking Areas', 'Buildings / Rooftops', 'Open-Space Observations']
+      : ['Buildings', 'Commercial', 'Residential', 'Matched', 'Unmatched', 'Review Needed']
+  const charts = urban
+    ? ['Assets by Type', 'Assets by Street', 'Street Infrastructure', 'Road / Infrastructure Issues']
+    : satellite
+      ? ['Solar Potential by Area', 'Parking Facilities by Area', 'Building / Rooftop Observations', 'Land-Use / Open-Space Observations']
+      : ['Buildings by Usage', 'Buildings by Visible Floors', 'Matched vs Unmatched', 'Unmatched Buildings by Street']
   return (
     <section className="embedded-dashboard">
       <header>
-        <span>{urban ? 'Urban Intelligence Dashboard' : 'Building & Property Dashboard'}</span>
-        <p>{urban
-          ? 'Visualize detected assets and street-level observations.'
-          : 'Visualize building characteristics and property-record comparison.'}</p>
+        <span>{title}</span>
+        <p>{description}</p>
       </header>
-      <KpiGrid labels={urban
-        ? ['Detected Assets', 'Streetlights', 'Electric Poles', 'Traffic Signals', 'Issues / Review']
-        : ['Buildings', 'Commercial', 'Residential', 'Matched', 'Unmatched', 'Review Needed']} />
+      <KpiGrid labels={kpis} />
       <ChartGrid
-        labels={urban
-          ? ['Assets by Type', 'Assets by Street', 'Street Infrastructure', 'Road / Infrastructure Issues']
-          : ['Buildings by Usage', 'Buildings by Visible Floors', 'Matched vs Unmatched', 'Unmatched Buildings by Street']}
+        labels={charts}
         onStreetSelection={mapCallbacks.onFocusStreet}
       />
-      {!urban && (
+      {domain === 'property' && (
         <p className="dashboard-interaction-note">
           Future street selection will focus the logical street, highlight unmatched buildings,
           and open building evidence and property comparison.
@@ -220,6 +289,7 @@ function DashboardSection({
 function SelectedRoadCard({
   road,
   location,
+  logicalStreet,
   result,
   loading,
   selectionPending,
@@ -228,6 +298,7 @@ function SelectedRoadCard({
 }: {
   road: RoadFeature | null
   location: RoadClickLocation | null
+  logicalStreet: LogicalStreetContext | null
   result: ClickedStreetViewResult | null
   loading: boolean
   selectionPending: boolean
@@ -241,6 +312,13 @@ function SelectedRoadCard({
       <span>Selected map context</span>
       <h3>{road.properties.street_name || 'Unnamed road'}</h3>
       <dl>
+        <div>
+          <dt>Logical Street</dt>
+          <dd>{logicalStreet?.displayName ?? '—'}</dd>
+        </div>
+        {logicalStreet?.streetName && (
+          <div><dt>Project ID</dt><dd>{logicalStreet.internalLabel}</dd></div>
+        )}
         <div><dt>Latitude</dt><dd>{location?.lat.toFixed(7) ?? '—'}</dd></div>
         <div><dt>Longitude</dt><dd>{location?.lng.toFixed(7) ?? '—'}</dd></div>
         <div><dt>Road type</dt><dd>{road.properties.road_type}</dd></div>
@@ -267,46 +345,11 @@ function SelectedRoadCard({
   )
 }
 
-type PropertyResultRecord = PropertyMatchRecord & {
-  latitude?: number | null
-  longitude?: number | null
-  usage?: string | null
-  visible_floors?: number | null
-  building_type?: string | null
-  visible_signage?: boolean | null
-  ocr_text?: string | null
-}
-
-function PropertyResultCard({ record }: { record: PropertyResultRecord | null }) {
-  if (!record) {
-    return <EmptyState title="No property results available" text="Building observations and record comparisons will appear after analysis." />
-  }
-
-  const fields = [
-    ['Property / Building ID', record.building_id || record.property_id],
-    ['Street', record.street_name],
-    ['Location', record.latitude != null && record.longitude != null
-      ? `${record.latitude.toFixed(7)}, ${record.longitude.toFixed(7)}`
-      : null],
-    ['Usage', record.usage],
-    ['Visible Floors', record.visible_floors == null ? null : String(record.visible_floors)],
-    ['Building Type', record.building_type],
-    ['Visible Signage', record.visible_signage == null ? null : record.visible_signage ? 'Observed' : 'Not observed'],
-    ['OCR Text', record.ocr_text],
-    ['Property Record', record.record_information],
-    ['Match Status', record.match_status],
-    ['Confidence', record.match_confidence == null ? null : `${Math.round(record.match_confidence * 100)}%`],
-    ['Evidence', record.evidence],
-    ['Observation Date', record.observation_date],
-  ].filter((field): field is [string, string] => Boolean(field[1]))
-
-  return <dl className="property-result-card">{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-}
-
 function UrbanModule({
   mapCallbacks,
   selectedRoad,
   location,
+  logicalStreet,
   streetViewResult,
   streetViewLoading,
   selectionPending,
@@ -338,20 +381,17 @@ function UrbanModule({
 
   return (
     <>
-      <section className="domain-intro">
-        <span>Urban Intelligence</span>
-        <p>Street assets, infrastructure and public-realm observations.</p>
-      </section>
-
       <section className="visual-analysis-section">
         <h2>Street assets</h2>
-        <div className="visual-card-grid">
+        <div className="visual-card-grid compact-five-grid">
           {assetCategories.map((category) => (
             <button
+              aria-label={category.label}
               aria-pressed={selectedAsset === category.id}
               className={selectedAsset === category.id ? 'is-active' : ''}
               key={category.id}
               onClick={() => selectAsset(category.id)}
+              title={category.label}
               type="button"
             >
               <span><VisualIcon kind={category.id} /></span>
@@ -361,17 +401,22 @@ function UrbanModule({
         </div>
       </section>
 
-      <section className="secondary-analysis-section">
-        <h2>More Urban Analysis</h2>
-        <div>
+      <section className="visual-analysis-section urban-analysis-section">
+        <h2>Urban Analysis</h2>
+        <div className="visual-card-grid compact-five-grid">
           {urbanAnalysisCategories.map((category) => (
             <button
+              aria-label={category.label}
               aria-pressed={selectedAnalysis === category.id}
               className={selectedAnalysis === category.id ? 'is-active' : ''}
               key={category.id}
               onClick={() => selectAnalysis(category.id)}
+              title={category.label}
               type="button"
-            >{category.label}</button>
+            >
+              <span><VisualIcon kind={category.visual} /></span>
+              <strong>{category.label}</strong>
+            </button>
           ))}
         </div>
       </section>
@@ -384,6 +429,7 @@ function UrbanModule({
         <SelectedRoadCard
           loading={streetViewLoading}
           location={location}
+          logicalStreet={logicalStreet}
           notice={selectionNotice || streetViewNotice}
           onToggle={onToggleRoadSelection}
           result={streetViewResult}
@@ -397,7 +443,10 @@ function UrbanModule({
 
 function PropertyModule({ mapCallbacks }: { mapCallbacks: IntelligenceMapCallbacks }) {
   const [selectedCharacteristic, setSelectedCharacteristic] = useState('')
-  const [matchFilter, setMatchFilter] = useState('All')
+  const [searchContext, setSearchContext] = useState<PropertySearchContext | null>(null)
+  const [propertyResults] = useState<PropertyComparisonData[]>([])
+  const [selectedComparison, setSelectedComparison] = useState<PropertyComparisonData | null>(null)
+  const [matchFilter, setMatchFilter] = useState<PropertyResultFilter>('all')
   const [taskFilterSelected, setTaskFilterSelected] = useState(false)
 
   const selectCharacteristic = (id: VisualKind) => {
@@ -405,30 +454,43 @@ function PropertyModule({ mapCallbacks }: { mapCallbacks: IntelligenceMapCallbac
     mapCallbacks.onClearMapResults('property')
   }
 
-  const selectMatchFilter = (filter: string) => {
-    setMatchFilter(filter)
-    setTaskFilterSelected(false)
-    mapCallbacks.onClearMapResults('property')
+  const selectPropertyResult = (result: PropertyComparisonData) => {
+    setSelectedComparison(result)
+    if (result.latitude != null && result.longitude != null) {
+      mapCallbacks.onFocusRecord({
+        domain: 'property',
+        recordId: result.propertyId || result.buildingId || 'property-result',
+        latitude: result.latitude,
+        longitude: result.longitude,
+        zoom: 19,
+      })
+    }
   }
 
   return (
     <>
-      <section className="domain-intro property-domain-intro">
-        <span>Building &amp; Property Intelligence</span>
-        <p>Analyze building characteristics and compare observations with property records.</p>
-      </section>
-
-      <div className="property-search simplified-property-search"><SearchPanel compact /></div>
+      <div className="property-search simplified-property-search">
+        <SearchPanel
+          compact
+          onSearch={(context) => {
+            setSearchContext(context)
+            setSelectedComparison(null)
+            mapCallbacks.onClearMapResults('property')
+          }}
+        />
+      </div>
 
       <section className="visual-analysis-section building-characteristics">
         <h2>Building Characteristics</h2>
-        <div className="visual-card-grid characteristic-grid">
+        <div className="visual-card-grid characteristic-grid compact-five-grid">
           {characteristicCategories.map((category) => (
             <button
+              aria-label={category.label}
               aria-pressed={selectedCharacteristic === category.id}
               className={selectedCharacteristic === category.id ? 'is-active' : ''}
               key={category.id}
               onClick={() => selectCharacteristic(category.id)}
+              title={category.label}
               type="button"
             >
               <span><VisualIcon kind={category.id} /></span>
@@ -444,22 +506,21 @@ function PropertyModule({ mapCallbacks }: { mapCallbacks: IntelligenceMapCallbac
         />
       </section>
 
-      <section className="property-matching-section">
-        <header><h2>Property Matching</h2><p>Compare observed building evidence with available property records.</p></header>
-        <div className="status-filter-row property-status-filters">
-          {['All', 'Matched', 'Unmatched', 'Review Needed'].map((filter) => (
-            <button
-              aria-pressed={matchFilter === filter && !taskFilterSelected}
-              className={matchFilter === filter && !taskFilterSelected ? 'is-active' : ''}
-              key={filter}
-              onClick={() => selectMatchFilter(filter)}
-              type="button"
-            >{filter}</button>
-          ))}
-        </div>
-        <div className="matching-flow" aria-label="Prepared property matching workflow">
-          <span>Street View observation</span><i>→</i><span>Building characteristics</span><i>→</i><span>Property record comparison</span>
-        </div>
+      <PropertyMatchingPanel
+        activeFilter={matchFilter}
+        comparison={selectedComparison}
+        context={searchContext}
+        onFilterChange={(filter) => {
+          setMatchFilter(filter)
+          setTaskFilterSelected(false)
+          mapCallbacks.onClearMapResults('property')
+        }}
+        onSelectResult={selectPropertyResult}
+        results={propertyResults}
+      />
+
+      <section className="task-five-section">
+        <span>Task 5 Analysis</span>
         <button
           aria-pressed={taskFilterSelected}
           className={`task-five-card${taskFilterSelected ? ' is-active' : ''}`}
@@ -473,7 +534,6 @@ function PropertyModule({ mapCallbacks }: { mapCallbacks: IntelligenceMapCallbac
           <div><strong>Unmatched Commercial &gt;2 Floors</strong><small>Commercial buildings with more than two visible floors without a matching property record.</small></div>
           <b aria-hidden="true">→</b>
         </button>
-        <PropertyResultCard record={null} />
       </section>
 
       <DashboardSection domain="property" mapCallbacks={mapCallbacks} />
@@ -481,9 +541,50 @@ function PropertyModule({ mapCallbacks }: { mapCallbacks: IntelligenceMapCallbac
   )
 }
 
+function SatelliteModule({ mapCallbacks }: { mapCallbacks: IntelligenceMapCallbacks }) {
+  const [selectedAnalysis, setSelectedAnalysis] = useState('')
+  const selectedLabel = satelliteCategories.find((item) => item.id === selectedAnalysis)?.label
+
+  return (
+    <>
+      <section className="visual-analysis-section satellite-analysis-section">
+        <h2>Satellite Analysis</h2>
+        <div className="visual-card-grid satellite-card-grid">
+          {satelliteCategories.map((category) => (
+            <button
+              aria-label={category.label}
+              aria-pressed={selectedAnalysis === category.id}
+              className={selectedAnalysis === category.id ? 'is-active' : ''}
+              key={category.id}
+              onClick={() => {
+                setSelectedAnalysis((current) => current === category.id ? '' : category.id)
+                mapCallbacks.onClearMapResults('satellite')
+              }}
+              title={category.description}
+              type="button"
+            >
+              <span><VisualIcon kind={category.id} /></span>
+              <strong>{category.label}</strong>
+            </button>
+          ))}
+        </div>
+        <p className="satellite-observation-note">
+          Satellite results will be observation-based. No imagery source or analytical processing is connected yet.
+        </p>
+      </section>
+      <EmptyState
+        title={selectedLabel ? `No ${selectedLabel.toLowerCase()} analysis available yet.` : 'No satellite analysis available yet.'}
+        text="Future results can focus a map location or polygon and open evidence details without replacing the Google basemap."
+      />
+      <DashboardSection domain="satellite" mapCallbacks={mapCallbacks} />
+    </>
+  )
+}
+
 function IntelligenceWorkspace({
   selectedRoad,
   location,
+  logicalStreet,
   streetViewResult,
   streetViewLoading,
   selectionPending,
@@ -539,7 +640,7 @@ function IntelligenceWorkspace({
           type="button"
         >
           <span><VisualIcon kind="urban" /></span>
-          <div><strong>Urban Intelligence</strong><small>Detect and analyze street assets, infrastructure and road conditions.</small></div>
+          <div><strong>Urban Intelligence</strong><small>Street assets and infrastructure analysis</small></div>
         </button>
         <button
           aria-pressed={primaryModule === 'property'}
@@ -548,7 +649,16 @@ function IntelligenceWorkspace({
           type="button"
         >
           <span><VisualIcon kind="property" /></span>
-          <div><strong>Building &amp; Property</strong><small>Analyze building characteristics and compare property records.</small></div>
+          <div><strong>Building &amp; Property</strong><small>Building characteristics and property intelligence</small></div>
+        </button>
+        <button
+          aria-pressed={primaryModule === 'satellite'}
+          className={primaryModule === 'satellite' ? 'is-active' : ''}
+          onClick={() => selectModule('satellite')}
+          type="button"
+        >
+          <span><VisualIcon kind="satellite" /></span>
+          <div><strong>Satellite Intelligence</strong><small>Satellite-based land and infrastructure analysis</small></div>
         </button>
       </div>
 
@@ -556,6 +666,7 @@ function IntelligenceWorkspace({
         {primaryModule === 'urban' ? (
           <UrbanModule
             location={location}
+            logicalStreet={logicalStreet}
             mapCallbacks={mapCallbacks}
             onToggleRoadSelection={onToggleRoadSelection}
             selectedRoad={selectedRoad}
@@ -565,7 +676,9 @@ function IntelligenceWorkspace({
             streetViewNotice={streetViewNotice}
             streetViewResult={streetViewResult}
           />
-        ) : <PropertyModule mapCallbacks={mapCallbacks} />}
+        ) : primaryModule === 'property'
+          ? <PropertyModule mapCallbacks={mapCallbacks} />
+          : <SatelliteModule mapCallbacks={mapCallbacks} />}
         <p className="inspector-footnote">No AI models are connected and no detections or property records are fabricated.</p>
       </div>
     </aside>

@@ -1,9 +1,11 @@
 import json
 
 from database import get_database_connection
+from services.corridor_identity_service import get_corridor_identities
 from services.streetview_service import get_streetview_coverage_collection
 
 MINIMUM_TARGET_KM = 3.0
+MINIMUM_MEANINGFUL_VERIFIED_CORRIDOR_M = 100.0
 
 ROAD_SELECT = """
     SELECT
@@ -62,47 +64,63 @@ def get_roads_collection(selected_only: bool = False) -> dict:
 
 
 def get_logical_corridors_collection() -> dict:
-    """Build narrow, study-area-clipped outlines for selected logical corridors."""
+    """Build project corridors from persisted, verified Street View portions."""
+    coverage = get_streetview_coverage_collection()
+    identities = get_corridor_identities()
     with get_database_connection() as connection:
         with connection.cursor() as cursor:
             cursor.execute(
                 """
-                WITH named_clusters AS (
+                WITH verified_portions AS (
                     SELECT
-                        BTRIM(street_name) AS street_name,
-                        UNNEST(ST_ClusterWithin(
-                            ST_Transform(geometry, 32643),
-                            5
-                        )) AS geometry
+                        (feature -> 'properties' ->> 'road_id')::integer AS road_id,
+                        ST_SetSRID(
+                            ST_GeomFromGeoJSON(feature ->> 'geometry'),
+                            4326
+                        ) AS geometry
+                    FROM JSONB_ARRAY_ELEMENTS(%s::jsonb -> 'features') AS feature
+                    WHERE feature -> 'properties' ->> 'availability' = 'available'
+                ),
+                original_corridors AS (
+                    SELECT
+                        logical_street_number AS corridor_id,
+                        CASE WHEN COUNT(DISTINCT NULLIF(BTRIM(street_name), '')) = 1
+                            THEN MAX(NULLIF(BTRIM(street_name), ''))
+                            ELSE NULL END AS display_name,
+                        SUM(ST_Length(geometry::geography)) AS original_length_m,
+                        ARRAY_AGG(id ORDER BY id) AS road_ids
                     FROM roads
                     WHERE selected_for_analysis
-                      AND NULLIF(BTRIM(street_name), '') IS NOT NULL
-                    GROUP BY BTRIM(street_name)
+                      AND logical_street_number IS NOT NULL
+                    GROUP BY logical_street_number
                 ),
-                unnamed_clusters AS (
+                verified_corridors AS (
                     SELECT
-                        NULL::text AS street_name,
-                        UNNEST(ST_ClusterWithin(
-                            ST_Transform(geometry, 32643),
-                            5
-                        )) AS geometry
-                    FROM roads
-                    WHERE selected_for_analysis
-                      AND NULLIF(BTRIM(street_name), '') IS NULL
+                        road.logical_street_number AS corridor_id,
+                        ST_Multi(ST_CollectionExtract(ST_UnaryUnion(
+                            ST_Collect(ST_Transform(portion.geometry, 32643))
+                        ), 2)) AS verified_geometry
+                    FROM verified_portions AS portion
+                    JOIN roads AS road ON road.id = portion.road_id
+                    WHERE road.selected_for_analysis
+                      AND road.logical_street_number IS NOT NULL
+                    GROUP BY road.logical_street_number
                 ),
-                clusters AS (
-                    SELECT * FROM named_clusters
-                    UNION ALL
-                    SELECT * FROM unnamed_clusters
-                ),
-                numbered AS (
+                verified_metrics AS (
                     SELECT
-                        ROW_NUMBER() OVER (
-                            ORDER BY street_name NULLS LAST, ST_XMin(geometry), ST_YMin(geometry)
-                        ) AS corridor_id,
-                        street_name,
-                        geometry
-                    FROM clusters
+                        verified.*,
+                        ST_Length(
+                            ST_Transform(verified.verified_geometry, 4326)::geography
+                        ) AS verified_length_m,
+                        (
+                            SELECT MAX(ST_Length(
+                                ST_Transform(part.geom, 4326)::geography
+                            ))
+                            FROM ST_Dump(
+                                ST_LineMerge(verified.verified_geometry)
+                            ) AS part
+                        ) AS maximum_continuous_length_m
+                    FROM verified_corridors AS verified
                 ),
                 official_boundary AS (
                     SELECT ST_Transform(ST_UnaryUnion(ST_Collect(geometry)), 32643)
@@ -111,22 +129,49 @@ def get_logical_corridors_collection() -> dict:
                     WHERE data_source = 'FARMWISEAI_PROVIDED'
                 )
                 SELECT
-                    corridor_id,
-                    street_name,
+                    original.corridor_id,
+                    original.display_name,
                     ST_AsGeoJSON(ST_Transform(
                         ST_Multi(ST_CollectionExtract(
                             ST_Intersection(
-                                ST_Buffer(numbered.geometry, 7, 'endcap=flat join=round'),
+                                ST_Buffer(
+                                    verified.verified_geometry,
+                                    7,
+                                    'endcap=flat join=round'
+                                ),
                                 official_boundary.geometry
                             ),
                             3
                         )),
                         4326
-                    ))
-                FROM numbered
+                    )),
+                    ST_AsGeoJSON(ST_Transform(verified.verified_geometry, 4326)),
+                    verified.verified_length_m,
+                    original.original_length_m,
+                    CASE
+                        WHEN verified.verified_length_m >= original.original_length_m - 1
+                            THEN 'verified'
+                        ELSE 'partial'
+                    END,
+                    original.road_ids,
+                    ST_Y(ST_Transform(
+                        ST_PointOnSurface(ST_Buffer(verified.verified_geometry, 7)),
+                        4326
+                    )),
+                    ST_X(ST_Transform(
+                        ST_PointOnSurface(ST_Buffer(verified.verified_geometry, 7)),
+                        4326
+                    )),
+                    verified.maximum_continuous_length_m
+                FROM verified_metrics AS verified
+                JOIN original_corridors AS original
+                  ON original.corridor_id = verified.corridor_id
                 CROSS JOIN official_boundary
-                ORDER BY corridor_id
-                """
+                WHERE NOT ST_IsEmpty(verified.verified_geometry)
+                  AND verified.maximum_continuous_length_m >= %s
+                ORDER BY original.corridor_id
+                """,
+                (json.dumps(coverage), MINIMUM_MEANINGFUL_VERIFIED_CORRIDOR_M),
             )
             rows = cursor.fetchall()
 
@@ -138,8 +183,36 @@ def get_logical_corridors_collection() -> dict:
                 "id": row[0],
                 "geometry": json.loads(row[2]),
                 "properties": {
-                    "corridor_id": f"corridor-{row[0]}",
+                    "corridor_id": identities.get(row[0], {}).get(
+                        "corridor_id", f"LS-{row[0]:02d}"
+                    ),
                     "street_name": row[1],
+                    "logical_street_id": f"LS-{row[0]:02d}",
+                    "display_name": identities.get(row[0], {}).get(
+                        "display_name", row[1] or f"LS-{row[0]:02d}"
+                    ),
+                    "corridor_type": identities.get(row[0], {}).get(
+                        "corridor_type", "neutral"
+                    ),
+                    "name_source": identities.get(row[0], {}).get(
+                        "name_source", "osm" if row[1] else "unresolved"
+                    ),
+                    "naming_confidence": identities.get(row[0], {}).get(
+                        "naming_confidence", 1.0 if row[1] else 0.0
+                    ),
+                    "review_required": identities.get(row[0], {}).get(
+                        "review_required", not bool(row[1])
+                    ),
+                    "verified_length_m": round(float(row[4]), 2),
+                    "total_original_length_m": round(float(row[5]), 2),
+                    "coverage_status": row[6],
+                    "road_ids": row[7],
+                    "verified_coverage_geometry": json.loads(row[3]),
+                    "label_position": {
+                        "lat": float(row[8]),
+                        "lng": float(row[9]),
+                    },
+                    "maximum_continuous_verified_length_m": round(float(row[10]), 2),
                 },
             }
             for row in rows
