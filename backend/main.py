@@ -2,6 +2,8 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from routers.health import router as health_router
+from routers.intelligence import router as intelligence_router
+from routers.locations import router as locations_router
 from routers.parcels import router as parcels_router
 from routers.roads import router as roads_router
 from routers.streetview import router as streetview_router
@@ -17,6 +19,8 @@ app.add_middleware(
 )
 
 app.include_router(health_router)
+app.include_router(intelligence_router)
+app.include_router(locations_router)
 app.include_router(parcels_router)
 app.include_router(study_area_router)
 app.include_router(roads_router)

@@ -6,6 +6,8 @@ import {
   fetchStreetViewCoverage,
   fetchStudyArea,
   type CorridorCollection,
+  type PreAiObservation,
+  type ResolvedStreet,
   type RoadFeature,
   type RoadSummary,
   type StudyAreaProperties,
@@ -38,16 +40,18 @@ type GoogleStudyAreaMapProps = {
   currentStreetViewPosition?: RoadClickLocation | null
   onLogicalStreetChange?: (street: LogicalStreetContext | null) => void
   streetViewPanel?: ReactNode
+  resolvedStreet?: ResolvedStreet | null
+  resultObservations?: PreAiObservation[]
 }
 
 type LayerVisibility = {
   studyArea: boolean
-  roads: boolean
+  streetViewCoverage: boolean
 }
 
 const INITIAL_LAYERS: LayerVisibility = {
   studyArea: true,
-  roads: true,
+  streetViewCoverage: true,
 }
 
 function extendBounds(
@@ -131,7 +135,7 @@ function roadStyle(): google.maps.Data.StyleOptions {
 }
 
 function roadHitStyle(layers: LayerVisibility): google.maps.Data.StyleOptions {
-  if (layers.roads) {
+  if (layers.streetViewCoverage) {
     return {
       strokeColor: '#000000',
       strokeOpacity: 0,
@@ -151,14 +155,19 @@ function GoogleStudyAreaMap({
   currentStreetViewPosition,
   onLogicalStreetChange,
   streetViewPanel,
+  resolvedStreet,
+  resultObservations = [],
 }: GoogleStudyAreaMapProps) {
   const mapContainer = useRef<HTMLDivElement>(null)
   const mapRef = useRef<google.maps.Map | null>(null)
+  const streetViewCoverageLayerRef = useRef<google.maps.StreetViewCoverageLayer | null>(null)
   const boundaryLayerRef = useRef<google.maps.Data | null>(null)
   const roadLayerRef = useRef<google.maps.Data | null>(null)
   const roadHitLayerRef = useRef<google.maps.Data | null>(null)
   const verifiedCoverageLayerRef = useRef<google.maps.Data | null>(null)
   const corridorLayerRef = useRef<google.maps.Data | null>(null)
+  const resolvedStreetLayerRef = useRef<google.maps.Data | null>(null)
+  const resultMarkersRef = useRef<google.maps.Marker[]>([])
   const corridorFeaturesRef = useRef<CorridorCollection['features']>([])
   const activeCorridorIdRef = useRef<string | null>(null)
   const selectedMarkerRef = useRef<google.maps.Marker | null>(null)
@@ -249,11 +258,60 @@ function GoogleStudyAreaMap({
   }, [focusTarget])
 
   useEffect(() => {
+    const map = mapRef.current
+    const layer = resolvedStreetLayerRef.current
+    if (!map || !layer) return
+    layer.forEach((feature) => layer.remove(feature))
+    if (!resolvedStreet) return
+    layer.addGeoJson({
+      type: 'Feature',
+      geometry: resolvedStreet.geometry,
+      properties: {
+        street_id: resolvedStreet.street_id,
+        display_name: resolvedStreet.display_name,
+        road_ids: resolvedStreet.road_ids,
+      },
+    })
+    const bounds = new google.maps.LatLngBounds(
+      { lat: resolvedStreet.bounds.south, lng: resolvedStreet.bounds.west },
+      { lat: resolvedStreet.bounds.north, lng: resolvedStreet.bounds.east },
+    )
+    map.fitBounds(bounds, 76)
+  }, [resolvedStreet])
+
+  useEffect(() => {
+    const map = mapRef.current
+    resultMarkersRef.current.forEach((marker) => marker.setMap(null))
+    resultMarkersRef.current = []
+    if (!map) return
+    resultMarkersRef.current = resultObservations.map((observation) => new google.maps.Marker({
+      map,
+      position: { lat: observation.latitude, lng: observation.longitude },
+      title: `${observation.object_type} - mock pre-AI observation`,
+      zIndex: 11,
+      icon: {
+        path: google.maps.SymbolPath.CIRCLE,
+        fillColor: observation.category === 'building' ? '#7c3aed' : '#0f766e',
+        fillOpacity: 0.92,
+        strokeColor: '#ffffff',
+        strokeOpacity: 1,
+        strokeWeight: 1.5,
+        scale: 5,
+      },
+    }))
+  }, [resultObservations])
+
+  useEffect(() => {
     boundaryLayerRef.current?.setMap(layers.studyArea ? mapRef.current : null)
     roadLayerRef.current?.revertStyle()
     roadLayerRef.current?.setStyle(roadStyle)
     roadHitLayerRef.current?.setStyle(() => roadHitStyle(layers))
-    verifiedCoverageLayerRef.current?.setMap(layers.roads ? mapRef.current : null)
+    streetViewCoverageLayerRef.current?.setMap(
+      layers.streetViewCoverage ? mapRef.current : null,
+    )
+    verifiedCoverageLayerRef.current?.setMap(
+      layers.streetViewCoverage ? mapRef.current : null,
+    )
   }, [layers])
 
   useEffect(() => {
@@ -268,7 +326,7 @@ function GoogleStudyAreaMap({
 
     const initialize = async () => {
       try {
-        const [{ maps }, studyArea] = await Promise.all([
+        const [{ maps, streetView }, studyArea] = await Promise.all([
           loadGoogleMapLibraries(),
           fetchStudyArea(abortController.signal),
         ])
@@ -292,13 +350,17 @@ function GoogleStudyAreaMap({
         mapRef.current = map
         addOsmAttribution(map)
 
+        const streetViewCoverageLayer = new streetView.StreetViewCoverageLayer()
+        streetViewCoverageLayer.setMap(map)
+        streetViewCoverageLayerRef.current = streetViewCoverageLayer
+
         const boundaryLayer = new google.maps.Data({ map })
         boundaryLayerRef.current = boundaryLayer
         boundaryLayer.addGeoJson(studyArea as object)
         boundaryLayer.setStyle({
           fillColor: '#60a5fa',
           fillOpacity: 0.12,
-          strokeColor: '#2563eb',
+          strokeColor: '#F97316',
           strokeOpacity: 1,
           strokeWeight: 3.25,
           clickable: false,
@@ -321,9 +383,9 @@ function GoogleStudyAreaMap({
 
         const verifiedCoverageLayer = new google.maps.Data({ map })
         verifiedCoverageLayer.setStyle({
-          strokeColor: '#6b7280',
-          strokeOpacity: 0.95,
-          strokeWeight: 3,
+          strokeColor: '#000000',
+          strokeOpacity: 0,
+          strokeWeight: 11,
           clickable: true,
           zIndex: 6,
         })
@@ -343,6 +405,16 @@ function GoogleStudyAreaMap({
           }
         })
         corridorLayerRef.current = corridorLayer
+
+        const resolvedStreetLayer = new google.maps.Data({ map })
+        resolvedStreetLayer.setStyle({
+          strokeColor: '#16a34a',
+          strokeOpacity: 1,
+          strokeWeight: 6,
+          clickable: false,
+          zIndex: 8,
+        })
+        resolvedStreetLayerRef.current = resolvedStreetLayer
 
         const loadRoads = async () => {
           setRoadState('loading')
@@ -469,6 +541,8 @@ function GoogleStudyAreaMap({
       reloadRoadsRef.current = null
       boundaryLayerRef.current?.setMap(null)
       boundaryLayerRef.current = null
+      streetViewCoverageLayerRef.current?.setMap(null)
+      streetViewCoverageLayerRef.current = null
       roadLayerRef.current?.setMap(null)
       roadLayerRef.current = null
       roadHitLayerRef.current?.setMap(null)
@@ -479,6 +553,10 @@ function GoogleStudyAreaMap({
       selectedMarkerRef.current = null
       corridorLayerRef.current?.setMap(null)
       corridorLayerRef.current = null
+      resolvedStreetLayerRef.current?.setMap(null)
+      resolvedStreetLayerRef.current = null
+      resultMarkersRef.current.forEach((marker) => marker.setMap(null))
+      resultMarkersRef.current = []
       corridorLabelsRef.current.forEach((marker) => marker.setMap(null))
       corridorLabelsRef.current = []
       corridorFeaturesRef.current = []
@@ -510,6 +588,17 @@ function GoogleStudyAreaMap({
               type="checkbox"
             />
             Study area
+          </label>
+          <label>
+            <input
+              checked={layers.streetViewCoverage}
+              onChange={(event) => setLayers((current) => ({
+                ...current,
+                streetViewCoverage: event.target.checked,
+              }))}
+              type="checkbox"
+            />
+            Street View coverage
           </label>
           <label className="is-disabled">
             <input disabled type="checkbox" /> Parcels
@@ -570,7 +659,8 @@ function GoogleStudyAreaMap({
 
         <div className="study-area-legend" aria-label="Map legend">
           <span><i className="legend-boundary" aria-hidden="true" /> Official study area</span>
-          <span><i className="legend-streetview-verified" aria-hidden="true" /> Street View available</span>
+          <span><i className="legend-google-streetview" aria-hidden="true" /> Google Street View coverage</span>
+          <span><i className="legend-resolved-street" aria-hidden="true" /> Resolved street</span>
           <span><i className="legend-current-location" aria-hidden="true" /> Current Street View location</span>
         </div>
 

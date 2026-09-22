@@ -8,16 +8,14 @@ import IntelligenceWorkspace from './IntelligenceWorkspace'
 import StreetViewPanel from './StreetViewPanel'
 import {
   checkClickedStreetView,
+  type PreAiObservation,
+  type ResolvedStreet,
   updateRoadSelection,
   type ClickedStreetViewResult,
   type RoadFeature,
   type RoadSummary,
 } from '../services/api'
-import type {
-  IntelligenceMapCallbacks,
-  IntelligenceQueryRequest,
-  MapFocusTarget,
-} from '../types/intelligence'
+import type { IntelligenceMapCallbacks, MapFocusTarget } from '../types/intelligence'
 
 type PlatformWorkspaceProps = {
   onExit: () => void
@@ -36,7 +34,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [streetViewCheckPending, setStreetViewCheckPending] = useState(false)
   const [streetViewCheckNotice, setStreetViewCheckNotice] = useState('')
   const [mapFocusTarget, setMapFocusTarget] = useState<MapFocusTarget | null>(null)
-  const [, setPreparedQuery] = useState<IntelligenceQueryRequest | null>(null)
+  const [resolvedStreet, setResolvedStreet] = useState<ResolvedStreet | null>(null)
+  const [resultObservations, setResultObservations] = useState<PreAiObservation[]>([])
   const selectedRoadId = selectedRoad?.properties.id
 
   const handleRoadSelect = useCallback((
@@ -143,6 +142,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           onLogicalStreetChange={setCurrentLogicalStreet}
           onRoadSelect={handleRoadSelect}
           onSummaryLoad={handleSummaryLoad}
+          resolvedStreet={resolvedStreet}
+          resultObservations={resultObservations}
           streetViewPanel={(
             <StreetViewPanel
               loading={streetViewCheckPending}
@@ -158,7 +159,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           location={streetViewPosition ?? roadClickLocation}
           logicalStreet={currentLogicalStreet}
           mapCallbacks={mapCallbacks}
-          onQueryRequest={setPreparedQuery}
+          onObservationsChange={setResultObservations}
+          onResolvedStreetChange={setResolvedStreet}
           onToggleRoadSelection={toggleRoadSelection}
           selectedRoad={selectedRoad}
           selectionNotice={selectionNotice}

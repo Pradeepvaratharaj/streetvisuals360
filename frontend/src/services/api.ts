@@ -192,6 +192,163 @@ export type StreetViewSummary = {
   unique_panoramas: number
 }
 
+export type ResolvedStreet = {
+  street_id: string
+  display_name: string
+  normalized_name: string
+  entity_type: 'street' | 'road' | 'place'
+  source: 'osm' | 'google_geocoding'
+  provider_place_id: string | null
+  resolution_confidence: number
+  metadata: Record<string, unknown>
+  road_ids: number[]
+  geometry: {
+    type: 'MultiLineString'
+    coordinates: number[][][]
+  }
+  bounds: { south: number; west: number; north: number; east: number }
+  center: { lat: number; lng: number }
+  within_study_area: boolean
+}
+
+export type LocationResolution = {
+  status: 'resolved' | 'ambiguous' | 'unresolved' | 'outside_study_area' | 'no_road_match' | 'api_error'
+  query: string
+  cached: boolean
+  google_requests: number
+  street: ResolvedStreet | null
+  candidates: Array<{
+    street_id?: string
+    display_name: string
+    road_ids: number[]
+    bounds: ResolvedStreet['bounds']
+    center: ResolvedStreet['center']
+    source: string
+  }>
+  error_code: string | null
+}
+
+export type StreetViewAnalysisLocation = {
+  checkpoint_id: string
+  road_id: number
+  checkpoint: { latitude: number; longitude: number }
+  panorama_id: string | null
+  panorama_coordinates: { latitude: number; longitude: number } | null
+  imagery_date: string | null
+  validation_state: 'available' | 'unavailable' | 'unresolved'
+  heading: number | null
+  panorama_road_distance_m: number | null
+}
+
+export type StreetPreparation = {
+  street_id: string
+  display_name: string
+  road_ids: number[]
+  geometry: ResolvedStreet['geometry']
+  bounds: ResolvedStreet['bounds']
+  spacing_m: number
+  expected_checkpoint_count: number
+  cached_checkpoint_count: number
+  available_checkpoint_count: number
+  unavailable_checkpoint_count: number
+  unresolved_cached_checkpoint_count: number
+  new_metadata_requests_required: number
+  metadata_requests_made: number
+  unique_panorama_count: number
+  analysis_locations: StreetViewAnalysisLocation[]
+  checkpoint_evidence: StreetViewAnalysisLocation[]
+  status: 'ready' | 'no_street_view'
+  note: string
+}
+
+export type MockReviewStatus = 'pending_review' | 'approved' | 'rejected' | 'needs_review'
+
+export type PreAiObservation = {
+  observation_id: string
+  data_source: 'MOCK_PRE_AI'
+  is_mock: true
+  street_id: string
+  street_name: string
+  road_id: number
+  checkpoint_id: string | null
+  panorama_id: string | null
+  latitude: number
+  longitude: number
+  imagery_date: string | null
+  evidence_reference: string | null
+  category: 'asset' | 'building'
+  object_type: string
+  attributes: {
+    asset_type?: string
+    condition?: string
+    building_usage?: string
+    visible_floors?: number
+    building_type?: string
+    ocr_text?: string | null
+    match_status?: string
+  }
+  confidence: number
+  analysis_timestamp: string
+  model_provider: 'mock'
+  model_name: string
+  model_version: string
+  review_status: MockReviewStatus
+  reviewer_notes: string | null
+}
+
+export type StructuredPreAiQuery = {
+  raw_query: string
+  valid: boolean
+  errors: string[]
+  domain: 'urban_intelligence' | 'building_property' | 'satellite_intelligence'
+  intent: string
+  entity: string | null
+  location_text: string | null
+  uses_current_location: boolean
+  usage: string | null
+  min_visible_floors: number | null
+  match_status: string | null
+  max_confidence: number | null
+}
+
+export type RoutedPreAiQuery = {
+  status: string
+  structured_query: StructuredPreAiQuery
+  resolution: LocationResolution | null
+  streetview_preparation: StreetPreparation | null
+  observations: PreAiObservation[]
+  result_count: number
+  message: string
+  data_source?: 'MOCK_PRE_AI'
+  is_mock?: true
+}
+
+export type MockAnalytics = {
+  data_source: 'MOCK_PRE_AI'
+  is_mock: true
+  kpis: {
+    observation_count: number
+    asset_count: number
+    building_count: number
+    commercial_building_count: number
+    matched_building_count: number
+    unmatched_building_count: number
+    task_five_count: number
+    review_count: number
+  }
+  by_street: Array<{
+    street_id: string
+    street_name: string
+    bounds: ResolvedStreet['bounds']
+    center: ResolvedStreet['center']
+    asset_count: number
+    building_count: number
+    unmatched_building_count: number
+    task_five_count: number
+  }>
+  observations: PreAiObservation[]
+}
+
 function isStudyAreaCollection(value: unknown): value is StudyAreaCollection {
   if (!value || typeof value !== 'object') return false
 
@@ -338,4 +495,72 @@ export async function fetchStreetViewSummary(
   const response = await fetch(`${API_BASE_URL}/streetview/summary`, { signal })
   if (!response.ok) throw new Error('Street View summary request failed')
   return response.json() as Promise<StreetViewSummary>
+}
+
+export async function resolveStreetPlace(
+  locationText: string,
+  allowGoogle = true,
+): Promise<LocationResolution> {
+  const response = await fetch(`${API_BASE_URL}/locations/resolve`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ location_text: locationText, allow_google: allowGoogle }),
+  })
+  if (!response.ok) throw new Error('Street/place resolution failed')
+  return response.json() as Promise<LocationResolution>
+}
+
+export async function fetchResolvedStreet(streetId: string): Promise<ResolvedStreet> {
+  const response = await fetch(`${API_BASE_URL}/locations/${encodeURIComponent(streetId)}`)
+  if (!response.ok) throw new Error('Resolved street request failed')
+  return response.json() as Promise<ResolvedStreet>
+}
+
+export async function prepareResolvedStreet(streetId: string): Promise<StreetPreparation> {
+  const response = await fetch(
+    `${API_BASE_URL}/locations/${encodeURIComponent(streetId)}/streetview-preparation`,
+  )
+  if (!response.ok) throw new Error('Street View preparation failed')
+  return response.json() as Promise<StreetPreparation>
+}
+
+export async function routePreAiQuery(
+  query: string,
+  contextStreetId?: string,
+): Promise<RoutedPreAiQuery> {
+  const response = await fetch(`${API_BASE_URL}/intelligence/queries/route`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      query,
+      allow_google: true,
+      context_street_id: contextStreetId || null,
+    }),
+  })
+  if (!response.ok) throw new Error('Pre-AI query routing failed')
+  return response.json() as Promise<RoutedPreAiQuery>
+}
+
+export async function fetchMockAnalytics(streetId?: string): Promise<MockAnalytics> {
+  const query = streetId ? `?street_id=${encodeURIComponent(streetId)}` : ''
+  const response = await fetch(`${API_BASE_URL}/intelligence/analytics/mock${query}`)
+  if (!response.ok) throw new Error('Mock analytics request failed')
+  return response.json() as Promise<MockAnalytics>
+}
+
+export async function updateMockObservationReview(
+  observationId: string,
+  reviewStatus: MockReviewStatus,
+  reviewerNotes?: string,
+): Promise<PreAiObservation> {
+  const response = await fetch(
+    `${API_BASE_URL}/intelligence/observations/mock/${encodeURIComponent(observationId)}/review`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ review_status: reviewStatus, reviewer_notes: reviewerNotes || null }),
+    },
+  )
+  if (!response.ok) throw new Error('Review update failed')
+  return response.json() as Promise<PreAiObservation>
 }

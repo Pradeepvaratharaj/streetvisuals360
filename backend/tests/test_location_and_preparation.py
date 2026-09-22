@@ -1,0 +1,100 @@
+import unittest
+from unittest.mock import patch
+
+from services.location_resolution_service import resolve_location
+from services.street_preparation_service import prepare_resolved_street
+
+
+class LocationResolutionIntegrationTests(unittest.TestCase):
+    def test_multiple_genuine_osm_streets_resolve_without_google(self):
+        for name in (
+            "Ganapathy - Avarampalayam Road",
+            "Sathy Main Road",
+            "Sakthi Main Road",
+        ):
+            with self.subTest(name=name):
+                result = resolve_location(name, allow_google=False)
+                self.assertEqual(result["status"], "resolved")
+                self.assertEqual(result["google_requests"], 0)
+                self.assertTrue(result["street"]["within_study_area"])
+                self.assertGreaterEqual(len(result["street"]["road_ids"]), 1)
+                self.assertEqual(result["street"]["geometry"]["type"], "MultiLineString")
+
+    def test_unknown_local_name_requires_controlled_google_lookup(self):
+        result = resolve_location("Definitely Missing Example Street", allow_google=False)
+        self.assertEqual(result["status"], "unresolved")
+        self.assertEqual(result["error_code"], "GOOGLE_LOOKUP_REQUIRED")
+        self.assertEqual(result["google_requests"], 0)
+
+    def test_name_normalization_reuses_the_same_street_identity(self):
+        canonical = resolve_location("Sathy Main Road", allow_google=False)
+        normalized = resolve_location("  SATHY   MAIN ROAD  ", allow_google=False)
+        self.assertEqual(normalized["status"], "resolved")
+        self.assertEqual(
+            normalized["street"]["street_id"], canonical["street"]["street_id"]
+        )
+
+    @patch("services.location_resolution_service._cached_result", return_value=None)
+    @patch("services.location_resolution_service._local_road_candidates", return_value=[])
+    @patch(
+        "services.location_resolution_service._google_candidates",
+        side_effect=RuntimeError("network blocked"),
+    )
+    def test_google_network_error_is_not_cached_as_unresolved(
+        self, _google, _local, _cached
+    ):
+        result = resolve_location("Network Failure Test Road", allow_google=True)
+        self.assertEqual(result["status"], "api_error")
+        self.assertEqual(result["google_requests"], 1)
+        self.assertIn("network", result["error_code"].casefold())
+
+    @patch("services.location_resolution_service._cache_result")
+    @patch("services.location_resolution_service._cached_result", return_value=None)
+    @patch("services.location_resolution_service._local_road_candidates")
+    def test_duplicate_local_name_is_ambiguous(
+        self, candidates, _cached, _cache
+    ):
+        base = {
+            "display_name": "Duplicate Test Avenue",
+            "road_ids": [1],
+            "bounds": {"south": 11.03, "west": 76.97, "north": 11.031, "east": 76.971},
+            "center": {"lat": 11.0305, "lng": 76.9705},
+        }
+        candidates.return_value = [base, {**base, "road_ids": [2]}]
+        result = resolve_location("Duplicate Test Avenue", allow_google=False)
+        self.assertEqual(result["status"], "ambiguous")
+        self.assertEqual(len(result["candidates"]), 2)
+
+    @patch("services.location_resolution_service._point_in_study_area", return_value=False)
+    @patch("services.location_resolution_service._google_candidates")
+    @patch("services.location_resolution_service._local_road_candidates", return_value=[])
+    @patch("services.location_resolution_service._cache_result")
+    @patch("services.location_resolution_service._cached_result", return_value=None)
+    def test_google_candidate_outside_boundary_is_rejected(
+        self, _cached, _cache, _local, google, _inside
+    ):
+        google.return_value = [{
+            "display_name": "Outside Test Road",
+            "latitude": 12.0,
+            "longitude": 77.0,
+            "place_id": "test-place",
+            "provider_types": ["route"],
+            "provider_bounds": None,
+        }]
+        result = resolve_location("Outside Test Road", allow_google=True)
+        self.assertEqual(result["status"], "outside_study_area")
+        self.assertEqual(result["google_requests"], 1)
+
+    def test_resolved_street_preparation_reuses_cache_without_requests(self):
+        resolution = resolve_location("Ganapathy - Avarampalayam Road", False)
+        prepared = prepare_resolved_street(resolution["street"]["street_id"])
+        self.assertEqual(prepared["status"], "ready")
+        self.assertEqual(prepared["metadata_requests_made"], 0)
+        self.assertGreater(prepared["unique_panorama_count"], 0)
+        panorama_ids = [item["panorama_id"] for item in prepared["analysis_locations"]]
+        self.assertEqual(len(panorama_ids), len(set(panorama_ids)))
+        self.assertTrue(all(item["road_id"] in prepared["road_ids"] for item in prepared["analysis_locations"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

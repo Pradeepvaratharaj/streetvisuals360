@@ -1,11 +1,15 @@
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import SearchPanel from './SearchPanel'
 import PropertyMatchingPanel, { type PropertyResultFilter } from './PropertyMatchingPanel'
-import type { ClickedStreetViewResult, RoadFeature } from '../services/api'
+import PreAiWorkspace from './PreAiWorkspace'
 import type {
-  IntelligenceDomain,
+  ClickedStreetViewResult,
+  PreAiObservation,
+  ResolvedStreet,
+  RoadFeature,
+} from '../services/api'
+import type {
   IntelligenceMapCallbacks,
-  IntelligenceQueryRequest,
   PropertyComparisonData,
   PropertySearchContext,
 } from '../types/intelligence'
@@ -58,8 +62,9 @@ type IntelligenceWorkspaceProps = {
   selectionNotice: string
   streetViewNotice: string
   onToggleRoadSelection: () => void
-  onQueryRequest: (request: IntelligenceQueryRequest) => void
   mapCallbacks: IntelligenceMapCallbacks
+  onResolvedStreetChange: (street: ResolvedStreet | null) => void
+  onObservationsChange: (observations: PreAiObservation[]) => void
 }
 
 const assetCategories: Array<{ id: VisualKind; label: string }> = [
@@ -356,7 +361,7 @@ function UrbanModule({
   selectionNotice,
   streetViewNotice,
   onToggleRoadSelection,
-}: Omit<IntelligenceWorkspaceProps, 'onQueryRequest'>) {
+}: Omit<IntelligenceWorkspaceProps, 'onResolvedStreetChange' | 'onObservationsChange'>) {
   const [selectedAsset, setSelectedAsset] = useState('')
   const [selectedAnalysis, setSelectedAnalysis] = useState<UrbanAnalysis | null>(null)
   const selectedLabel = assetCategories.find((item) => item.id === selectedAsset)?.label
@@ -591,24 +596,11 @@ function IntelligenceWorkspace({
   selectionNotice,
   streetViewNotice,
   onToggleRoadSelection,
-  onQueryRequest,
   mapCallbacks,
+  onResolvedStreetChange,
+  onObservationsChange,
 }: IntelligenceWorkspaceProps) {
   const [primaryModule, setPrimaryModule] = useState<PrimaryModule>('urban')
-  const [query, setQuery] = useState('')
-  const [queryNotice, setQueryNotice] = useState('No AI inference is performed in this workspace.')
-
-  const submitQuery = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    const normalized = query.trim()
-    if (!normalized) {
-      setQueryNotice('Enter a question to prepare a future intelligence request.')
-      return
-    }
-    const preferredDomain: IntelligenceDomain = primaryModule
-    onQueryRequest({ query: normalized, preferredDomain })
-    setQueryNotice('Query captured. The future query engine is not connected yet.')
-  }
 
   const selectModule = (module: PrimaryModule) => {
     setPrimaryModule(module)
@@ -617,20 +609,19 @@ function IntelligenceWorkspace({
 
   return (
     <aside className="workspace-intelligence intelligence-workspace simplified-intelligence-workspace">
-      <form className="workspace-query simplified-workspace-query" onSubmit={submitQuery}>
-        <label htmlFor="workspace-query">Ask Street Visuals 360</label>
-        <div>
-          <input
-            id="workspace-query"
-            onChange={(event) => setQuery(event.target.value)}
-            placeholder="Ask about streets, assets or properties..."
-            type="text"
-            value={query}
-          />
-          <button type="submit">Analyze</button>
-        </div>
-        <p aria-live="polite">{queryNotice}</p>
-      </form>
+      <PreAiWorkspace
+        onDomainChange={(domain) => {
+          const module = domain === 'building_property'
+            ? 'property'
+            : domain === 'satellite_intelligence'
+              ? 'satellite'
+              : 'urban'
+          setPrimaryModule(module)
+          mapCallbacks.onClearMapResults(module)
+        }}
+        onObservationsChange={onObservationsChange}
+        onResolvedStreetChange={onResolvedStreetChange}
+      />
 
       <div className="primary-module-grid" aria-label="Primary intelligence module">
         <button
@@ -679,7 +670,6 @@ function IntelligenceWorkspace({
         ) : primaryModule === 'property'
           ? <PropertyModule mapCallbacks={mapCallbacks} />
           : <SatelliteModule mapCallbacks={mapCallbacks} />}
-        <p className="inspector-footnote">No AI models are connected and no detections or property records are fabricated.</p>
       </div>
     </aside>
   )

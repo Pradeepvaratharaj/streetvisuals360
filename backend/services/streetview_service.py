@@ -1543,13 +1543,7 @@ def _get_atomic_streetview_coverage_collection() -> dict:
                         LAG(measure_fraction) OVER checkpoint_order
                             AS previous_fraction,
                         LEAD(measure_fraction) OVER checkpoint_order
-                            AS next_fraction,
-                        LEAD(coverage_status) OVER checkpoint_order
-                            AS next_coverage_status,
-                        LEAD(panorama_id) OVER checkpoint_order
-                            AS next_panorama_id,
-                        LEAD(panorama_sample_distance_m) OVER checkpoint_order
-                            AS next_panorama_sample_distance_m
+                            AS next_fraction
                     FROM located
                     WINDOW checkpoint_order AS (
                         PARTITION BY road_id, component_index
@@ -1627,7 +1621,76 @@ def _get_atomic_streetview_coverage_collection() -> dict:
                           checkpoint.measure_fraction
                       )
                 ),
-                connecting_portions AS (
+                checkpoint_flags AS (
+                    SELECT
+                        located.*,
+                        (
+                            located.coverage_status = 'available'
+                            AND located.panorama_id IS NOT NULL
+                            AND located.panorama_sample_distance_m <= %s
+                        ) AS associated_available,
+                        (
+                            located.coverage_status = 'available'
+                            AND located.panorama_id IS NOT NULL
+                            AND located.panorama_sample_distance_m <= %s
+                        ) AS strict_available
+                    FROM located
+                ),
+                associated_runs AS (
+                    SELECT
+                        checkpoint_flags.*,
+                        SUM(
+                            CASE WHEN associated_available THEN 0 ELSE 1 END
+                        ) OVER (
+                            PARTITION BY road_id, component_index
+                            ORDER BY measure_fraction
+                        ) AS run_group
+                    FROM checkpoint_flags
+                ),
+                qualified_runs AS (
+                    SELECT
+                        run.road_id,
+                        run.component_index,
+                        run.run_group,
+                        MIN(run.measure_fraction) FILTER (
+                            WHERE run.strict_available
+                        ) AS first_strict_fraction,
+                        MAX(run.measure_fraction) FILTER (
+                            WHERE run.strict_available
+                        ) AS last_strict_fraction
+                    FROM associated_runs AS run
+                    WHERE run.associated_available
+                      AND EXISTS (
+                          SELECT 1
+                          FROM roads AS active_road
+                          WHERE active_road.id = run.road_id
+                            AND active_road.selected_for_analysis
+                            AND active_road.logical_street_number IS NOT NULL
+                      )
+                    GROUP BY run.road_id, run.component_index, run.run_group
+                    HAVING COUNT(*) FILTER (WHERE run.strict_available) >= 2
+                ),
+                connector_ordered AS (
+                    SELECT
+                        run.*,
+                        qualified.first_strict_fraction,
+                        qualified.last_strict_fraction,
+                        LEAD(run.measure_fraction) OVER connector_order
+                            AS next_fraction,
+                        LEAD(run.associated_available) OVER connector_order
+                            AS next_associated_available,
+                        LEAD(run.strict_available) OVER connector_order
+                            AS next_strict_available
+                    FROM associated_runs AS run
+                    JOIN qualified_runs AS qualified
+                      USING (road_id, component_index, run_group)
+                    WHERE run.associated_available
+                    WINDOW connector_order AS (
+                        PARTITION BY run.road_id, run.component_index, run.run_group
+                        ORDER BY run.measure_fraction
+                    )
+                ),
+                turn_connector_candidates AS (
                     SELECT
                         checkpoint.road_id,
                         checkpoint.component_index,
@@ -1648,21 +1711,24 @@ def _get_atomic_streetview_coverage_collection() -> dict:
                             ),
                             32643
                         ) AS geometry
-                    FROM ordered_checkpoints AS checkpoint
-                    WHERE checkpoint.coverage_status = 'available'
-                      AND checkpoint.next_coverage_status = 'available'
-                      AND EXISTS (
-                          SELECT 1
-                          FROM roads AS active_road
-                          WHERE active_road.id = checkpoint.road_id
-                            AND active_road.selected_for_analysis
-                            AND active_road.logical_street_number IS NOT NULL
+                    FROM connector_ordered AS checkpoint
+                    WHERE checkpoint.next_associated_available
+                      AND (
+                          NOT checkpoint.strict_available
+                          OR NOT checkpoint.next_strict_available
                       )
-                      AND checkpoint.panorama_id IS NOT NULL
-                      AND checkpoint.next_panorama_id IS NOT NULL
-                      AND checkpoint.panorama_sample_distance_m <= %s
-                      AND checkpoint.next_panorama_sample_distance_m <= %s
+                      AND checkpoint.measure_fraction
+                          >= checkpoint.first_strict_fraction
+                      AND checkpoint.next_fraction
+                          <= checkpoint.last_strict_fraction
                       AND checkpoint.measure_fraction < checkpoint.next_fraction
+                      AND ST_Length(
+                          ST_LineSubstring(
+                              checkpoint.geometry,
+                              checkpoint.measure_fraction,
+                              checkpoint.next_fraction
+                          )::geography
+                      ) <= 7.5
                 ),
                 junction_pairs AS (
                     SELECT
@@ -1799,22 +1865,54 @@ def _get_atomic_streetview_coverage_collection() -> dict:
                         evidence.measure_fraction - evidence.junction_fraction
                     ) > 0.000000001
                 ),
-                portions AS (
+                base_portions AS (
                     SELECT * FROM checkpoint_portions
-                    UNION ALL
-                    SELECT * FROM connecting_portions
                     UNION ALL
                     SELECT * FROM junction_portions
                 ),
+                base_geometry AS (
+                    SELECT
+                        road_id,
+                        component_index,
+                        ST_UnaryUnion(ST_Collect(geometry)) AS geometry
+                    FROM base_portions
+                    GROUP BY road_id, component_index
+                ),
+                turn_connector_portions AS (
+                    SELECT
+                        connector.road_id,
+                        connector.component_index,
+                        connector.start_fraction,
+                        connector.end_fraction,
+                        connector.availability,
+                        connector.panorama_id,
+                        connector.panorama_latitude,
+                        connector.panorama_longitude,
+                        connector.imagery_date,
+                        connector.checked_at,
+                        connector.panorama_road_distance_m,
+                        CASE
+                            WHEN base.geometry IS NULL THEN connector.geometry
+                            ELSE ST_CollectionExtract(
+                                ST_Difference(
+                                    connector.geometry,
+                                    ST_Buffer(base.geometry, 0.05)
+                                ),
+                                2
+                            )
+                        END AS geometry
+                    FROM turn_connector_candidates AS connector
+                    LEFT JOIN base_geometry AS base
+                      USING (road_id, component_index)
+                ),
+                portions AS (
+                    SELECT * FROM base_portions
+                    UNION ALL
+                    SELECT * FROM turn_connector_portions
+                ),
                 official_boundary AS (
                     SELECT ST_Transform(
-                        ST_Buffer(
-                            ST_Transform(
-                                ST_UnaryUnion(ST_Collect(geometry)),
-                                32643
-                            ),
-                            -3
-                        ),
+                        ST_UnaryUnion(ST_Collect(geometry)),
                         32643
                     ) AS geometry
                     FROM study_areas
@@ -1847,9 +1945,7 @@ def _get_atomic_streetview_coverage_collection() -> dict:
                         MAX(checked_at) AS checked_at,
                         MIN(panorama_road_distance_m) AS panorama_road_distance_m,
                         ST_LineMerge(
-                            ST_UnaryUnion(ST_Collect(
-                                ST_SnapToGrid(clipped_geometry, 0.01)
-                            ))
+                            ST_UnaryUnion(ST_Collect(clipped_geometry))
                         ) AS clipped_geometry
                     FROM clipped_portions
                     WHERE NOT ST_IsEmpty(clipped_geometry)
@@ -1881,7 +1977,7 @@ def _get_atomic_streetview_coverage_collection() -> dict:
                 (
                     MAX_PANORAMA_CLICK_DISTANCE_M,
                     MAX_PANORAMA_CLICK_DISTANCE_M,
-                    MAX_PANORAMA_CLICK_DISTANCE_M,
+                    MAX_PANORAMA_ROAD_DISTANCE_M,
                     MAX_PANORAMA_CLICK_DISTANCE_M,
                     MAX_PANORAMA_CLICK_DISTANCE_M,
                     MAX_PANORAMA_CLICK_DISTANCE_M,

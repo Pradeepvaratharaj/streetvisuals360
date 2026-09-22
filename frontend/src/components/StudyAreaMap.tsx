@@ -186,7 +186,7 @@ function StudyAreaMap({
             source: 'streetview-verified',
             paint: {
               'line-color': '#6b7280',
-              'line-width': 3,
+              'line-width': 4,
               'line-opacity': 0.95,
             },
           })
