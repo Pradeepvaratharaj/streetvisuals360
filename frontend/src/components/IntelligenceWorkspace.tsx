@@ -7,6 +7,7 @@ import type {
   PreAiObservation,
   ResolvedStreet,
   RoadFeature,
+  StreetPreparation,
 } from '../services/api'
 import type {
   IntelligenceMapCallbacks,
@@ -64,7 +65,10 @@ type IntelligenceWorkspaceProps = {
   streetViewNotice: string
   onToggleRoadSelection: () => void
   mapCallbacks: IntelligenceMapCallbacks
-  onResolvedStreetChange: (street: ResolvedStreet | null) => void
+  onResolvedStreetChange: (
+    street: ResolvedStreet | null,
+    preparation?: StreetPreparation | null,
+  ) => void
   onObservationsChange: (observations: PreAiObservation[]) => void
 }
 

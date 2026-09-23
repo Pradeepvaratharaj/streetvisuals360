@@ -422,6 +422,12 @@ export function fetchSelectedRoads(signal?: AbortSignal): Promise<RoadCollection
   return fetchRoadCollection('/roads/selected', signal)
 }
 
+export async function fetchRoad(roadId: number, signal?: AbortSignal): Promise<RoadFeature> {
+  const response = await fetch(`${API_BASE_URL}/roads/${roadId}`, { signal })
+  if (!response.ok) throw new Error('Road request failed')
+  return response.json() as Promise<RoadFeature>
+}
+
 export async function fetchStreetViewCoverage(
   signal?: AbortSignal,
 ): Promise<StreetViewCoverageCollection> {

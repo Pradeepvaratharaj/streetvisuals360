@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Brand from './Brand'
 import GoogleStudyAreaMap, {
   type LogicalStreetContext,
@@ -8,8 +8,10 @@ import IntelligenceWorkspace from './IntelligenceWorkspace'
 import StreetViewPanel from './StreetViewPanel'
 import {
   checkClickedStreetView,
+  fetchRoad,
   type PreAiObservation,
   type ResolvedStreet,
+  type StreetPreparation,
   updateRoadSelection,
   type ClickedStreetViewResult,
   type RoadFeature,
@@ -34,15 +36,18 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [streetViewCheckPending, setStreetViewCheckPending] = useState(false)
   const [streetViewVisible, setStreetViewVisible] = useState(false)
   const [streetViewCheckNotice, setStreetViewCheckNotice] = useState('')
+  const [streetViewSelectionSource, setStreetViewSelectionSource] = useState<'map' | 'analysis' | null>(null)
   const [mapFocusTarget, setMapFocusTarget] = useState<MapFocusTarget | null>(null)
   const [resolvedStreet, setResolvedStreet] = useState<ResolvedStreet | null>(null)
   const [resultObservations, setResultObservations] = useState<PreAiObservation[]>([])
+  const streetViewRequestRevision = useRef(0)
   const selectedRoadId = selectedRoad?.properties.id
 
   const handleRoadSelect = useCallback((
     road: RoadFeature | null,
     location: RoadClickLocation | null,
   ) => {
+    streetViewRequestRevision.current += 1
     if (!road || !location) {
       setSelectedRoad(null)
       setRoadClickLocation(null)
@@ -50,6 +55,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       setClickedStreetView(null)
       setStreetViewCheckPending(false)
       setStreetViewVisible(false)
+      setStreetViewSelectionSource(null)
       setStreetViewCheckNotice('')
       return
     }
@@ -60,6 +66,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     setClickedStreetView(null)
     setStreetViewCheckPending(true)
     setStreetViewVisible(true)
+    setStreetViewSelectionSource('map')
     setSelectionNotice('')
     setStreetViewCheckNotice('')
   }, [])
@@ -72,8 +79,90 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     setStreetViewPosition(location)
   }, [])
 
+  const handleResolvedStreetChange = useCallback(async (
+    street: ResolvedStreet | null,
+    preparation?: StreetPreparation | null,
+  ) => {
+    setResolvedStreet(street)
+    if (!street || !preparation) return
+
+    const requestRevision = ++streetViewRequestRevision.current
+    const start = preparation.analysis_locations.find((location) => (
+      location.validation_state === 'available'
+      && Boolean(location.panorama_id)
+      && Boolean(location.panorama_coordinates)
+    ))
+
+    setStreetViewSelectionSource('analysis')
+    setStreetViewCheckPending(true)
+    setStreetViewCheckNotice('Opening Street View at the Analysis Street...')
+
+    if (!start?.panorama_id || !start.panorama_coordinates) {
+      setSelectedRoad(null)
+      setRoadClickLocation(null)
+      setStreetViewPosition(null)
+      setClickedStreetView(null)
+      setStreetViewVisible(false)
+      setStreetViewCheckPending(false)
+      setStreetViewCheckNotice('No verified Street View location is available for this Analysis Street.')
+      return
+    }
+
+    try {
+      const road = await fetchRoad(start.road_id)
+      if (requestRevision !== streetViewRequestRevision.current) return
+
+      const checkpoint = {
+        lat: start.checkpoint.latitude,
+        lng: start.checkpoint.longitude,
+      }
+      const panoramaPosition = {
+        lat: start.panorama_coordinates.latitude,
+        lng: start.panorama_coordinates.longitude,
+      }
+      setSelectedRoad(road)
+      setRoadClickLocation(checkpoint)
+      setStreetViewPosition(panoramaPosition)
+      setCurrentLogicalStreet(null)
+      setClickedStreetView({
+        road_id: start.road_id,
+        clicked_latitude: checkpoint.lat,
+        clicked_longitude: checkpoint.lng,
+        cached: true,
+        cache_distance_m: 0,
+        metadata_requests: 0,
+        availability: 'available',
+        status_detail: 'CACHED_ANALYSIS_STREET_START',
+        panorama_id: start.panorama_id,
+        panorama_latitude: panoramaPosition.lat,
+        panorama_longitude: panoramaPosition.lng,
+        imagery_date: start.imagery_date,
+        panorama_road_distance_m: start.panorama_road_distance_m,
+        checked_at: null,
+      })
+      setStreetViewVisible(true)
+      setStreetViewCheckNotice('Street View opened at the start of the Analysis Street.')
+    } catch {
+      if (requestRevision !== streetViewRequestRevision.current) return
+      setSelectedRoad(null)
+      setRoadClickLocation(null)
+      setStreetViewPosition(null)
+      setClickedStreetView(null)
+      setStreetViewVisible(false)
+      setStreetViewCheckNotice('The Analysis Street was selected, but Street View could not be opened.')
+    } finally {
+      if (requestRevision === streetViewRequestRevision.current) {
+        setStreetViewCheckPending(false)
+      }
+    }
+  }, [])
+
   useEffect(() => {
-    if (selectedRoadId === undefined || !roadClickLocation) return
+    if (
+      streetViewSelectionSource !== 'map'
+      || selectedRoadId === undefined
+      || !roadClickLocation
+    ) return
 
     const abortController = new AbortController()
     checkClickedStreetView(
@@ -121,7 +210,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
         if (!abortController.signal.aborted) setStreetViewCheckPending(false)
       })
     return () => abortController.abort()
-  }, [roadClickLocation, selectedRoadId])
+  }, [roadClickLocation, selectedRoadId, streetViewSelectionSource])
 
   const toggleRoadSelection = async () => {
     if (!selectedRoad || selectionPending) return
@@ -157,15 +246,18 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   return (
     <main className="workspace">
       <header className="workspace-header">
-        <Brand compact />
+        <div className="workspace-header__left">
+          <Brand compact />
+          <button className="back-button" onClick={onExit} type="button">
+            <span aria-hidden="true">←</span>
+            <span className="back-label-wide">Return to website</span>
+            <span className="back-label-short">Home</span>
+          </button>
+        </div>
         <div className="workspace-state">
           <span className="status-dot" /> Live map · prototype intelligence workspace
         </div>
-        <button className="back-button" onClick={onExit} type="button">
-          <span aria-hidden="true">←</span>
-          <span className="back-label-wide">Return to website</span>
-          <span className="back-label-short">Home</span>
-        </button>
+        <div className="workspace-header__spacer" aria-hidden="true" />
       </header>
 
       <div className="workspace-grid">
@@ -195,7 +287,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           logicalStreet={currentLogicalStreet}
           mapCallbacks={mapCallbacks}
           onObservationsChange={setResultObservations}
-          onResolvedStreetChange={setResolvedStreet}
+          onResolvedStreetChange={handleResolvedStreetChange}
           onToggleRoadSelection={toggleRoadSelection}
           selectedRoad={selectedRoad}
           selectionNotice={selectionNotice}

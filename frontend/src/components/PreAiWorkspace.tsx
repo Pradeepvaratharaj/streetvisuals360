@@ -14,7 +14,10 @@ import {
 
 type PreAiWorkspaceProps = {
   analysisStreet: ResolvedStreet | null
-  onResolvedStreetChange: (street: ResolvedStreet | null) => void
+  onResolvedStreetChange: (
+    street: ResolvedStreet | null,
+    preparation?: StreetPreparation | null,
+  ) => void
   onObservationsChange: (observations: PreAiObservation[]) => void
   onDomainChange: (
     domain: 'location' | 'urban_intelligence' | 'building_property' | 'satellite_intelligence'
@@ -36,7 +39,7 @@ function PreAiWorkspace({
 }: PreAiWorkspaceProps) {
   const [query, setQuery] = useState('')
   const [loadState, setLoadState] = useState<LoadState>('idle')
-  const [notice, setNotice] = useState('Ask about a street, building, property or urban asset.')
+  const [notice, setNotice] = useState('')
   const [resolution, setResolution] = useState<LocationResolution | null>(null)
   const [preparation, setPreparation] = useState<StreetPreparation | null>(null)
   const [analytics, setAnalytics] = useState<MockAnalytics | null>(null)
@@ -63,7 +66,7 @@ function PreAiWorkspace({
       onObservationsChange(routed.observations)
       const street = routed.resolution?.street
       if (street) {
-        onResolvedStreetChange(street)
+        onResolvedStreetChange(street, routed.streetview_preparation)
         if (
           routed.structured_query.domain === 'urban_intelligence'
           || routed.structured_query.domain === 'building_property'
@@ -79,7 +82,13 @@ function PreAiWorkspace({
         setActiveDomain(null)
         setAnalytics(null)
       }
-      setNotice(routed.message)
+      setNotice(
+        routed.status === 'success'
+        && routed.structured_query.domain === 'location'
+        && Boolean(street)
+          ? ''
+          : routed.message,
+      )
       setLoadState(routed.status === 'success' || routed.status === 'no_observations' ? 'ready' : 'error')
     } catch {
       setLoadState('error')
@@ -148,7 +157,7 @@ function PreAiWorkspace({
   return (
     <section className="pre-ai-workspace" aria-label="Street intelligence query">
       <header className="pre-ai-heading">
-        <div><strong>Real Street Intelligence</strong></div>
+        <div><strong>Street Visuals 360 Intelligence</strong></div>
       </header>
 
       <form className="workspace-query simplified-workspace-query" onSubmit={runQuery}>
@@ -164,7 +173,9 @@ function PreAiWorkspace({
         </div>
       </form>
 
-      <p className={`pre-ai-notice pre-ai-notice--${loadState}`} aria-live="polite">{notice}</p>
+      {notice && (
+        <p className={`pre-ai-notice pre-ai-notice--${loadState}`} aria-live="polite">{notice}</p>
+      )}
 
       {resolution?.status === 'ambiguous' && resolution.candidates.length > 0 && (
         <div className="ambiguity-list">
