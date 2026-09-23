@@ -9,6 +9,7 @@ class LocationResolutionIntegrationTests(unittest.TestCase):
     def test_multiple_genuine_osm_streets_resolve_without_google(self):
         for name in (
             "Ganapathy - Avarampalayam Road",
+            "Gandhi Nagar Main Road",
             "Sathy Main Road",
             "Sakthi Main Road",
         ):
@@ -19,6 +20,16 @@ class LocationResolutionIntegrationTests(unittest.TestCase):
                 self.assertTrue(result["street"]["within_study_area"])
                 self.assertGreaterEqual(len(result["street"]["road_ids"]), 1)
                 self.assertEqual(result["street"]["geometry"]["type"], "MultiLineString")
+
+    def test_numbered_address_alias_resolves_to_unique_in_boundary_osm_road(self):
+        result = resolve_location("30 Avaram Palayam Rd", allow_google=False)
+        self.assertEqual(result["status"], "resolved")
+        self.assertEqual(result["google_requests"], 0)
+        self.assertEqual(
+            result["street"]["display_name"],
+            "Ganapathy - Avarampalayam Road",
+        )
+        self.assertTrue(result["street"]["within_study_area"])
 
     def test_unknown_local_name_requires_controlled_google_lookup(self):
         result = resolve_location("Definitely Missing Example Street", allow_google=False)

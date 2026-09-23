@@ -12,6 +12,7 @@ from database import get_database_connection
 GEOCODING_URL = "https://maps.googleapis.com/maps/api/geocode/json"
 GEOCODING_TIMEOUT_SECONDS = 8
 RESOLUTION_CACHE_DAYS = 30
+RESOLUTION_CACHE_VERSION = "v5-analysis-street"
 ROAD_MATCH_RADIUS_M = 75.0
 ROAD_CLUSTER_DISTANCE_M = 35.0
 MIGRATION_PATH = (
@@ -36,6 +37,14 @@ def normalize_location_text(value: str) -> str:
     return normalized
 
 
+def _road_alias_key(value: str) -> str:
+    normalized = normalize_location_text(value)
+    normalized = re.sub(r"^\d+[a-z]?\s+", "", normalized)
+    normalized = re.sub(r"\brd\b", "road", normalized)
+    normalized = re.sub(r"\bst\b", "street", normalized)
+    return re.sub(r"[^a-z0-9]", "", normalized)
+
+
 def ensure_location_resolution_schema() -> None:
     migration = MIGRATION_PATH.read_text(encoding="utf-8")
     with get_database_connection() as connection:
@@ -44,7 +53,8 @@ def ensure_location_resolution_schema() -> None:
 
 
 def _query_key(normalized_query: str) -> str:
-    return hashlib.sha256(normalized_query.encode("utf-8")).hexdigest()
+    value = f"{RESOLUTION_CACHE_VERSION}|{normalized_query}"
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
 def _street_id(normalized_name: str, road_ids: list[int]) -> str:
@@ -76,6 +86,24 @@ def _study_area_bounds() -> dict:
         "north": float(row[2]),
         "east": float(row[3]),
     }
+
+
+def _study_area_context() -> str:
+    with get_database_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT townname, state
+                FROM study_areas
+                WHERE data_source = 'FARMWISEAI_PROVIDED'
+                ORDER BY id
+                LIMIT 1
+                """
+            )
+            row = cursor.fetchone()
+    if not row:
+        raise LocationResolutionError("Official study-area context is unavailable")
+    return ", ".join(part for part in (*row, "India") if part)
 
 
 def _point_in_study_area(latitude: float, longitude: float) -> bool:
@@ -151,6 +179,63 @@ def _local_road_candidates(normalized_query: str) -> list[dict]:
                 (ROAD_CLUSTER_DISTANCE_M, normalized_query),
             )
             return [_geometry_payload(row) for row in cursor.fetchall()]
+
+
+def _road_id_candidates(display_name: str, road_ids: list[int]) -> list[dict]:
+    with get_database_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                WITH matched AS (
+                    SELECT id, geometry
+                    FROM roads
+                    WHERE id = ANY(%s)
+                ),
+                grouped AS (
+                    SELECT %s::text AS display_name,
+                           ARRAY_AGG(id ORDER BY id) AS road_ids,
+                           ST_Multi(ST_CollectionExtract(
+                               ST_UnaryUnion(ST_Collect(geometry)), 2
+                           ))::geometry(MultiLineString, 4326) AS geometry
+                    FROM matched
+                )
+                SELECT display_name, road_ids, ST_AsGeoJSON(geometry),
+                       ST_YMin(ST_Extent(geometry)), ST_XMin(ST_Extent(geometry)),
+                       ST_YMax(ST_Extent(geometry)), ST_XMax(ST_Extent(geometry)),
+                       ST_Y(ST_PointOnSurface(ST_Buffer(geometry::geography, 1)::geometry)),
+                       ST_X(ST_PointOnSurface(ST_Buffer(geometry::geography, 1)::geometry))
+                FROM grouped
+                GROUP BY display_name, road_ids, geometry
+                ORDER BY road_ids
+                """,
+                (road_ids, display_name),
+            )
+            return [_geometry_payload(row) for row in cursor.fetchall()]
+
+
+def _local_road_alias_candidates(normalized_query: str) -> list[dict]:
+    query_key = _road_alias_key(normalized_query)
+    if len(query_key) < 8:
+        return []
+    with get_database_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT DISTINCT street_name
+                FROM roads
+                WHERE NULLIF(BTRIM(street_name), '') IS NOT NULL
+                ORDER BY street_name
+                """
+            )
+            names = [row[0] for row in cursor.fetchall()]
+    matched_names = [
+        name for name in names
+        if query_key in _road_alias_key(name) or _road_alias_key(name) in query_key
+    ]
+    candidates = []
+    for name in matched_names:
+        candidates.extend(_local_road_candidates(normalize_location_text(name)))
+    return candidates
 
 
 def _nearest_road_candidate(
@@ -230,14 +315,21 @@ def _api_key() -> str:
 
 def _google_candidates(location_text: str) -> list[dict]:
     bounds = _study_area_bounds()
+    context = _study_area_context()
+    contextual_address = (
+        location_text
+        if context.split(",", 1)[0].casefold() in location_text.casefold()
+        else f"{location_text}, {context}"
+    )
     query = parse.urlencode(
         {
-            "address": location_text,
+            "address": contextual_address,
             "bounds": (
                 f"{bounds['south']},{bounds['west']}|"
                 f"{bounds['north']},{bounds['east']}"
             ),
             "region": "in",
+            "components": "country:IN",
             "key": _api_key(),
         }
     )
@@ -423,6 +515,27 @@ def list_resolved_streets() -> list[dict]:
     return [street for street_id in ids if (street := get_resolved_street(street_id))]
 
 
+def _persisted_street_candidates(normalized_query: str) -> list[dict]:
+    with get_database_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT street_id
+                FROM resolved_streets
+                WHERE normalized_name = %s
+                  AND within_study_area = TRUE
+                  AND cache_expires_at > NOW()
+                ORDER BY updated_at DESC
+                """,
+                (normalized_query,),
+            )
+            street_ids = [row[0] for row in cursor.fetchall()]
+    return [
+        street for street_id in street_ids
+        if (street := get_resolved_street(street_id))
+    ]
+
+
 def _cache_result(
     location_text: str,
     normalized_query: str,
@@ -487,10 +600,19 @@ def resolve_location(location_text: str, allow_google: bool = True) -> dict:
         return cached
 
     local = _local_road_candidates(normalized_query)
+    alias_match = False
+    if not local:
+        local = _local_road_alias_candidates(normalized_query)
+        alias_match = bool(local)
     if len(local) == 1:
         street = _persist_resolved(
             local[0], "osm",
-            {"confidence": 1.0, "match_method": "osm_name", "review_required": False},
+            {
+                "confidence": 0.9 if alias_match else 1.0,
+                "match_method": "osm_name",
+                "query_match": "address_alias" if alias_match else "exact_name",
+                "review_required": False,
+            },
         )
         _cache_result(location_text, normalized_query, "resolved", street["street_id"], [])
         return {
@@ -512,6 +634,33 @@ def resolve_location(location_text: str, allow_google: bool = True) -> dict:
             "google_requests": 0, "street": None, "candidates": candidates,
             "error_code": "MULTIPLE_OSM_MATCHES",
         }
+
+    persisted = _persisted_street_candidates(normalized_query)
+    if persisted:
+        road_ids = sorted({
+            road_id for street in persisted for road_id in street["road_ids"]
+        })
+        combined = _road_id_candidates(persisted[0]["display_name"], road_ids)
+        if combined:
+            street = _persist_resolved(
+                combined[0],
+                "google_geocoding",
+                {
+                    "confidence": min(
+                        item["resolution_confidence"] for item in persisted
+                    ),
+                    "match_method": "geocoded_route",
+                    "review_required": False,
+                },
+            )
+            _cache_result(
+                location_text, normalized_query, "resolved", street["street_id"], []
+            )
+            return {
+                "status": "resolved", "query": location_text, "cached": True,
+                "google_requests": 0, "street": street, "candidates": [],
+                "error_code": None,
+            }
     if not allow_google:
         return {
             "status": "unresolved", "query": location_text, "cached": False,

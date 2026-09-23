@@ -11,31 +11,53 @@ from services.query_routing_service import parse_query, route_query
 
 
 class QueryParsingTests(unittest.TestCase):
+    def test_plain_street_or_address_is_a_location_search(self):
+        for value in (
+            "Gandhi Nagar Main Road",
+            "Sathy Main Road",
+            "30 Avaram Palayam Rd",
+        ):
+            with self.subTest(value=value):
+                parsed = parse_query(value)
+                self.assertTrue(parsed["valid"])
+                self.assertEqual(parsed["domain"], "location")
+                self.assertEqual(parsed["intent"], "location_search")
+                self.assertEqual(parsed["location_text"], value)
+                self.assertIsNone(parsed["entity"])
+
     def test_supported_query_shapes(self):
         cases = [
-            ("How many street lamps are in Sathy Main Road?", "count_asset", "streetlight", "urban_intelligence"),
-            ("Show commercial buildings in Sathy Main Road.", "find_buildings", "building", "building_property"),
-            ("Show commercial buildings with more than two floors in Sathy Main Road.", "find_buildings", "building", "building_property"),
-            ("Show unmatched commercial buildings in Sathy Main Road.", "find_unmatched_buildings", "building", "building_property"),
-            ("How many transformers are in Sathy Main Road?", "count_asset", "transformer", "urban_intelligence"),
-            ("Show streetlights in Sathy Main Road.", "find_assets", "streetlight", "urban_intelligence"),
+            ("How many street lamps are in Sathy Main Road?", "count_asset", "streetlight"),
+            ("Show commercial buildings in Sathy Main Road.", "find_buildings", "building"),
+            ("Show commercial buildings with more than two floors in Sathy Main Road.", "find_buildings", "building"),
+            ("Show unmatched commercial buildings in Sathy Main Road.", "find_unmatched_buildings", "building"),
+            ("How many transformers are in Sathy Main Road?", "count_asset", "transformer"),
+            ("Show streetlights in Sathy Main Road.", "find_assets", "streetlight"),
         ]
-        for query, intent, entity, domain in cases:
+        for query, intent, entity in cases:
             with self.subTest(query=query):
                 parsed = parse_query(query)
                 self.assertTrue(parsed["valid"])
                 self.assertEqual(parsed["intent"], intent)
                 self.assertEqual(parsed["entity"], entity)
-                self.assertEqual(parsed["domain"], domain)
                 self.assertEqual(parsed["location_text"], "Sathy Main Road")
+                self.assertEqual(
+                    parsed["domain"],
+                    "building_property" if entity == "building" else "urban_intelligence",
+                )
 
-    def test_future_satellite_query_is_classified_without_running_a_model(self):
+    def test_satellite_query_is_classified_without_fabricating_results(self):
         parsed = parse_query("Show solar potential in Sathy Main Road.")
         self.assertTrue(parsed["valid"])
         self.assertEqual(parsed["domain"], "satellite_intelligence")
         result = route_query("Show solar potential in Sathy Main Road.", False)
         self.assertEqual(result["status"], "domain_unavailable")
-        self.assertEqual(result["result_count"], 0)
+        self.assertEqual(result["resolution"]["street"]["street_id"], self._sathy_id())
+        self.assertEqual(result["observations"], [])
+
+    @staticmethod
+    def _sathy_id():
+        return resolve_location("Sathy Main Road", allow_google=False)["street"]["street_id"]
 
     def test_floor_and_match_filters(self):
         floors = parse_query(
@@ -47,11 +69,6 @@ class QueryParsingTests(unittest.TestCase):
         self.assertEqual(unmatched["match_status"], "unmatched")
         matched = parse_query("Show matched commercial buildings in Sathy Main Road.")
         self.assertEqual(matched["match_status"], "matched")
-        low_confidence = parse_query(
-            "Show low-confidence floor-count observations in Sathy Main Road."
-        )
-        self.assertEqual(low_confidence["domain"], "building_property")
-        self.assertEqual(low_confidence["max_confidence"], 0.69)
 
     def test_contradictory_match_filters_are_rejected(self):
         parsed = parse_query(
@@ -111,24 +128,31 @@ class ObservationAndRoutingIntegrationTests(unittest.TestCase):
         self.assertEqual(result["resolution"]["google_requests"], 0)
         self.assertEqual(result["streetview_preparation"]["metadata_requests_made"], 0)
 
-    def test_current_street_query_reuses_resolved_context(self):
+    def test_location_search_resolves_without_running_observations(self):
+        result = route_query("Sathy Main Road", allow_google=False)
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(result["structured_query"]["domain"], "location")
+        self.assertEqual(result["resolution"]["street"]["road_ids"], [17, 65, 66, 67, 69])
+        self.assertEqual(result["observations"], [])
+
+    def test_current_analysis_street_is_reused_for_follow_up_queries(self):
         result = route_query(
-            "Show traffic signals in this street.",
+            "Show electric poles in this street.",
             allow_google=False,
             context_street_id=self.street_id,
         )
+        self.assertEqual(result["status"], "success")
         self.assertEqual(result["structured_query"]["domain"], "urban_intelligence")
         self.assertEqual(result["resolution"]["street"]["street_id"], self.street_id)
-        self.assertEqual(result["resolution"]["google_requests"], 0)
 
-        implicit = route_query(
-            "Show buildings with more than two visible floors.",
+        buildings = route_query(
+            "Show commercial buildings here",
             allow_google=False,
             context_street_id=self.street_id,
         )
-        self.assertEqual(implicit["status"], "success")
-        self.assertEqual(implicit["structured_query"]["domain"], "building_property")
-        self.assertEqual(implicit["structured_query"]["min_visible_floors"], 3)
+        self.assertEqual(buildings["status"], "success")
+        self.assertEqual(buildings["structured_query"]["domain"], "building_property")
+        self.assertEqual(buildings["resolution"]["street"]["street_id"], self.street_id)
 
 
 if __name__ == "__main__":

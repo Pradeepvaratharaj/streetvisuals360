@@ -53,6 +53,7 @@ type VisualKind =
   | 'open-space'
 
 type IntelligenceWorkspaceProps = {
+  analysisStreet: ResolvedStreet | null
   selectedRoad: RoadFeature | null
   location: RoadClickLocation | null
   logicalStreet: LogicalStreetContext | null
@@ -361,7 +362,10 @@ function UrbanModule({
   selectionNotice,
   streetViewNotice,
   onToggleRoadSelection,
-}: Omit<IntelligenceWorkspaceProps, 'onResolvedStreetChange' | 'onObservationsChange'>) {
+}: Omit<
+  IntelligenceWorkspaceProps,
+  'analysisStreet' | 'onResolvedStreetChange' | 'onObservationsChange'
+>) {
   const [selectedAsset, setSelectedAsset] = useState('')
   const [selectedAnalysis, setSelectedAnalysis] = useState<UrbanAnalysis | null>(null)
   const selectedLabel = assetCategories.find((item) => item.id === selectedAsset)?.label
@@ -525,7 +529,7 @@ function PropertyModule({ mapCallbacks }: { mapCallbacks: IntelligenceMapCallbac
       />
 
       <section className="task-five-section">
-        <span>Task 5 Analysis</span>
+        <span>Property Review</span>
         <button
           aria-pressed={taskFilterSelected}
           className={`task-five-card${taskFilterSelected ? ' is-active' : ''}`}
@@ -587,6 +591,7 @@ function SatelliteModule({ mapCallbacks }: { mapCallbacks: IntelligenceMapCallba
 }
 
 function IntelligenceWorkspace({
+  analysisStreet,
   selectedRoad,
   location,
   logicalStreet,
@@ -610,7 +615,9 @@ function IntelligenceWorkspace({
   return (
     <aside className="workspace-intelligence intelligence-workspace simplified-intelligence-workspace">
       <PreAiWorkspace
+        analysisStreet={analysisStreet}
         onDomainChange={(domain) => {
+          if (domain === 'location') return
           const module = domain === 'building_property'
             ? 'property'
             : domain === 'satellite_intelligence'
@@ -623,6 +630,9 @@ function IntelligenceWorkspace({
         onResolvedStreetChange={onResolvedStreetChange}
       />
 
+      <div className="intelligence-capabilities-heading">
+        <span>Intelligence capabilities</span>
+      </div>
       <div className="primary-module-grid" aria-label="Primary intelligence module">
         <button
           aria-pressed={primaryModule === 'urban'}
@@ -670,6 +680,7 @@ function IntelligenceWorkspace({
         ) : primaryModule === 'property'
           ? <PropertyModule mapCallbacks={mapCallbacks} />
           : <SatelliteModule mapCallbacks={mapCallbacks} />}
+        <p className="inspector-footnote">No AI models are connected and no detections or property records are fabricated.</p>
       </div>
     </aside>
   )

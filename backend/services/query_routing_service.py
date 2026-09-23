@@ -9,6 +9,7 @@ ASSET_SYNONYMS = {
     "transformer": ("transformers", "transformer"),
     "electric_pole": ("electric poles", "electric pole", "utility poles", "utility pole", "poles", "pole"),
     "traffic_signal": ("traffic signals", "traffic signal", "traffic lights", "traffic light"),
+    "traffic_sign": ("traffic signs", "traffic sign", "road signs", "road sign"),
     "dustbin": ("dustbins", "dustbin", "bins", "bin"),
     "utility_infrastructure": ("utility infrastructure", "utilities"),
     "road_condition": ("road condition observations", "road conditions", "road condition"),
@@ -22,7 +23,13 @@ SATELLITE_ENTITIES = {
     "satellite_observation": ("satellite intelligence", "satellite imagery", "satellite"),
 }
 
-CURRENT_LOCATION_TERMS = {"this street", "this road", "this area", "this location"}
+CURRENT_LOCATION_TERMS = {
+    "this street", "this road", "this area", "this location", "here"
+}
+INTELLIGENCE_CUES = re.compile(
+    r"\b(how many|count|show|find|list|detect|identify|which|what|where)\b",
+    re.I,
+)
 
 
 def _location_from_query(query: str) -> str | None:
@@ -42,6 +49,17 @@ def _floor_threshold(query: str) -> int | None:
     raw = match.group(1).casefold()
     threshold = int(raw) if raw.isdigit() else words[raw]
     return threshold + 1
+
+
+def _resolution_message(resolution: dict) -> str:
+    messages = {
+        "ambiguous": "Multiple matching locations were found. Please refine the location.",
+        "outside_study_area": "Location is outside the official study area.",
+        "no_road_match": "No matching OSM/PostGIS road was found for this location.",
+        "api_error": "The location service is currently unavailable.",
+        "unresolved": "Location could not be resolved.",
+    }
+    return messages.get(resolution["status"], "Location could not be resolved.")
 
 
 def parse_query(query: str) -> dict:
@@ -71,6 +89,23 @@ def parse_query(query: str) -> dict:
         lowered,
     ):
         entity = "building"
+    is_intelligence_query = bool(entity or INTELLIGENCE_CUES.search(normalized))
+    if not is_intelligence_query:
+        plain_context = lowered in CURRENT_LOCATION_TERMS
+        return {
+            "raw_query": normalized,
+            "valid": bool(normalized),
+            "errors": [] if normalized else ["A location is required"],
+            "domain": "location",
+            "intent": "location_search",
+            "entity": None,
+            "location_text": None if plain_context else normalized or None,
+            "uses_current_location": plain_context,
+            "usage": None,
+            "min_visible_floors": None,
+            "match_status": None,
+            "max_confidence": None,
+        }
     if not entity:
         errors.append("A supported asset or building target is required")
 
@@ -136,13 +171,6 @@ def route_query(
             "observations": [], "result_count": 0,
             "message": "; ".join(structured["errors"]),
         }
-    if structured["domain"] == "satellite_intelligence":
-        return {
-            "status": "domain_unavailable", "structured_query": structured,
-            "resolution": None, "streetview_preparation": None,
-            "observations": [], "result_count": 0,
-            "message": "Satellite intelligence is not available for this query yet.",
-        }
     if structured["uses_current_location"]:
         street = get_resolved_street(context_street_id) if context_street_id else None
         if not street:
@@ -150,7 +178,7 @@ def route_query(
                 "status": "location_context_required", "structured_query": structured,
                 "resolution": None, "streetview_preparation": None,
                 "observations": [], "result_count": 0,
-                "message": "Select or query a named street before using 'this street' or 'this area'.",
+                "message": "Select or query a named street before using the current street.",
             }
         resolution = {
             "status": "resolved", "query": street["display_name"], "cached": True,
@@ -163,10 +191,24 @@ def route_query(
             "status": resolution["status"], "structured_query": structured,
             "resolution": resolution, "streetview_preparation": None,
             "observations": [], "result_count": 0,
-            "message": resolution.get("error_code") or "Location could not be resolved",
+            "message": _resolution_message(resolution),
         }
     street = resolution["street"]
     preparation = prepare_resolved_street(street["street_id"])
+    if structured["domain"] == "location":
+        return {
+            "status": "success", "structured_query": structured,
+            "resolution": resolution, "streetview_preparation": preparation,
+            "observations": [], "result_count": 0,
+            "message": f"{street['display_name']} is selected as the Analysis Street.",
+        }
+    if structured["domain"] == "satellite_intelligence":
+        return {
+            "status": "domain_unavailable", "structured_query": structured,
+            "resolution": resolution, "streetview_preparation": preparation,
+            "observations": [], "result_count": 0,
+            "message": "Satellite intelligence is not connected yet for this Analysis Street.",
+        }
     if not preparation or preparation["status"] != "ready":
         return {
             "status": "no_street_view", "structured_query": structured,

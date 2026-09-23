@@ -203,8 +203,8 @@ export type ResolvedStreet = {
   metadata: Record<string, unknown>
   road_ids: number[]
   geometry: {
-    type: 'MultiLineString'
-    coordinates: number[][][]
+    type: 'LineString' | 'MultiLineString'
+    coordinates: number[][] | number[][][]
   }
   bounds: { south: number; west: number; north: number; east: number }
   center: { lat: number; lng: number }
@@ -300,7 +300,7 @@ export type StructuredPreAiQuery = {
   raw_query: string
   valid: boolean
   errors: string[]
-  domain: 'urban_intelligence' | 'building_property' | 'satellite_intelligence'
+  domain: 'location' | 'urban_intelligence' | 'building_property' | 'satellite_intelligence'
   intent: string
   entity: string | null
   location_text: string | null
@@ -512,7 +512,7 @@ export async function resolveStreetPlace(
 
 export async function fetchResolvedStreet(streetId: string): Promise<ResolvedStreet> {
   const response = await fetch(`${API_BASE_URL}/locations/${encodeURIComponent(streetId)}`)
-  if (!response.ok) throw new Error('Resolved street request failed')
+  if (!response.ok) throw new Error('Analysis street request failed')
   return response.json() as Promise<ResolvedStreet>
 }
 
@@ -537,7 +537,7 @@ export async function routePreAiQuery(
       context_street_id: contextStreetId || null,
     }),
   })
-  if (!response.ok) throw new Error('Pre-AI query routing failed')
+  if (!response.ok) throw new Error('Intelligence query routing failed')
   return response.json() as Promise<RoutedPreAiQuery>
 }
 

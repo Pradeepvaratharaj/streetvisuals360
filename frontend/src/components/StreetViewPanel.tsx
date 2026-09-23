@@ -23,7 +23,10 @@ function StreetViewPanel({
   const panoramaContainer = useRef<HTMLDivElement>(null)
   const panoramaRef = useRef<google.maps.StreetViewPanorama | null>(null)
   const [viewerState, setViewerState] = useState<ViewerState>('idle')
-  const [collapsed, setCollapsed] = useState(false)
+  const [collapsedPanoramaId, setCollapsedPanoramaId] = useState<string | null>(null)
+  const collapsed = Boolean(
+    result?.panorama_id && collapsedPanoramaId === result.panorama_id,
+  )
 
   useEffect(() => {
     if (!road || !location || !panoramaContainer.current) {
@@ -125,7 +128,9 @@ function StreetViewPanel({
           {road && location && (
             <button
               aria-expanded={!collapsed}
-              onClick={() => setCollapsed((current) => !current)}
+              onClick={() => setCollapsedPanoramaId((current) => (
+                current === result?.panorama_id ? null : result?.panorama_id ?? null
+              ))}
               type="button"
             >
               {collapsed ? 'Expand' : 'Collapse'}

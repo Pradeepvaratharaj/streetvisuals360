@@ -2554,6 +2554,16 @@
   padding-top: 15px;
 }
 
+.intelligence-capabilities-heading {
+  padding: 12px 12px 0;
+  color: #44625b;
+  background: #f7faf8;
+  font-size: 0.6rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
 .primary-module-grid {
   padding: 10px 12px;
   border-bottom: 1px solid #d8e2dc;

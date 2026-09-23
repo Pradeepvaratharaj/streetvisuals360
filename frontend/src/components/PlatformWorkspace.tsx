@@ -32,6 +32,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [selectionNotice, setSelectionNotice] = useState('')
   const [selectionPending, setSelectionPending] = useState(false)
   const [streetViewCheckPending, setStreetViewCheckPending] = useState(false)
+  const [streetViewVisible, setStreetViewVisible] = useState(false)
   const [streetViewCheckNotice, setStreetViewCheckNotice] = useState('')
   const [mapFocusTarget, setMapFocusTarget] = useState<MapFocusTarget | null>(null)
   const [resolvedStreet, setResolvedStreet] = useState<ResolvedStreet | null>(null)
@@ -42,12 +43,23 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     road: RoadFeature | null,
     location: RoadClickLocation | null,
   ) => {
+    if (!road || !location) {
+      setSelectedRoad(null)
+      setRoadClickLocation(null)
+      setStreetViewPosition(null)
+      setClickedStreetView(null)
+      setStreetViewCheckPending(false)
+      setStreetViewVisible(false)
+      setStreetViewCheckNotice('')
+      return
+    }
     setSelectedRoad(road)
     setRoadClickLocation(location)
-    setStreetViewPosition(location)
+    setStreetViewPosition(null)
     setCurrentLogicalStreet(null)
     setClickedStreetView(null)
-    setStreetViewCheckPending(Boolean(road && location))
+    setStreetViewCheckPending(true)
+    setStreetViewVisible(true)
     setSelectionNotice('')
     setStreetViewCheckNotice('')
   }, [])
@@ -71,16 +83,38 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       abortController.signal,
     )
       .then((result) => {
-        setClickedStreetView(result)
-        setStreetViewCheckNotice(
-          result.cached
-            ? 'Street View metadata loaded from the persistent cache.'
-            : 'Street View metadata checked for the selected location.',
-        )
+        if (result.availability === 'available' && result.panorama_id) {
+          setClickedStreetView(result)
+          setStreetViewPosition({
+            lat: result.panorama_latitude ?? roadClickLocation.lat,
+            lng: result.panorama_longitude ?? roadClickLocation.lng,
+          })
+          setStreetViewVisible(true)
+          setStreetViewCheckNotice(
+            result.cached
+              ? 'Street View metadata loaded from the persistent cache.'
+              : 'Street View metadata checked for the selected location.',
+          )
+        } else {
+          setSelectedRoad(null)
+          setRoadClickLocation(null)
+          setStreetViewPosition(null)
+          setClickedStreetView(null)
+          setStreetViewVisible(false)
+          setStreetViewCheckNotice(
+            result.availability === 'unavailable'
+              ? 'Street View is not available at the selected location.'
+              : 'Street View metadata could not be checked for the selected location.',
+          )
+        }
       })
       .catch((error) => {
         if (error instanceof DOMException && error.name === 'AbortError') return
+        setSelectedRoad(null)
+        setRoadClickLocation(null)
+        setStreetViewPosition(null)
         setClickedStreetView(null)
+        setStreetViewVisible(false)
         setStreetViewCheckNotice('Street View metadata could not be checked.')
       })
       .finally(() => {
@@ -144,7 +178,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           onSummaryLoad={handleSummaryLoad}
           resolvedStreet={resolvedStreet}
           resultObservations={resultObservations}
-          streetViewPanel={(
+          streetViewPanel={streetViewVisible ? (
             <StreetViewPanel
               loading={streetViewCheckPending}
               location={roadClickLocation}
@@ -152,10 +186,11 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
               result={clickedStreetView}
               road={selectedRoad}
             />
-          )}
+          ) : null}
         />
 
         <IntelligenceWorkspace
+          analysisStreet={resolvedStreet}
           location={streetViewPosition ?? roadClickLocation}
           logicalStreet={currentLogicalStreet}
           mapCallbacks={mapCallbacks}

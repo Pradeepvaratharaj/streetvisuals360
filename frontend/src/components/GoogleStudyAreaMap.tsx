@@ -140,7 +140,7 @@ function roadHitStyle(layers: LayerVisibility): google.maps.Data.StyleOptions {
       strokeColor: '#000000',
       strokeOpacity: 0,
       strokeWeight: 11,
-      clickable: false,
+      clickable: true,
       zIndex: 5,
     }
   }
@@ -287,7 +287,7 @@ function GoogleStudyAreaMap({
     resultMarkersRef.current = resultObservations.map((observation) => new google.maps.Marker({
       map,
       position: { lat: observation.latitude, lng: observation.longitude },
-      title: `${observation.object_type} - mock pre-AI observation`,
+      title: `${observation.object_type} observation`,
       zIndex: 11,
       icon: {
         path: google.maps.SymbolPath.CIRCLE,
@@ -493,7 +493,10 @@ function GoogleStudyAreaMap({
         reloadRoadsRef.current = loadRoads
 
         const selectRoad = (event: google.maps.Data.MouseEvent) => {
-            const roadId = Number(event.feature.getProperty('road_id'))
+            event.domEvent.stopPropagation()
+            const roadId = Number(
+              event.feature.getProperty('road_id') ?? event.feature.getProperty('id'),
+            )
             const clicked = event.latLng?.toJSON() ?? null
             const road = roadsById.get(roadId) ?? null
             setSelectedLogicalStreet(null)
@@ -509,6 +512,11 @@ function GoogleStudyAreaMap({
         }
 
         listeners.push(
+          map.addListener('click', (event: google.maps.MapMouseEvent) => {
+            setSelectedLogicalStreet(null)
+            onRoadSelectRef.current(null, event.latLng?.toJSON() ?? null)
+          }),
+          roadHitLayer.addListener('click', selectRoad),
           verifiedCoverageLayer.addListener('click', selectRoad),
           corridorLayer.addListener('click', selectCorridor),
           verifiedCoverageLayer.addListener('mouseover', () => {
@@ -660,7 +668,7 @@ function GoogleStudyAreaMap({
         <div className="study-area-legend" aria-label="Map legend">
           <span><i className="legend-boundary" aria-hidden="true" /> Official study area</span>
           <span><i className="legend-google-streetview" aria-hidden="true" /> Google Street View coverage</span>
-          <span><i className="legend-resolved-street" aria-hidden="true" /> Resolved street</span>
+          <span><i className="legend-resolved-street" aria-hidden="true" /> Analysis street</span>
           <span><i className="legend-current-location" aria-hidden="true" /> Current Street View location</span>
         </div>
 

@@ -13,10 +13,11 @@ import {
 } from '../services/api'
 
 type PreAiWorkspaceProps = {
+  analysisStreet: ResolvedStreet | null
   onResolvedStreetChange: (street: ResolvedStreet | null) => void
   onObservationsChange: (observations: PreAiObservation[]) => void
   onDomainChange: (
-    domain: 'urban_intelligence' | 'building_property' | 'satellite_intelligence'
+    domain: 'location' | 'urban_intelligence' | 'building_property' | 'satellite_intelligence'
   ) => void
 }
 
@@ -28,6 +29,7 @@ function titleCase(value: string): string {
 }
 
 function PreAiWorkspace({
+  analysisStreet,
   onResolvedStreetChange,
   onObservationsChange,
   onDomainChange,
@@ -38,6 +40,7 @@ function PreAiWorkspace({
   const [resolution, setResolution] = useState<LocationResolution | null>(null)
   const [preparation, setPreparation] = useState<StreetPreparation | null>(null)
   const [analytics, setAnalytics] = useState<MockAnalytics | null>(null)
+  const [activeDomain, setActiveDomain] = useState<'urban_intelligence' | 'building_property' | null>(null)
   const [observations, setObservations] = useState<PreAiObservation[]>([])
   const [selectedObservation, setSelectedObservation] = useState<PreAiObservation | null>(null)
   const [dashboardFilter, setDashboardFilter] = useState<DashboardFilter>('all')
@@ -49,19 +52,31 @@ function PreAiWorkspace({
     setLoadState('loading')
     setNotice('Analyzing your query...')
     try {
-      const routed = await routePreAiQuery(value, resolution?.street?.street_id)
+      const routed = await routePreAiQuery(value, analysisStreet?.street_id)
       onDomainChange(routed.structured_query.domain)
-      setResolution(routed.resolution)
-      setPreparation(routed.streetview_preparation)
+      if (routed.resolution) {
+        setResolution(routed.resolution)
+        setPreparation(routed.streetview_preparation)
+      }
       setObservations(routed.observations)
       setSelectedObservation(routed.observations[0] ?? null)
       onObservationsChange(routed.observations)
       const street = routed.resolution?.street
       if (street) {
         onResolvedStreetChange(street)
-        setAnalytics(await fetchMockAnalytics(street.street_id))
-      } else {
+        if (
+          routed.structured_query.domain === 'urban_intelligence'
+          || routed.structured_query.domain === 'building_property'
+        ) {
+          setActiveDomain(routed.structured_query.domain)
+          setAnalytics(await fetchMockAnalytics(street.street_id))
+        } else {
+          setActiveDomain(null)
+          setAnalytics(null)
+        }
+      } else if (routed.resolution) {
         onResolvedStreetChange(null)
+        setActiveDomain(null)
         setAnalytics(null)
       }
       setNotice(routed.message)
@@ -125,6 +140,11 @@ function PreAiWorkspace({
     ...(analytics?.by_street.map((street) => street.unmatched_building_count) ?? [1]),
   )
 
+  const displayedStreet = resolution?.street ?? analysisStreet
+  const dashboardTitle = activeDomain === 'building_property'
+    ? 'Building & Property Dashboard'
+    : 'Urban Intelligence Dashboard'
+
   return (
     <section className="pre-ai-workspace" aria-label="Street intelligence query">
       <header className="pre-ai-heading">
@@ -137,7 +157,7 @@ function PreAiWorkspace({
           <input
             id="workspace-query"
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Ask about streets, buildings, properties or urban assets..."
+            placeholder="Ask about a street, building, property or urban asset..."
             value={query}
           />
           <button disabled={loadState === 'loading'} type="submit">Analyze</button>
@@ -157,12 +177,12 @@ function PreAiWorkspace({
         </div>
       )}
 
-      {resolution?.street && (
+      {displayedStreet && (
         <div className="resolved-street-card">
-          <span>Resolved street</span>
-          <strong>{resolution.street.display_name}</strong>
+          <span>Analysis street</span>
+          <strong>{displayedStreet.display_name}</strong>
           <small>
-            {resolution.street.road_ids.length} connected road segment(s)
+            {displayedStreet.road_ids.length} connected road segment(s)
           </small>
           {preparation && (
             <dl>
@@ -175,14 +195,14 @@ function PreAiWorkspace({
 
       {analytics && (
         <section className="working-dashboard">
-          <header><strong>Task 5 Dashboard</strong><small>Current street observations</small></header>
+          <header><strong>{dashboardTitle}</strong><small>Current Analysis Street</small></header>
           <div className="working-kpis">
             <div><span>Assets</span><b>{analytics.kpis.asset_count}</b></div>
             <div><span>Buildings</span><b>{analytics.kpis.building_count}</b></div>
             <div><span>Commercial</span><b>{analytics.kpis.commercial_building_count}</b></div>
             <div><span>Matched</span><b>{analytics.kpis.matched_building_count}</b></div>
             <div><span>Unmatched</span><b>{analytics.kpis.unmatched_building_count}</b></div>
-            <div><span>Task 5</span><b>{analytics.kpis.task_five_count}</b></div>
+            <div><span>Priority matches</span><b>{analytics.kpis.task_five_count}</b></div>
           </div>
           <div className="dashboard-filters" aria-label="Dashboard filters">
             {(['all', 'matched', 'unmatched', 'task5'] as DashboardFilter[]).map((filter) => (
