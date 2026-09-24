@@ -1,7 +1,9 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import {
+  type CurrentLocationContext,
   fetchMockAnalytics,
   fetchResolvedStreet,
+  type LocationAddress,
   routePreAiQuery,
   updateMockObservationReview,
   type LocationResolution,
@@ -11,9 +13,15 @@ import {
   type ResolvedStreet,
   type StreetPreparation,
 } from '../services/api'
+import type { RoadClickLocation } from './GoogleStudyAreaMap'
 
 type PreAiWorkspaceProps = {
+  analysisAddress: LocationAddress | null
+  analysisPreparation: StreetPreparation | null
   analysisStreet: ResolvedStreet | null
+  analysisStreetViewLocation: RoadClickLocation | null
+  currentLocation: CurrentLocationContext | null
+  onAnalyzeCurrentLocation: () => Promise<void>
   onResolvedStreetChange: (
     street: ResolvedStreet | null,
     preparation?: StreetPreparation | null,
@@ -32,7 +40,12 @@ function titleCase(value: string): string {
 }
 
 function PreAiWorkspace({
+  analysisAddress,
+  analysisPreparation,
   analysisStreet,
+  analysisStreetViewLocation,
+  currentLocation,
+  onAnalyzeCurrentLocation,
   onResolvedStreetChange,
   onObservationsChange,
   onDomainChange,
@@ -43,10 +56,12 @@ function PreAiWorkspace({
   const [resolution, setResolution] = useState<LocationResolution | null>(null)
   const [preparation, setPreparation] = useState<StreetPreparation | null>(null)
   const [analytics, setAnalytics] = useState<MockAnalytics | null>(null)
+  const [analyticsStreetId, setAnalyticsStreetId] = useState<string | null>(null)
   const [activeDomain, setActiveDomain] = useState<'urban_intelligence' | 'building_property' | null>(null)
   const [observations, setObservations] = useState<PreAiObservation[]>([])
   const [selectedObservation, setSelectedObservation] = useState<PreAiObservation | null>(null)
   const [dashboardFilter, setDashboardFilter] = useState<DashboardFilter>('all')
+  const [currentAnalysisPending, setCurrentAnalysisPending] = useState(false)
 
   const runQuery = async (event: FormEvent) => {
     event.preventDefault()
@@ -73,14 +88,17 @@ function PreAiWorkspace({
         ) {
           setActiveDomain(routed.structured_query.domain)
           setAnalytics(await fetchMockAnalytics(street.street_id))
+          setAnalyticsStreetId(street.street_id)
         } else {
           setActiveDomain(null)
           setAnalytics(null)
+          setAnalyticsStreetId(null)
         }
       } else if (routed.resolution) {
         onResolvedStreetChange(null)
         setActiveDomain(null)
         setAnalytics(null)
+        setAnalyticsStreetId(null)
       }
       setNotice(
         routed.status === 'success'
@@ -106,7 +124,10 @@ function PreAiWorkspace({
       setObservations(update)
       onObservationsChange(update(observations))
       setSelectedObservation(updated)
-      if (resolution?.street) setAnalytics(await fetchMockAnalytics(resolution.street.street_id))
+      if (resolution?.street) {
+        setAnalytics(await fetchMockAnalytics(resolution.street.street_id))
+        setAnalyticsStreetId(resolution.street.street_id)
+      }
       setNotice(`Review status updated to ${titleCase(status)}.`)
     } catch {
       setNotice('The review status could not be updated.')
@@ -123,6 +144,22 @@ function PreAiWorkspace({
       })
     } catch {
       setNotice('The selected street could not be focused on the map.')
+    }
+  }
+
+  const analyzeCurrentLocation = async () => {
+    setCurrentAnalysisPending(true)
+    setLoadState('loading')
+    setNotice('Preparing the current street for analysis...')
+    try {
+      await onAnalyzeCurrentLocation()
+      setNotice('')
+      setLoadState('ready')
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'The current street could not be analyzed.')
+      setLoadState('error')
+    } finally {
+      setCurrentAnalysisPending(false)
     }
   }
 
@@ -149,17 +186,17 @@ function PreAiWorkspace({
     ...(analytics?.by_street.map((street) => street.unmatched_building_count) ?? [1]),
   )
 
-  const displayedStreet = resolution?.street ?? analysisStreet
+  const displayedPreparation = analysisPreparation ?? preparation
+  const activeAddress = analysisStreet ? analysisAddress : currentLocation?.address ?? null
+  const activeObservations = analysisStreet
+    ? observations.filter((observation) => observation.street_id === analysisStreet.street_id)
+    : []
   const dashboardTitle = activeDomain === 'building_property'
     ? 'Building & Property Dashboard'
     : 'Urban Intelligence Dashboard'
 
   return (
     <section className="pre-ai-workspace" aria-label="Street intelligence query">
-      <header className="pre-ai-heading">
-        <div><strong>Street Visuals 360 Intelligence</strong></div>
-      </header>
-
       <form className="workspace-query simplified-workspace-query" onSubmit={runQuery}>
         <label htmlFor="workspace-query">Ask Street Visuals 360</label>
         <div>
@@ -169,7 +206,7 @@ function PreAiWorkspace({
             placeholder="Ask about a street, building, property or urban asset..."
             value={query}
           />
-          <button disabled={loadState === 'loading'} type="submit">Analyze</button>
+          <button disabled={loadState === 'loading'} type="submit">Ask</button>
         </div>
       </form>
 
@@ -188,23 +225,52 @@ function PreAiWorkspace({
         </div>
       )}
 
-      {displayedStreet && (
+      {(analysisStreet || currentLocation) && (
         <div className="resolved-street-card">
-          <span>Analysis street</span>
-          <strong>{displayedStreet.display_name}</strong>
-          <small>
-            {displayedStreet.road_ids.length} connected road segment(s)
-          </small>
-          {preparation && (
-            <dl>
-              <div><dt>Street View locations</dt><dd>{preparation.unique_panorama_count}</dd></div>
-              <div><dt>Coverage status</dt><dd>{titleCase(preparation.status)}</dd></div>
-            </dl>
+          <span>{analysisStreet ? 'Analysis street' : 'Current location'}</span>
+          <div className="resolved-street-card__title-row">
+            <strong>{activeAddress?.street_name || analysisStreet?.display_name || 'Unnamed road'}</strong>
+            <div className="resolved-street-card__coordinate">
+              <span>{analysisStreet && analysisStreetViewLocation
+                ? 'Current Street View location'
+                : 'Centroid'}</span>
+              <b>{analysisStreet
+                ? analysisStreetViewLocation
+                  ? `${analysisStreetViewLocation.lat.toFixed(6)}, ${analysisStreetViewLocation.lng.toFixed(6)}`
+                  : `${analysisStreet.center.lat.toFixed(6)}, ${analysisStreet.center.lng.toFixed(6)}`
+                : currentLocation
+                  ? `${currentLocation.position.lat.toFixed(6)}, ${currentLocation.position.lng.toFixed(6)}`
+                  : 'Unavailable'}</b>
+            </div>
+          </div>
+          {analysisStreet && (
+            <small>{analysisStreet.road_ids.length} connected road segment(s)</small>
+          )}
+          <dl>
+            <div><dt>Village / Locality</dt><dd>{activeAddress?.locality || 'Unavailable'}</dd></div>
+            <div><dt>Taluk</dt><dd>{activeAddress?.taluk || 'Unavailable'}</dd></div>
+            <div><dt>District</dt><dd>{activeAddress?.district || 'Unavailable'}</dd></div>
+            {analysisStreet && displayedPreparation && (
+              <div>
+                <dt>Street View locations</dt>
+                <dd>{displayedPreparation.unique_panorama_count}</dd>
+              </div>
+            )}
+          </dl>
+          {currentLocation && (
+            <button
+              className="current-location-analysis-button"
+              disabled={currentAnalysisPending}
+              onClick={() => void analyzeCurrentLocation()}
+              type="button"
+            >
+              {currentAnalysisPending ? 'Preparing...' : 'Do Analysis'}
+            </button>
           )}
         </div>
       )}
 
-      {analytics && (
+      {analysisStreet && analytics && analyticsStreetId === analysisStreet.street_id && (
         <section className="working-dashboard">
           <header><strong>{dashboardTitle}</strong><small>Current Analysis Street</small></header>
           <div className="working-kpis">
@@ -242,11 +308,11 @@ function PreAiWorkspace({
         </section>
       )}
 
-      {observations.length > 0 && (
+      {activeObservations.length > 0 && (
         <section className="mock-results">
-          <header><strong>Query results</strong><span>{observations.length} observation(s)</span></header>
+          <header><strong>Query results</strong><span>{activeObservations.length} observation(s)</span></header>
           <div>
-            {observations.map((observation) => (
+            {activeObservations.map((observation) => (
               <button
                 className={selectedObservation?.observation_id === observation.observation_id ? 'is-active' : ''}
                 key={observation.observation_id}
@@ -261,7 +327,7 @@ function PreAiWorkspace({
         </section>
       )}
 
-      {selectedObservation && (
+      {analysisStreet && selectedObservation?.street_id === analysisStreet.street_id && (
         <section className="evidence-review-panel">
           <header><strong>Evidence &amp; Human Review</strong></header>
           <dl>

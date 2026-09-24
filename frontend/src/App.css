@@ -1492,6 +1492,35 @@
 .working-dashboard small { color: #70817e; font-size: 10px; }
 .resolved-street-card > span { color: #16836f; font-size: 9px; font-weight: 800; letter-spacing: 0.1em; text-transform: uppercase; }
 .resolved-street-card > strong { color: #163f39; }
+.resolved-street-card {
+  min-height: 210px;
+  align-content: start;
+}
+.resolved-street-card__title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.resolved-street-card__title-row > strong {
+  min-width: 0;
+  color: #163f39;
+}
+.resolved-street-card__coordinate {
+  flex: 0 0 auto;
+  display: grid;
+  gap: 2px;
+  text-align: right;
+}
+.resolved-street-card__coordinate span {
+  color: #71827f;
+  font-size: 10px;
+  font-weight: 700;
+}
+.resolved-street-card__coordinate b {
+  color: #264a45;
+  font-size: 13px;
+}
 .resolved-street-card dl,
 .evidence-review-panel dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; margin: 0; }
 .resolved-street-card dl div,
@@ -1500,6 +1529,23 @@
 .evidence-review-panel dt { color: #71827f; font-size: 9px; }
 .resolved-street-card dd,
 .evidence-review-panel dd { overflow-wrap: anywhere; margin: 0; color: #264a45; font-size: 11px; font-weight: 700; }
+
+.current-location-analysis-button {
+  min-height: 34px;
+  border: 0;
+  border-radius: 8px;
+  padding: 0 12px;
+  color: #fff;
+  background: var(--navy);
+  font-size: 0.66rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.current-location-analysis-button:disabled {
+  cursor: wait;
+  opacity: 0.68;
+}
 
 .working-kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .working-kpis div { display: grid; gap: 2px; border-radius: 7px; padding: 7px; background: #edf7f4; }
@@ -2553,6 +2599,7 @@
 }
 
 .selected-map-context {
+  display: none;
   margin-top: 14px;
   border-top: 1px solid #dce4df;
   padding-top: 13px;
@@ -2570,7 +2617,7 @@
 .intelligence-workspace .inspector-footnote { margin-top: 15px; }
 
 .simplified-workspace-query {
-  margin: 0;
+  margin: -2px 0 0;
   border: 1px solid #c9ded3;
   border-left: 3px solid var(--green);
   border-radius: 10px;
@@ -2600,10 +2647,10 @@
 
 .primary-module-grid > button {
   min-width: 0;
-  min-height: 116px;
+  min-height: 102px;
   border: 1px solid #c9ded3;
   border-radius: 12px;
-  padding: 11px;
+  padding: 9px;
   display: flex;
   align-items: flex-start;
   flex-direction: column;

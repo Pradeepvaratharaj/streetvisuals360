@@ -211,6 +211,20 @@ export type ResolvedStreet = {
   within_study_area: boolean
 }
 
+export type LocationAddress = {
+  street_name: string
+  locality: string | null
+  taluk: string | null
+  district: string | null
+  formatted_address: string | null
+}
+
+export type CurrentLocationContext = {
+  road_id: number
+  position: { lat: number; lng: number }
+  address: LocationAddress
+}
+
 export type LocationResolution = {
   status: 'resolved' | 'ambiguous' | 'unresolved' | 'outside_study_area' | 'no_road_match' | 'api_error'
   query: string
@@ -484,11 +498,12 @@ export async function checkClickedStreetView(
   latitude: number,
   longitude: number,
   signal?: AbortSignal,
+  refresh = false,
 ): Promise<ClickedStreetViewResult> {
   const response = await fetch(`${API_BASE_URL}/streetview/locations/check`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ road_id: roadId, latitude, longitude }),
+    body: JSON.stringify({ road_id: roadId, latitude, longitude, refresh }),
     signal,
   })
   if (!response.ok) throw new Error('Clicked-location Street View check failed')

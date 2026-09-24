@@ -21,6 +21,7 @@ class ClickedLocationCheck(BaseModel):
     road_id: int
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
+    refresh: bool = False
 
 
 def _service_unavailable(error: Exception) -> HTTPException:
@@ -64,6 +65,7 @@ def check_clicked_location(location: ClickedLocationCheck):
             location.road_id,
             location.latitude,
             location.longitude,
+            refresh=location.refresh,
         )
     except StreetViewConfigurationError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error

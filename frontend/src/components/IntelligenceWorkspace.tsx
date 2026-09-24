@@ -4,6 +4,8 @@ import PropertyMatchingPanel, { type PropertyResultFilter } from './PropertyMatc
 import PreAiWorkspace from './PreAiWorkspace'
 import type {
   ClickedStreetViewResult,
+  CurrentLocationContext,
+  LocationAddress,
   PreAiObservation,
   ResolvedStreet,
   RoadFeature,
@@ -54,7 +56,11 @@ type VisualKind =
   | 'open-space'
 
 type IntelligenceWorkspaceProps = {
+  analysisAddress: LocationAddress | null
+  analysisPreparation: StreetPreparation | null
   analysisStreet: ResolvedStreet | null
+  analysisStreetViewLocation: RoadClickLocation | null
+  currentLocation: CurrentLocationContext | null
   selectedRoad: RoadFeature | null
   location: RoadClickLocation | null
   logicalStreet: LogicalStreetContext | null
@@ -65,6 +71,7 @@ type IntelligenceWorkspaceProps = {
   streetViewNotice: string
   onToggleRoadSelection: () => void
   mapCallbacks: IntelligenceMapCallbacks
+  onAnalyzeCurrentLocation: () => Promise<void>
   onResolvedStreetChange: (
     street: ResolvedStreet | null,
     preparation?: StreetPreparation | null,
@@ -368,7 +375,14 @@ function UrbanModule({
   onToggleRoadSelection,
 }: Omit<
   IntelligenceWorkspaceProps,
-  'analysisStreet' | 'onResolvedStreetChange' | 'onObservationsChange'
+  | 'analysisAddress'
+  | 'analysisPreparation'
+  | 'analysisStreet'
+  | 'analysisStreetViewLocation'
+  | 'currentLocation'
+  | 'onAnalyzeCurrentLocation'
+  | 'onResolvedStreetChange'
+  | 'onObservationsChange'
 >) {
   const [selectedAsset, setSelectedAsset] = useState('')
   const [selectedAnalysis, setSelectedAnalysis] = useState<UrbanAnalysis | null>(null)
@@ -595,7 +609,11 @@ function SatelliteModule({ mapCallbacks }: { mapCallbacks: IntelligenceMapCallba
 }
 
 function IntelligenceWorkspace({
+  analysisAddress,
+  analysisPreparation,
   analysisStreet,
+  analysisStreetViewLocation,
+  currentLocation,
   selectedRoad,
   location,
   logicalStreet,
@@ -606,6 +624,7 @@ function IntelligenceWorkspace({
   streetViewNotice,
   onToggleRoadSelection,
   mapCallbacks,
+  onAnalyzeCurrentLocation,
   onResolvedStreetChange,
   onObservationsChange,
 }: IntelligenceWorkspaceProps) {
@@ -619,7 +638,11 @@ function IntelligenceWorkspace({
   return (
     <aside className="workspace-intelligence intelligence-workspace simplified-intelligence-workspace">
       <PreAiWorkspace
+        analysisAddress={analysisAddress}
+        analysisPreparation={analysisPreparation}
         analysisStreet={analysisStreet}
+        analysisStreetViewLocation={analysisStreetViewLocation}
+        currentLocation={currentLocation}
         onDomainChange={(domain) => {
           if (domain === 'location') return
           const module = domain === 'building_property'
@@ -631,11 +654,12 @@ function IntelligenceWorkspace({
           mapCallbacks.onClearMapResults(module)
         }}
         onObservationsChange={onObservationsChange}
+        onAnalyzeCurrentLocation={onAnalyzeCurrentLocation}
         onResolvedStreetChange={onResolvedStreetChange}
       />
 
       <div className="intelligence-capabilities-heading">
-        <span>Intelligence capabilities</span>
+        <span>Street Visuals 360 Intelligence</span>
       </div>
       <div className="primary-module-grid" aria-label="Primary intelligence module">
         <button

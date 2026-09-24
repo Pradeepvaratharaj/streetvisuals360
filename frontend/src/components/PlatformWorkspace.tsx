@@ -6,9 +6,14 @@ import GoogleStudyAreaMap, {
 } from './GoogleStudyAreaMap'
 import IntelligenceWorkspace from './IntelligenceWorkspace'
 import StreetViewPanel from './StreetViewPanel'
+import { reverseGeocodeLocation } from '../services/googleMaps'
 import {
   checkClickedStreetView,
   fetchRoad,
+  prepareResolvedStreet,
+  resolveStreetPlace,
+  type CurrentLocationContext,
+  type LocationAddress,
   type PreAiObservation,
   type ResolvedStreet,
   type StreetPreparation,
@@ -39,15 +44,23 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [streetViewSelectionSource, setStreetViewSelectionSource] = useState<'map' | 'analysis' | null>(null)
   const [mapFocusTarget, setMapFocusTarget] = useState<MapFocusTarget | null>(null)
   const [resolvedStreet, setResolvedStreet] = useState<ResolvedStreet | null>(null)
+  const [analysisPreparation, setAnalysisPreparation] = useState<StreetPreparation | null>(null)
+  const [analysisAddress, setAnalysisAddress] = useState<LocationAddress | null>(null)
+  const [analysisStreetViewLocation, setAnalysisStreetViewLocation] = useState<RoadClickLocation | null>(null)
+  const [currentLocation, setCurrentLocation] = useState<CurrentLocationContext | null>(null)
   const [resultObservations, setResultObservations] = useState<PreAiObservation[]>([])
   const streetViewRequestRevision = useRef(0)
+  const currentLocationLookupRevision = useRef(0)
+  const attemptedPanoramaRefreshes = useRef(new Set<string>())
   const selectedRoadId = selectedRoad?.properties.id
+  const selectedRoadStreetName = selectedRoad?.properties.street_name
 
   const handleRoadSelect = useCallback((
     road: RoadFeature | null,
     location: RoadClickLocation | null,
   ) => {
     streetViewRequestRevision.current += 1
+    currentLocationLookupRevision.current += 1
     if (!road || !location) {
       setSelectedRoad(null)
       setRoadClickLocation(null)
@@ -77,13 +90,139 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
 
   const handleStreetViewPositionChange = useCallback((location: RoadClickLocation) => {
     setStreetViewPosition(location)
+    setCurrentLocation((current) => (
+      current ? {
+        ...current,
+        position: location,
+      } : current
+    ))
+    setAnalysisStreetViewLocation(location)
+    const lookupRevision = ++currentLocationLookupRevision.current
+    void reverseGeocodeLocation(location, 'Unnamed road')
+      .then((address) => {
+        if (lookupRevision !== currentLocationLookupRevision.current) return
+        setCurrentLocation((current) => (
+          current
+            && current.position.lat === location.lat
+            && current.position.lng === location.lng
+            ? {
+              ...current,
+              address: {
+                ...address,
+                street_name: address.street_name === 'Unnamed road'
+                  ? current.address.street_name
+                  : address.street_name,
+              },
+            }
+            : current
+        ))
+      })
+      .catch(() => undefined)
   }, [])
+
+  const handleStreetViewLocationDescriptionChange = useCallback((
+    description: string,
+    location: RoadClickLocation | null,
+  ) => {
+    const firstAddressPart = description.split(',')[0]?.trim() ?? ''
+    const streetName = firstAddressPart
+      .replace(/^\d+[a-z]?(?:[-/]\d+[a-z]?)?\s+/i, '')
+      .trim()
+    if (!streetName) return
+    setCurrentLocation((current) => {
+      if (!current) return current
+      return {
+        ...current,
+        position: location ?? current.position,
+        address: {
+          ...current.address,
+          street_name: streetName,
+          formatted_address: current.address.formatted_address || description,
+        },
+      }
+    })
+  }, [])
+
+  const handlePanoramaLoadFailure = useCallback(async () => {
+    if (!selectedRoad || !roadClickLocation) return
+
+    const refreshKey = [
+      selectedRoad.properties.id,
+      roadClickLocation.lat.toFixed(7),
+      roadClickLocation.lng.toFixed(7),
+    ].join(':')
+    if (attemptedPanoramaRefreshes.current.has(refreshKey)) {
+      setClickedStreetView((current) => current ? {
+        ...current,
+        availability: 'error',
+        status_detail: 'PANORAMA_LOAD_FAILED_AFTER_REFRESH',
+      } : current)
+      setStreetViewCheckNotice('Street View is unavailable at this location.')
+      return
+    }
+    attemptedPanoramaRefreshes.current.add(refreshKey)
+
+    const requestRevision = streetViewRequestRevision.current
+    setStreetViewCheckPending(true)
+    setStreetViewCheckNotice('Refreshing this Street View location...')
+    try {
+      const result = await checkClickedStreetView(
+        selectedRoad.properties.id,
+        roadClickLocation.lat,
+        roadClickLocation.lng,
+        undefined,
+        true,
+      )
+      if (requestRevision !== streetViewRequestRevision.current) return
+      setClickedStreetView(result)
+      if (result.availability === 'available' && result.panorama_id) {
+        const panoramaPosition = {
+          lat: result.panorama_latitude ?? roadClickLocation.lat,
+          lng: result.panorama_longitude ?? roadClickLocation.lng,
+        }
+        setStreetViewPosition(panoramaPosition)
+        setCurrentLocation((current) => (
+          current ? { ...current, position: panoramaPosition } : current
+        ))
+        setAnalysisStreetViewLocation(panoramaPosition)
+        setStreetViewCheckNotice('Street View metadata was refreshed for this location.')
+      } else {
+        setStreetViewCheckNotice(
+          result.availability === 'unavailable'
+            ? 'Street View is unavailable at this location.'
+            : 'Street View could not be refreshed for this location.',
+        )
+      }
+    } catch {
+      if (requestRevision !== streetViewRequestRevision.current) return
+      setClickedStreetView((current) => current ? {
+        ...current,
+        availability: 'error',
+        status_detail: 'PANORAMA_REFRESH_FAILED',
+      } : current)
+      setStreetViewCheckNotice('Street View could not be refreshed for this location.')
+    } finally {
+      if (requestRevision === streetViewRequestRevision.current) {
+        setStreetViewCheckPending(false)
+      }
+    }
+  }, [roadClickLocation, selectedRoad])
 
   const handleResolvedStreetChange = useCallback(async (
     street: ResolvedStreet | null,
     preparation?: StreetPreparation | null,
   ) => {
     setResolvedStreet(street)
+    setAnalysisPreparation(preparation ?? null)
+    setAnalysisStreetViewLocation(null)
+    setCurrentLocation(null)
+    setAnalysisAddress(street ? {
+      street_name: street.display_name,
+      locality: null,
+      taluk: null,
+      district: null,
+      formatted_address: null,
+    } : null)
     if (!street || !preparation) return
 
     const requestRevision = ++streetViewRequestRevision.current
@@ -142,6 +281,17 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       })
       setStreetViewVisible(true)
       setStreetViewCheckNotice('Street View opened at the start of the Analysis Street.')
+      try {
+        const address = await reverseGeocodeLocation(
+          panoramaPosition,
+          road.properties.street_name || street.display_name,
+        )
+        if (requestRevision === streetViewRequestRevision.current) {
+          setAnalysisAddress(address)
+        }
+      } catch {
+        // The Analysis Street and Street View remain valid if address lookup is unavailable.
+      }
     } catch {
       if (requestRevision !== streetViewRequestRevision.current) return
       setSelectedRoad(null)
@@ -173,12 +323,46 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     )
       .then((result) => {
         if (result.availability === 'available' && result.panorama_id) {
-          setClickedStreetView(result)
-          setStreetViewPosition({
+          const panoramaPosition = {
             lat: result.panorama_latitude ?? roadClickLocation.lat,
             lng: result.panorama_longitude ?? roadClickLocation.lng,
-          })
+          }
+          setClickedStreetView(result)
+          setStreetViewPosition(panoramaPosition)
           setStreetViewVisible(true)
+          setResolvedStreet(null)
+          setAnalysisPreparation(null)
+          setAnalysisAddress(null)
+          setAnalysisStreetViewLocation(null)
+          setResultObservations([])
+          const fallbackAddress: LocationAddress = {
+            street_name: selectedRoadStreetName || 'Unnamed road',
+            locality: null,
+            taluk: null,
+            district: null,
+            formatted_address: null,
+          }
+          setCurrentLocation({
+            road_id: result.road_id,
+            position: panoramaPosition,
+            address: fallbackAddress,
+          })
+          const lookupRevision = ++currentLocationLookupRevision.current
+          void reverseGeocodeLocation(panoramaPosition, fallbackAddress.street_name)
+            .then((address) => {
+              if (
+                abortController.signal.aborted
+                || lookupRevision !== currentLocationLookupRevision.current
+              ) return
+              setCurrentLocation((current) => (
+                current?.road_id === result.road_id
+                  && current.position.lat === panoramaPosition.lat
+                  && current.position.lng === panoramaPosition.lng
+                  ? { ...current, address }
+                  : current
+              ))
+            })
+            .catch(() => undefined)
           setStreetViewCheckNotice(
             result.cached
               ? 'Street View metadata loaded from the persistent cache.'
@@ -210,7 +394,27 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
         if (!abortController.signal.aborted) setStreetViewCheckPending(false)
       })
     return () => abortController.abort()
-  }, [roadClickLocation, selectedRoadId, streetViewSelectionSource])
+  }, [roadClickLocation, selectedRoadId, selectedRoadStreetName, streetViewSelectionSource])
+
+  const handleAnalyzeCurrentLocation = useCallback(async () => {
+    if (!currentLocation || currentLocation.address.street_name === 'Unnamed road') {
+      throw new Error('A named street is required before analysis can start.')
+    }
+    const resolution = await resolveStreetPlace(currentLocation.address.street_name)
+    if (resolution.status !== 'resolved' || !resolution.street) {
+      throw new Error('The current street could not be resolved for analysis.')
+    }
+    const preparation = await prepareResolvedStreet(resolution.street.street_id)
+    setResolvedStreet(resolution.street)
+    setAnalysisPreparation(preparation)
+    setAnalysisAddress(currentLocation.address)
+    setAnalysisStreetViewLocation(currentLocation.position)
+    setCurrentLocation(null)
+    setStreetViewSelectionSource('analysis')
+    setStreetViewPosition(currentLocation.position)
+    setStreetViewVisible(true)
+    setResultObservations([])
+  }, [currentLocation])
 
   const toggleRoadSelection = async () => {
     if (!selectedRoad || selectionPending) return
@@ -274,6 +478,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
             <StreetViewPanel
               loading={streetViewCheckPending}
               location={roadClickLocation}
+              onLocationDescriptionChange={handleStreetViewLocationDescriptionChange}
+              onPanoramaLoadFailure={handlePanoramaLoadFailure}
               onPositionChange={handleStreetViewPositionChange}
               result={clickedStreetView}
               road={selectedRoad}
@@ -282,11 +488,16 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
         />
 
         <IntelligenceWorkspace
+          analysisAddress={analysisAddress}
+          analysisPreparation={analysisPreparation}
           analysisStreet={resolvedStreet}
+          analysisStreetViewLocation={analysisStreetViewLocation}
+          currentLocation={currentLocation}
           location={streetViewPosition ?? roadClickLocation}
           logicalStreet={currentLogicalStreet}
           mapCallbacks={mapCallbacks}
           onObservationsChange={setResultObservations}
+          onAnalyzeCurrentLocation={handleAnalyzeCurrentLocation}
           onResolvedStreetChange={handleResolvedStreetChange}
           onToggleRoadSelection={toggleRoadSelection}
           selectedRoad={selectedRoad}

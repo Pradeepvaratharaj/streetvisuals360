@@ -11,6 +11,11 @@ type StreetViewPanelProps = {
   result: ClickedStreetViewResult | null
   loading: boolean
   onPositionChange?: (location: RoadClickLocation) => void
+  onLocationDescriptionChange?: (
+    description: string,
+    location: RoadClickLocation | null,
+  ) => void
+  onPanoramaLoadFailure?: (panoramaId: string) => void
 }
 
 function StreetViewPanel({
@@ -19,6 +24,8 @@ function StreetViewPanel({
   result,
   loading,
   onPositionChange,
+  onLocationDescriptionChange,
+  onPanoramaLoadFailure,
 }: StreetViewPanelProps) {
   const panoramaContainer = useRef<HTMLDivElement>(null)
   const panoramaRef = useRef<google.maps.StreetViewPanorama | null>(null)
@@ -51,6 +58,10 @@ function StreetViewPanel({
     let active = true
     const panoramaId = result.panorama_id
     let positionListener: google.maps.MapsEventListener | null = null
+    let panoramaListener: google.maps.MapsEventListener | null = null
+    let linksListener: google.maps.MapsEventListener | null = null
+    let statusListener: google.maps.MapsEventListener | null = null
+    let failureReported = false
 
     const openPanorama = async () => {
       try {
@@ -72,15 +83,53 @@ function StreetViewPanel({
           )
         }
 
+        const emitLocationDescription = () => {
+          const panoramaLocation = panoramaRef.current?.getLocation()
+          const description = (
+            panoramaLocation?.shortDescription || panoramaLocation?.description
+          )?.trim()
+          const position = panoramaLocation?.latLng
+          if (active && description) {
+            onLocationDescriptionChange?.(
+              description,
+              position ? { lat: position.lat(), lng: position.lng() } : null,
+            )
+          }
+        }
+
         positionListener = panoramaRef.current.addListener('position_changed', () => {
           const position = panoramaRef.current?.getPosition()
           if (!active || !position) return
           onPositionChange?.({ lat: position.lat(), lng: position.lng() })
+          emitLocationDescription()
         })
+        panoramaListener = panoramaRef.current.addListener(
+          'pano_changed',
+          emitLocationDescription,
+        )
+        linksListener = panoramaRef.current.addListener(
+          'links_changed',
+          emitLocationDescription,
+        )
+        statusListener = panoramaRef.current.addListener('status_changed', () => {
+          if (!active || !panoramaRef.current) return
+          const status = panoramaRef.current.getStatus()
+          if (status === 'OK') {
+            setViewerState('available')
+            emitLocationDescription()
+            return
+          }
+          panoramaRef.current.setVisible(false)
+          setViewerState(status === 'ZERO_RESULTS' ? 'unavailable' : 'error')
+          if (!failureReported) {
+            failureReported = true
+            onPanoramaLoadFailure?.(panoramaId)
+          }
+        })
+        setViewerState('loading')
         panoramaRef.current.setPano(panoramaId)
         panoramaRef.current.setPov({ heading: 0, pitch: 0 })
         panoramaRef.current.setVisible(true)
-        setViewerState('available')
       } catch (error) {
         if (!active) return
         panoramaRef.current?.setVisible(false)
@@ -93,8 +142,19 @@ function StreetViewPanel({
     return () => {
       active = false
       positionListener?.remove()
+      panoramaListener?.remove()
+      linksListener?.remove()
+      statusListener?.remove()
     }
-  }, [loading, location, onPositionChange, result, road])
+  }, [
+    loading,
+    location,
+    onLocationDescriptionChange,
+    onPanoramaLoadFailure,
+    onPositionChange,
+    result,
+    road,
+  ])
 
   const displayState: ViewerState = !road || !location
     ? 'idle'

@@ -551,6 +551,7 @@ def check_clicked_location_streetview(
     latitude: float,
     longitude: float,
     radius_m: int = DEFAULT_SEARCH_RADIUS_M,
+    refresh: bool = False,
 ) -> dict:
     """Resolve one clicked position without widening or relocating to another road."""
     _validate_coordinate(latitude, longitude)
@@ -603,7 +604,7 @@ def check_clicked_location_streetview(
             )
             cached = cursor.fetchone()
 
-    if cached:
+    if cached and not refresh:
         availability = cached[7]
         status_detail = cached[8]
         panorama_road_distance_m = cached[9]
@@ -722,50 +723,91 @@ def check_clicked_location_streetview(
         }
     checked_at = datetime.now(timezone.utc)
 
-    with get_database_connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                """
-                INSERT INTO streetview_location_cache (
-                    road_id,
-                    clicked_geometry,
-                    panorama_id,
-                    panorama_geometry,
-                    imagery_date,
-                    availability,
-                    status_detail,
-                    panorama_road_distance_m,
-                    panorama_click_distance_m,
-                    checked_at
-                ) VALUES (
-                    %s,
-                    ST_SetSRID(ST_MakePoint(%s, %s), 4326),
-                    %s,
-                    CASE
-                        WHEN %s::double precision IS NULL
-                          OR %s::double precision IS NULL THEN NULL
-                        ELSE ST_SetSRID(ST_MakePoint(%s, %s), 4326)
-                    END,
-                    %s, %s, %s, %s, %s, %s
-                )
-                """,
-                (
-                    road_id,
-                    longitude,
-                    latitude,
-                    metadata.get("panorama_id"),
-                    panorama_longitude,
-                    panorama_latitude,
-                    panorama_longitude,
-                    panorama_latitude,
-                    metadata.get("imagery_date"),
-                    metadata["availability"],
-                    metadata["status_detail"],
-                    metadata.get("panorama_road_distance_m"),
-                    panorama_click_distance_m,
-                    checked_at,
-                ),
-            )
+    # A failed refresh must not destroy a previously conclusive cache entry.
+    # Successful refreshes replace the stale entry in place so future opens
+    # reuse the new panorama id without another Google metadata request.
+    if not (refresh and metadata["availability"] == "error"):
+        with get_database_connection() as connection:
+            with connection.cursor() as cursor:
+                if refresh and cached:
+                    cursor.execute(
+                        """
+                        UPDATE streetview_location_cache
+                        SET clicked_geometry = ST_SetSRID(ST_MakePoint(%s, %s), 4326),
+                            panorama_id = %s,
+                            panorama_geometry = CASE
+                                WHEN %s::double precision IS NULL
+                                  OR %s::double precision IS NULL THEN NULL
+                                ELSE ST_SetSRID(ST_MakePoint(%s, %s), 4326)
+                            END,
+                            imagery_date = %s,
+                            availability = %s,
+                            status_detail = %s,
+                            panorama_road_distance_m = %s,
+                            panorama_click_distance_m = %s,
+                            checked_at = %s
+                        WHERE id = %s
+                        """,
+                        (
+                            longitude,
+                            latitude,
+                            metadata.get("panorama_id"),
+                            panorama_longitude,
+                            panorama_latitude,
+                            panorama_longitude,
+                            panorama_latitude,
+                            metadata.get("imagery_date"),
+                            metadata["availability"],
+                            metadata["status_detail"],
+                            metadata.get("panorama_road_distance_m"),
+                            panorama_click_distance_m,
+                            checked_at,
+                            cached[0],
+                        ),
+                    )
+                else:
+                    cursor.execute(
+                        """
+                        INSERT INTO streetview_location_cache (
+                            road_id,
+                            clicked_geometry,
+                            panorama_id,
+                            panorama_geometry,
+                            imagery_date,
+                            availability,
+                            status_detail,
+                            panorama_road_distance_m,
+                            panorama_click_distance_m,
+                            checked_at
+                        ) VALUES (
+                            %s,
+                            ST_SetSRID(ST_MakePoint(%s, %s), 4326),
+                            %s,
+                            CASE
+                                WHEN %s::double precision IS NULL
+                                  OR %s::double precision IS NULL THEN NULL
+                                ELSE ST_SetSRID(ST_MakePoint(%s, %s), 4326)
+                            END,
+                            %s, %s, %s, %s, %s, %s
+                        )
+                        """,
+                        (
+                            road_id,
+                            longitude,
+                            latitude,
+                            metadata.get("panorama_id"),
+                            panorama_longitude,
+                            panorama_latitude,
+                            panorama_longitude,
+                            panorama_latitude,
+                            metadata.get("imagery_date"),
+                            metadata["availability"],
+                            metadata["status_detail"],
+                            metadata.get("panorama_road_distance_m"),
+                            panorama_click_distance_m,
+                            checked_at,
+                        ),
+                    )
 
     return {
         "road_id": road_id,
