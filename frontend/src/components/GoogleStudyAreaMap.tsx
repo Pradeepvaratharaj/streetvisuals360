@@ -272,6 +272,8 @@ function GoogleStudyAreaMap({
         road_ids: resolvedStreet.road_ids,
       },
     })
+    layer.setMap(null)
+    layer.setMap(map)
     const bounds = new google.maps.LatLngBounds(
       { lat: resolvedStreet.bounds.south, lng: resolvedStreet.bounds.west },
       { lat: resolvedStreet.bounds.north, lng: resolvedStreet.bounds.east },
@@ -412,7 +414,7 @@ function GoogleStudyAreaMap({
           strokeOpacity: 1,
           strokeWeight: 6,
           clickable: false,
-          zIndex: 8,
+          zIndex: 1000,
         })
         resolvedStreetLayerRef.current = resolvedStreetLayer
 

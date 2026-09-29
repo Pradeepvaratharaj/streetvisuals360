@@ -521,11 +521,19 @@ export async function fetchStreetViewSummary(
 export async function resolveStreetPlace(
   locationText: string,
   allowGoogle = true,
+  roadId?: number,
+  position?: { lat: number; lng: number },
 ): Promise<LocationResolution> {
   const response = await fetch(`${API_BASE_URL}/locations/resolve`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ location_text: locationText, allow_google: allowGoogle }),
+    body: JSON.stringify({
+      location_text: locationText,
+      allow_google: allowGoogle,
+      road_id: roadId,
+      latitude: position?.lat,
+      longitude: position?.lng,
+    }),
   })
   if (!response.ok) throw new Error('Street/place resolution failed')
   return response.json() as Promise<LocationResolution>

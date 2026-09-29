@@ -48,6 +48,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [analysisAddress, setAnalysisAddress] = useState<LocationAddress | null>(null)
   const [analysisStreetViewLocation, setAnalysisStreetViewLocation] = useState<RoadClickLocation | null>(null)
   const [currentLocation, setCurrentLocation] = useState<CurrentLocationContext | null>(null)
+  const [interactiveStreetName, setInteractiveStreetName] = useState<string | null>(null)
   const [resultObservations, setResultObservations] = useState<PreAiObservation[]>([])
   const streetViewRequestRevision = useRef(0)
   const currentLocationLookupRevision = useRef(0)
@@ -80,6 +81,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     setStreetViewCheckPending(true)
     setStreetViewVisible(true)
     setStreetViewSelectionSource('map')
+    setInteractiveStreetName(null)
     setSelectionNotice('')
     setStreetViewCheckNotice('')
   }, [])
@@ -129,6 +131,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       .replace(/^\d+[a-z]?(?:[-/]\d+[a-z]?)?\s+/i, '')
       .trim()
     if (!streetName) return
+    setInteractiveStreetName(streetName)
     setCurrentLocation((current) => {
       if (!current) return current
       return {
@@ -397,10 +400,16 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   }, [roadClickLocation, selectedRoadId, selectedRoadStreetName, streetViewSelectionSource])
 
   const handleAnalyzeCurrentLocation = useCallback(async () => {
-    if (!currentLocation || currentLocation.address.street_name === 'Unnamed road') {
+    const streetName = interactiveStreetName || currentLocation?.address.street_name
+    if (!currentLocation || !streetName || streetName === 'Unnamed road') {
       throw new Error('A named street is required before analysis can start.')
     }
-    const resolution = await resolveStreetPlace(currentLocation.address.street_name)
+    const resolution = await resolveStreetPlace(
+      streetName,
+      true,
+      currentLocation.road_id,
+      currentLocation.position,
+    )
     if (resolution.status !== 'resolved' || !resolution.street) {
       throw new Error('The current street could not be resolved for analysis.')
     }
@@ -414,7 +423,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     setStreetViewPosition(currentLocation.position)
     setStreetViewVisible(true)
     setResultObservations([])
-  }, [currentLocation])
+  }, [currentLocation, interactiveStreetName])
 
   const toggleRoadSelection = async () => {
     if (!selectedRoad || selectionPending) return

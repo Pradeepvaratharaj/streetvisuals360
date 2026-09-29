@@ -124,6 +124,46 @@ class LocationResolutionIntegrationTests(unittest.TestCase):
         self.assertEqual(resolution["google_requests"], 0)
         self.assertEqual(set(resolution["street"]["road_ids"]), {8, 51})
 
+    def test_complete_street_does_not_absorb_disconnected_same_name_roads(self):
+        resolution = resolve_location("Gandhi Nagar Main Road", allow_google=False)
+        self.assertEqual(resolution["status"], "resolved")
+        self.assertEqual(resolution["google_requests"], 0)
+        self.assertEqual(resolution["street"]["road_ids"], [28, 33, 188, 189])
+
+    def test_clicked_road_disambiguates_same_name_street_instances(self):
+        main_route = resolve_location(
+            "Gandhi Nagar Main Road",
+            allow_google=False,
+            preferred_road_id=33,
+        )
+        nearby_instance = resolve_location(
+            "Gandhi Nagar Main Road",
+            allow_google=False,
+            preferred_road_id=150,
+        )
+        self.assertEqual(main_route["street"]["road_ids"], [28, 33, 188, 189])
+        self.assertEqual(set(nearby_instance["street"]["road_ids"]), {102, 150})
+        self.assertEqual(main_route["google_requests"], 0)
+        self.assertEqual(nearby_instance["google_requests"], 0)
+
+    def test_live_marker_selects_covered_gandhi_nagar_route_not_cross_street(self):
+        resolution = resolve_location(
+            "Gandhi Nagar Main Rd",
+            allow_google=False,
+            preferred_road_id=33,
+            preferred_latitude=11.034349,
+            preferred_longitude=76.981068,
+        )
+        self.assertEqual(resolution["street"]["road_ids"], [28, 33, 188, 189])
+
+        prepared = prepare_resolved_street(resolution["street"]["street_id"])
+        self.assertEqual(prepared["road_ids"], [28, 33, 188, 189])
+        self.assertEqual(
+            {item["road_id"] for item in prepared["analysis_locations"]},
+            {28, 33, 188, 189},
+        )
+        self.assertGreater(prepared["unique_panorama_count"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,5 +1,6 @@
 import hashlib
 import json
+import math
 import os
 import re
 import unicodedata
@@ -12,9 +13,11 @@ from database import get_database_connection
 GEOCODING_URL = "https://maps.googleapis.com/maps/api/geocode/json"
 GEOCODING_TIMEOUT_SECONDS = 8
 RESOLUTION_CACHE_DAYS = 30
-RESOLUTION_CACHE_VERSION = "v6-complete-street"
+RESOLUTION_CACHE_VERSION = "v7-individual-complete-street"
 ROAD_MATCH_RADIUS_M = 75.0
+CURRENT_STREET_MATCH_RADIUS_M = 12.0
 ROAD_CLUSTER_DISTANCE_M = 35.0
+INTERACTIVE_ROUTE_MATCH_VERSION = "v2-aligned-bounds"
 MIGRATION_PATH = (
     Path(__file__).resolve().parents[1]
     / "migrations"
@@ -211,6 +214,33 @@ def _road_id_candidates(display_name: str, road_ids: list[int]) -> list[dict]:
                 (road_ids, display_name),
             )
             return [_geometry_payload(row) for row in cursor.fetchall()]
+
+
+def _road_id_groups(road_ids: list[int]) -> list[list[int]]:
+    if not road_ids:
+        return []
+    with get_database_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                WITH clustered AS (
+                    SELECT id,
+                           ST_ClusterDBSCAN(
+                               ST_Transform(geometry, 32643),
+                               eps => %s,
+                               minpoints => 1
+                           ) OVER () AS cluster_id
+                    FROM roads
+                    WHERE id = ANY(%s)
+                )
+                SELECT ARRAY_AGG(id ORDER BY id)
+                FROM clustered
+                GROUP BY cluster_id
+                ORDER BY MIN(id)
+                """,
+                (ROAD_CLUSTER_DISTANCE_M, road_ids),
+            )
+            return [list(row[0]) for row in cursor.fetchall()]
 
 
 def _local_road_alias_candidates(normalized_query: str) -> list[dict]:
@@ -566,16 +596,76 @@ def _complete_persisted_street(
     rows. Consolidating the persisted matches here keeps query-based and
     current-location analysis on the same complete road-id set.
     """
-    persisted = _persisted_street_candidates(normalized_query)
+    persisted_by_id = {}
+    for name in dict.fromkeys([
+        normalized_query,
+        *_persisted_alias_names(normalized_query),
+    ]):
+        for street in _persisted_street_candidates(name):
+            persisted_by_id[street["street_id"]] = street
+    persisted = list(persisted_by_id.values())
     candidates = ([seed_street] if seed_street else []) + persisted
     if not candidates:
         return None
 
-    road_ids = sorted({
+    validated_routes = [
+        street
+        for street in candidates
+        if (street.get("metadata") or {}).get("query_match")
+        == "interactive_street_view_route"
+        and (street.get("metadata") or {}).get("route_match_version")
+        == INTERACTIVE_ROUTE_MATCH_VERSION
+    ]
+    if seed_street:
+        seed_ids = set(seed_street["road_ids"])
+        matching_routes = [
+            street
+            for street in validated_routes
+            if seed_ids.intersection(street["road_ids"])
+        ]
+        if matching_routes:
+            return max(matching_routes, key=lambda street: len(street["road_ids"]))
+        if validated_routes:
+            validated_ids = {
+                road_id
+                for street in validated_routes
+                for road_id in street["road_ids"]
+            }
+            candidates = [
+                street
+                for street in candidates
+                if street is seed_street
+                or not validated_ids.intersection(street["road_ids"])
+            ]
+    elif validated_routes:
+        return max(validated_routes, key=lambda street: len(street["road_ids"]))
+
+    all_road_ids = sorted({
         road_id
         for street in candidates
         for road_id in street["road_ids"]
     })
+    groups = _road_id_groups(all_road_ids)
+    road_ids = all_road_ids
+    if len(groups) > 1:
+        seed_ids = set(seed_street["road_ids"]) if seed_street else set()
+        matching_groups = [group for group in groups if seed_ids.intersection(group)]
+        if len(matching_groups) == 1:
+            road_ids = matching_groups[0]
+        elif not seed_street:
+            route_ids = {
+                road_id
+                for street in candidates
+                if "route" in (street.get("metadata") or {}).get("provider_types", [])
+                for road_id in street["road_ids"]
+            }
+            route_groups = [group for group in groups if route_ids.intersection(group)]
+            if len(route_groups) != 1:
+                return None
+            road_ids = route_groups[0]
+        else:
+            return seed_street
+
     complete = next(
         (
             street for street in candidates
@@ -617,6 +707,13 @@ def get_complete_resolved_street(street_id: str) -> dict | None:
     street = get_resolved_street(street_id)
     if not street:
         return None
+    if (
+        (street.get("metadata") or {}).get("query_match")
+        == "interactive_street_view_route"
+        and (street.get("metadata") or {}).get("route_match_version")
+        == INTERACTIVE_ROUTE_MATCH_VERSION
+    ):
+        return street
     return _complete_persisted_street(street["normalized_name"], street)
 
 
@@ -676,9 +773,347 @@ def _cached_result(normalized_query: str) -> dict | None:
     }
 
 
-def resolve_location(location_text: str, allow_google: bool = True) -> dict:
+def _anchored_street(
+    location_text: str,
+    normalized_query: str,
+    road_id: int,
+) -> dict | None:
+    alias_names = _persisted_alias_names(normalized_query)
+    persisted_names = [normalized_query, *alias_names]
+    persisted = [
+        street
+        for name in dict.fromkeys(persisted_names)
+        for street in _persisted_street_candidates(name)
+    ]
+    matching_seeds = [
+        street for street in persisted if road_id in street["road_ids"]
+    ]
+    route_seed = next(
+        (
+            street for street in matching_seeds
+            if (street.get("metadata") or {}).get("query_match")
+            == "interactive_street_view_route"
+            and (street.get("metadata") or {}).get("route_match_version")
+            == INTERACTIVE_ROUTE_MATCH_VERSION
+        ),
+        None,
+    )
+    if route_seed:
+        return route_seed
+    legacy_route_seed = any(
+        (street.get("metadata") or {}).get("query_match")
+        == "interactive_street_view_route"
+        for street in matching_seeds
+    )
+    seed = (
+        min(matching_seeds, key=lambda street: len(street["road_ids"]))
+        if matching_seeds and not legacy_route_seed
+        else None
+    )
+    if seed:
+        return _complete_persisted_street(seed["normalized_name"], seed)
+
+    local = _local_road_candidates(normalized_query)
+    if not local:
+        local = _local_road_alias_candidates(normalized_query)
+    candidate = next(
+        (item for item in local if road_id in item["road_ids"]),
+        None,
+    )
+    if candidate:
+        return _persist_resolved(
+            candidate,
+            "osm",
+            {
+                "confidence": 1.0,
+                "match_method": "osm_name",
+                "query_match": "interactive_street_view_name",
+                "review_required": False,
+            },
+        )
+
+    expanded = _route_bounds_candidate(
+        location_text,
+        normalized_query,
+        road_id,
+        persisted,
+    )
+    if expanded:
+        return _persist_resolved(
+            expanded,
+            "google_geocoding",
+            {
+                "confidence": 0.9,
+                "match_method": "geocoded_route",
+                "query_match": "interactive_street_view_route",
+                "route_match_version": INTERACTIVE_ROUTE_MATCH_VERSION,
+                "review_required": False,
+            },
+        )
+
+    road = _road_id_candidates(location_text, [road_id])
+    if not road:
+        return None
+    seed = _persist_resolved(
+        road[0],
+        "google_geocoding",
+        {
+            "confidence": 0.9,
+            "match_method": "geocoded_route",
+            "query_match": "interactive_street_view_name",
+            "review_required": False,
+        },
+    )
+    return _complete_persisted_street(seed["normalized_name"], seed)
+
+
+def _route_bounds_candidate(
+    display_name: str,
+    normalized_query: str,
+    anchor_road_id: int,
+    persisted: list[dict],
+) -> dict | None:
+    route_streets = [
+        street
+        for street in persisted
+        if "route" in (street.get("metadata") or {}).get("provider_types", [])
+        and (street.get("metadata") or {}).get("provider_bounds")
+    ]
+    if not route_streets:
+        return None
+
+    with get_database_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT ST_YMin(ST_Extent(geometry)), ST_XMin(ST_Extent(geometry)), "
+                "ST_YMax(ST_Extent(geometry)), ST_XMax(ST_Extent(geometry)) "
+                "FROM roads WHERE id = %s",
+                (anchor_road_id,),
+            )
+            anchor_bounds = cursor.fetchone()
+    if not anchor_bounds or any(value is None for value in anchor_bounds):
+        return None
+    anchor_center = {
+        "lat": (float(anchor_bounds[0]) + float(anchor_bounds[2])) / 2,
+        "lng": (float(anchor_bounds[1]) + float(anchor_bounds[3])) / 2,
+    }
+
+    def bounds_distance(street: dict) -> float:
+        bounds = street["metadata"]["provider_bounds"]
+        northeast = bounds["northeast"]
+        southwest = bounds["southwest"]
+        lat = min(max(anchor_center["lat"], southwest["lat"]), northeast["lat"])
+        lng = min(max(anchor_center["lng"], southwest["lng"]), northeast["lng"])
+        return (anchor_center["lat"] - lat) ** 2 + (anchor_center["lng"] - lng) ** 2
+
+    route = min(route_streets, key=bounds_distance)
+    bounds = route["metadata"]["provider_bounds"]
+    northeast = bounds.get("northeast") or {}
+    southwest = bounds.get("southwest") or {}
+    try:
+        north, east = float(northeast["lat"]), float(northeast["lng"])
+        south, west = float(southwest["lat"]), float(southwest["lng"])
+    except (KeyError, TypeError, ValueError):
+        return None
+
+    mean_latitude = (north + south) / 2
+    height_m = abs(north - south) * 111320
+    width_m = abs(east - west) * 111320 * math.cos(math.radians(mean_latitude))
+    if min(height_m, width_m) <= 0 or max(height_m, width_m) / min(height_m, width_m) < 1.8:
+        return None
+    axis_bearing = 0.0 if height_m > width_m else 90.0
+
+    with get_database_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                WITH route_bounds AS (
+                    SELECT ST_MakeEnvelope(%s, %s, %s, %s, 4326) AS geometry
+                ), candidates AS (
+                    SELECT road.id, road.geometry,
+                           DEGREES(ST_Azimuth(
+                               ST_StartPoint(ST_GeometryN(road.geometry, 1)),
+                               ST_EndPoint(ST_GeometryN(road.geometry, 1))
+                           )) AS bearing,
+                           ST_Length(
+                               ST_Intersection(road.geometry, bounds.geometry)::geography
+                           ) / NULLIF(ST_Length(road.geometry::geography), 0)
+                               AS inside_fraction
+                    FROM roads AS road
+                    CROSS JOIN route_bounds AS bounds
+                    WHERE ST_Intersects(road.geometry, bounds.geometry)
+                )
+                SELECT id, bearing, inside_fraction
+                FROM candidates
+                """,
+                (west, south, east, north),
+            )
+            rows = cursor.fetchall()
+
+    eligible = set(route["road_ids"])
+    for road_id, bearing, inside_fraction in rows:
+        if bearing is None or inside_fraction is None or float(inside_fraction) < 0.5:
+            continue
+        difference = abs((float(bearing) - axis_bearing + 90) % 180 - 90)
+        if difference <= 35:
+            eligible.add(int(road_id))
+    if anchor_road_id not in eligible:
+        return None
+
+    with get_database_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT first.id, second.id
+                FROM roads AS first
+                JOIN roads AS second ON first.id < second.id
+                WHERE first.id = ANY(%s)
+                  AND second.id = ANY(%s)
+                  AND ST_DWithin(
+                      first.geometry::geography,
+                      second.geometry::geography,
+                      3
+                  )
+                """,
+                (list(eligible), list(eligible)),
+            )
+            edges = cursor.fetchall()
+
+    adjacency = {road_id: set() for road_id in eligible}
+    for first, second in edges:
+        adjacency[int(first)].add(int(second))
+        adjacency[int(second)].add(int(first))
+    connected = {anchor_road_id}
+    pending = [anchor_road_id]
+    while pending:
+        current = pending.pop()
+        for neighbor in adjacency.get(current, ()):
+            if neighbor not in connected:
+                connected.add(neighbor)
+                pending.append(neighbor)
+    if not connected.intersection(route["road_ids"]):
+        return None
+    candidates = _road_id_candidates(display_name, sorted(connected))
+    return candidates[0] if candidates else None
+
+
+def _road_id_at_location(
+    normalized_query: str,
+    latitude: float,
+    longitude: float,
+    fallback_road_id: int | None,
+) -> int | None:
+    alias_names = _persisted_alias_names(normalized_query)
+    candidate_names = [normalized_query, *alias_names]
+    candidate_ids = {
+        road_id
+        for name in dict.fromkeys(candidate_names)
+        for street in _persisted_street_candidates(name)
+        for road_id in street["road_ids"]
+    }
+    local = _local_road_candidates(normalized_query)
+    if not local:
+        local = _local_road_alias_candidates(normalized_query)
+    candidate_ids.update(
+        road_id for candidate in local for road_id in candidate["road_ids"]
+    )
+
+    with get_database_connection() as connection:
+        with connection.cursor() as cursor:
+            if candidate_ids:
+                cursor.execute(
+                    """
+                    SELECT id
+                    FROM roads
+                    WHERE id = ANY(%s)
+                      AND ST_DWithin(
+                          geometry::geography,
+                          ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography,
+                          %s
+                      )
+                    ORDER BY geometry <-> ST_SetSRID(ST_MakePoint(%s, %s), 4326), id
+                    LIMIT 1
+                    """,
+                    (
+                        list(candidate_ids),
+                        longitude,
+                        latitude,
+                        CURRENT_STREET_MATCH_RADIUS_M,
+                        longitude,
+                        latitude,
+                    ),
+                )
+                row = cursor.fetchone()
+                if row:
+                    return int(row[0])
+            cursor.execute(
+                """
+                SELECT id
+                FROM roads
+                WHERE ST_DWithin(
+                    geometry::geography,
+                    ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography,
+                    %s
+                )
+                ORDER BY geometry <-> ST_SetSRID(ST_MakePoint(%s, %s), 4326), id
+                LIMIT 1
+                """,
+                (
+                    longitude,
+                    latitude,
+                    ROAD_MATCH_RADIUS_M,
+                    longitude,
+                    latitude,
+                ),
+            )
+            row = cursor.fetchone()
+            if row:
+                return int(row[0])
+            if fallback_road_id is not None:
+                cursor.execute(
+                    "SELECT id FROM roads WHERE id = %s",
+                    (fallback_road_id,),
+                )
+                row = cursor.fetchone()
+                if row:
+                    return int(row[0])
+            return None
+
+
+def resolve_location(
+    location_text: str,
+    allow_google: bool = True,
+    preferred_road_id: int | None = None,
+    preferred_latitude: float | None = None,
+    preferred_longitude: float | None = None,
+) -> dict:
     ensure_location_resolution_schema()
     normalized_query = normalize_location_text(location_text)
+    if preferred_latitude is not None and preferred_longitude is not None:
+        preferred_road_id = _road_id_at_location(
+            normalized_query,
+            preferred_latitude,
+            preferred_longitude,
+            preferred_road_id,
+        )
+    if preferred_road_id is not None:
+        street = _anchored_street(
+            location_text,
+            normalized_query,
+            preferred_road_id,
+        )
+        if street:
+            return {
+                "status": "resolved", "query": location_text, "cached": True,
+                "google_requests": 0, "street": street, "candidates": [],
+                "error_code": None,
+            }
+        return {
+            "status": "no_road_match", "query": location_text, "cached": False,
+            "google_requests": 0, "street": None, "candidates": [],
+            "error_code": "CLICKED_ROAD_NOT_FOUND",
+        }
+
     cached = _cached_result(normalized_query)
     if cached:
         if cached["status"] == "resolved" and cached.get("street"):

@@ -16,12 +16,21 @@ router = APIRouter(prefix="/locations", tags=["locations"])
 class LocationResolutionRequest(BaseModel):
     location_text: str = Field(min_length=2, max_length=160)
     allow_google: bool = True
+    road_id: int | None = Field(default=None, ge=1)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
 
 
 @router.post("/resolve")
 def resolve_real_location(payload: LocationResolutionRequest):
     try:
-        return resolve_location(payload.location_text, payload.allow_google)
+        return resolve_location(
+            payload.location_text,
+            payload.allow_google,
+            payload.road_id,
+            payload.latitude,
+            payload.longitude,
+        )
     except LocationResolutionError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     except (psycopg.Error, OSError, ValueError) as error:
