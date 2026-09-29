@@ -106,6 +106,24 @@ class LocationResolutionIntegrationTests(unittest.TestCase):
         self.assertEqual(len(panorama_ids), len(set(panorama_ids)))
         self.assertTrue(all(item["road_id"] in prepared["road_ids"] for item in prepared["analysis_locations"]))
 
+    def test_numbered_street_uses_every_persisted_matching_road(self):
+        resolution = resolve_location("8th Street", allow_google=False)
+        self.assertEqual(resolution["status"], "resolved")
+        self.assertEqual(set(resolution["street"]["road_ids"]), {8, 51})
+
+        prepared = prepare_resolved_street(resolution["street"]["street_id"])
+        self.assertEqual(set(prepared["road_ids"]), {8, 51})
+        self.assertEqual(
+            {item["road_id"] for item in prepared["analysis_locations"]},
+            {8, 51},
+        )
+
+    def test_current_location_abbreviation_reuses_complete_numbered_street(self):
+        resolution = resolve_location("8th St", allow_google=False)
+        self.assertEqual(resolution["status"], "resolved")
+        self.assertEqual(resolution["google_requests"], 0)
+        self.assertEqual(set(resolution["street"]["road_ids"]), {8, 51})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,7 +12,7 @@ from database import get_database_connection
 GEOCODING_URL = "https://maps.googleapis.com/maps/api/geocode/json"
 GEOCODING_TIMEOUT_SECONDS = 8
 RESOLUTION_CACHE_DAYS = 30
-RESOLUTION_CACHE_VERSION = "v5-analysis-street"
+RESOLUTION_CACHE_VERSION = "v6-complete-street"
 ROAD_MATCH_RADIUS_M = 75.0
 ROAD_CLUSTER_DISTANCE_M = 35.0
 MIGRATION_PATH = (
@@ -536,6 +536,90 @@ def _persisted_street_candidates(normalized_query: str) -> list[dict]:
     ]
 
 
+def _persisted_alias_names(normalized_query: str) -> list[str]:
+    query_key = _road_alias_key(normalized_query)
+    if len(query_key) < 4:
+        return []
+    with get_database_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT DISTINCT normalized_name
+                FROM resolved_streets
+                WHERE within_study_area = TRUE
+                  AND cache_expires_at > NOW()
+                ORDER BY normalized_name
+                """
+            )
+            names = [row[0] for row in cursor.fetchall()]
+    return [name for name in names if _road_alias_key(name) == query_key]
+
+
+def _complete_persisted_street(
+    normalized_query: str,
+    seed_street: dict | None = None,
+) -> dict | None:
+    """Return the canonical street containing every persisted matching road.
+
+    Google can resolve different points on one logical street to different OSM
+    rows. Older cache entries therefore sometimes retain only one of those
+    rows. Consolidating the persisted matches here keeps query-based and
+    current-location analysis on the same complete road-id set.
+    """
+    persisted = _persisted_street_candidates(normalized_query)
+    candidates = ([seed_street] if seed_street else []) + persisted
+    if not candidates:
+        return None
+
+    road_ids = sorted({
+        road_id
+        for street in candidates
+        for road_id in street["road_ids"]
+    })
+    complete = next(
+        (
+            street for street in candidates
+            if sorted(street["road_ids"]) == road_ids
+        ),
+        None,
+    )
+    if complete:
+        return complete
+
+    display_name = (
+        seed_street["display_name"] if seed_street
+        else candidates[0]["display_name"]
+    )
+    combined = _road_id_candidates(display_name, road_ids)
+    if not combined:
+        return seed_street or candidates[0]
+
+    source = (
+        "osm"
+        if all(street["source"] == "osm" for street in candidates)
+        else "google_geocoding"
+    )
+    return _persist_resolved(
+        combined[0],
+        source,
+        {
+            "confidence": min(
+                street["resolution_confidence"] for street in candidates
+            ),
+            "match_method": "osm_name" if source == "osm" else "geocoded_route",
+            "review_required": False,
+        },
+    )
+
+
+def get_complete_resolved_street(street_id: str) -> dict | None:
+    """Expand an existing street ID to its complete persisted street identity."""
+    street = get_resolved_street(street_id)
+    if not street:
+        return None
+    return _complete_persisted_street(street["normalized_name"], street)
+
+
 def _cache_result(
     location_text: str,
     normalized_query: str,
@@ -597,6 +681,20 @@ def resolve_location(location_text: str, allow_google: bool = True) -> dict:
     normalized_query = normalize_location_text(location_text)
     cached = _cached_result(normalized_query)
     if cached:
+        if cached["status"] == "resolved" and cached.get("street"):
+            complete = _complete_persisted_street(
+                normalized_query,
+                cached["street"],
+            )
+            if complete and complete["street_id"] != cached["street"]["street_id"]:
+                _cache_result(
+                    location_text,
+                    normalized_query,
+                    "resolved",
+                    complete["street_id"],
+                    [],
+                )
+                cached["street"] = complete
         return cached
 
     local = _local_road_candidates(normalized_query)
@@ -635,24 +733,20 @@ def resolve_location(location_text: str, allow_google: bool = True) -> dict:
             "error_code": "MULTIPLE_OSM_MATCHES",
         }
 
-    persisted = _persisted_street_candidates(normalized_query)
-    if persisted:
-        road_ids = sorted({
-            road_id for street in persisted for road_id in street["road_ids"]
-        })
-        combined = _road_id_candidates(persisted[0]["display_name"], road_ids)
-        if combined:
-            street = _persist_resolved(
-                combined[0],
-                "google_geocoding",
-                {
-                    "confidence": min(
-                        item["resolution_confidence"] for item in persisted
-                    ),
-                    "match_method": "geocoded_route",
-                    "review_required": False,
-                },
-            )
+    street = _complete_persisted_street(normalized_query)
+    if street:
+        _cache_result(
+            location_text, normalized_query, "resolved", street["street_id"], []
+        )
+        return {
+            "status": "resolved", "query": location_text, "cached": True,
+            "google_requests": 0, "street": street, "candidates": [],
+            "error_code": None,
+        }
+    persisted_aliases = _persisted_alias_names(normalized_query)
+    if len(persisted_aliases) == 1:
+        street = _complete_persisted_street(persisted_aliases[0])
+        if street:
             _cache_result(
                 location_text, normalized_query, "resolved", street["street_id"], []
             )

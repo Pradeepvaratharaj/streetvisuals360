@@ -1,6 +1,9 @@
 import re
 
-from services.location_resolution_service import get_resolved_street, resolve_location
+from services.location_resolution_service import (
+    get_complete_resolved_street,
+    resolve_location,
+)
 from services.observation_service import filter_observations, get_mock_observations
 from services.street_preparation_service import prepare_resolved_street
 
@@ -172,7 +175,10 @@ def route_query(
             "message": "; ".join(structured["errors"]),
         }
     if structured["uses_current_location"]:
-        street = get_resolved_street(context_street_id) if context_street_id else None
+        street = (
+            get_complete_resolved_street(context_street_id)
+            if context_street_id else None
+        )
         if not street:
             return {
                 "status": "location_context_required", "structured_query": structured,

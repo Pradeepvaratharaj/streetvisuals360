@@ -1,7 +1,7 @@
 import math
 
 from database import get_database_connection
-from services.location_resolution_service import get_resolved_street
+from services.location_resolution_service import get_complete_resolved_street
 from services.streetview_service import generate_road_sample_points
 
 DEFAULT_STREET_CHECKPOINT_SPACING_M = 20.0
@@ -144,9 +144,10 @@ def prepare_resolved_street(
 ) -> dict | None:
     if not 5 <= spacing_m <= 500:
         raise ValueError("Checkpoint spacing must be between 5 and 500 metres")
-    street = get_resolved_street(street_id)
+    street = get_complete_resolved_street(street_id)
     if not street:
         return None
+    street_id = street["street_id"]
 
     expected = []
     for road_id in street["road_ids"]:
