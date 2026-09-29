@@ -1,13 +1,15 @@
 import { useState, type FormEvent } from 'react'
 import type { PropertySearchContext, PropertySearchMode } from '../types/intelligence'
 
-const searchModes = ['Location', 'Survey Number', 'Patta'] as const
+const searchModes = ['Location', 'Survey Number', 'Patta', 'ULPIN', 'Shop Name'] as const
 type SearchMode = (typeof searchModes)[number] & PropertySearchMode
 
 const placeholders: Record<SearchMode, string> = {
   Location: 'Enter an area or street',
   'Survey Number': 'Enter a survey number',
   Patta: 'Enter a patta reference',
+  ULPIN: 'Enter a ULPIN',
+  'Shop Name': 'Enter a shop name',
 }
 
 type SearchPanelProps = {

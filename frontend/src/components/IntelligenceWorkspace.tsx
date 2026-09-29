@@ -43,6 +43,10 @@ type VisualKind =
   | 'commercial'
   | 'ocr'
   | 'confidence'
+  | 'religious-place'
+  | 'education'
+  | 'industry'
+  | 'government-building'
   | 'road-condition'
   | 'accessibility'
   | 'infrastructure-condition'
@@ -101,8 +105,11 @@ const urbanAnalysisCategories: Array<{ id: UrbanAnalysis; label: string; visual:
 const characteristicCategories: Array<{ id: VisualKind; label: string }> = [
   { id: 'building-usage', label: 'Building Usage' },
   { id: 'floors', label: 'Visible Floors' },
-  { id: 'building-type', label: 'Building Type' },
   { id: 'commercial', label: 'Commercial Activity' },
+  { id: 'education', label: 'Education' },
+  { id: 'government-building', label: 'Government Building' },
+  { id: 'religious-place', label: 'Religious Places' },
+  { id: 'industry', label: 'Industry' },
   { id: 'ocr', label: 'Visible Signage / OCR' },
   { id: 'confidence', label: 'Review Confidence' },
 ]
@@ -163,6 +170,18 @@ function VisualIcon({ kind }: { kind: VisualKind }) {
       break
     case 'confidence':
       drawing = <><path d="M24 5l15 6v11c0 10-6 17-15 21-9-4-15-11-15-21V11z" /><path d="M16 24l5 5 11-12" /></>
+      break
+    case 'religious-place':
+      drawing = <><path d="M7 43h34M11 43V25h26v18M8 25h32L24 8z" /><path d="M19 43V32h10v11M24 8V4M20 13h8" /></>
+      break
+    case 'education':
+      drawing = <><path d="M5 18l19-9 19 9-19 9zM12 22v11c7 5 17 5 24 0V22" /><path d="M43 18v16M39 36h8" /></>
+      break
+    case 'industry':
+      drawing = <><path d="M6 43V23l12 7V20l12 8V12h8v31z" /><path d="M12 36h5M22 36h5M32 36h5M33 8h4" /></>
+      break
+    case 'government-building':
+      drawing = <><path d="M5 18h38L24 7zM9 22h30M11 39h26M7 43h34" /><path d="M14 22v17M21 22v17M28 22v17M35 22v17" /></>
       break
     case 'road-condition':
       drawing = <><path d="M8 40l10-34M40 40L30 6M13 28h8M27 28h8" /><path d="M24 10v7M24 22v7M24 35v5" /></>

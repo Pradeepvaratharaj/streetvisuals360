@@ -131,7 +131,7 @@ function PropertyMatchingPanel({
         <div className="intelligence-empty compact-empty">
           <span aria-hidden="true">◇</span>
           <strong>Select or search for a property to view record comparison.</strong>
-          <p>Location, Survey Number and Patta searches will establish the current property context.</p>
+          <p>Location, Survey Number, Patta, ULPIN and Shop Name searches will establish the current property context.</p>
         </div>
       )}
 

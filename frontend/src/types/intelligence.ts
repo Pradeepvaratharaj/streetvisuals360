@@ -117,7 +117,12 @@ export type PropertyMatchRecord = {
   observation_date: string | null
 }
 
-export type PropertySearchMode = 'Location' | 'Survey Number' | 'Patta'
+export type PropertySearchMode =
+  | 'Location'
+  | 'Survey Number'
+  | 'Patta'
+  | 'ULPIN'
+  | 'Shop Name'
 
 export type PropertySearchContext = {
   mode: PropertySearchMode
