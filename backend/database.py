@@ -1,7 +1,11 @@
+import atexit
 import os
+from contextlib import AbstractContextManager
 from pathlib import Path
+from threading import Lock
 
 import psycopg
+from psycopg_pool import ConnectionPool
 from dotenv import load_dotenv
 
 load_dotenv(Path(__file__).resolve().with_name(".env"))
@@ -13,6 +17,9 @@ REQUIRED_DATABASE_VARIABLES = (
     "DB_USER",
     "DB_PASSWORD",
 )
+
+_pool: ConnectionPool | None = None
+_pool_lock = Lock()
 
 
 def _get_database_config() -> dict[str, str]:
@@ -26,16 +33,46 @@ def _get_database_config() -> dict[str, str]:
     return config
 
 
-def get_database_connection() -> psycopg.Connection:
-    config = _get_database_config()
-    return psycopg.connect(
-        host=config["DB_HOST"],
-        port=config["DB_PORT"],
-        dbname=config["DB_NAME"],
-        user=config["DB_USER"],
-        password=config["DB_PASSWORD"],
-        connect_timeout=3,
-    )
+def open_database_pool() -> ConnectionPool:
+    global _pool
+    if _pool is not None:
+        return _pool
+    with _pool_lock:
+        if _pool is None:
+            config = _get_database_config()
+            pool = ConnectionPool(
+                kwargs={
+                    "host": config["DB_HOST"],
+                    "port": config["DB_PORT"],
+                    "dbname": config["DB_NAME"],
+                    "user": config["DB_USER"],
+                    "password": config["DB_PASSWORD"],
+                    "connect_timeout": 3,
+                },
+                min_size=1,
+                max_size=10,
+                open=False,
+                timeout=5,
+                name="street-visuals-360",
+            )
+            pool.open(wait=True, timeout=5)
+            _pool = pool
+    return _pool
+
+
+def close_database_pool() -> None:
+    global _pool
+    with _pool_lock:
+        if _pool is not None:
+            _pool.close()
+            _pool = None
+
+
+atexit.register(close_database_pool)
+
+
+def get_database_connection() -> AbstractContextManager[psycopg.Connection]:
+    return open_database_pool().connection(timeout=5)
 
 
 def check_database_health() -> dict[str, str]:

@@ -6,6 +6,7 @@ import re
 import unicodedata
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from threading import Lock
 from urllib import error, parse, request
 
 from database import get_database_connection
@@ -23,6 +24,8 @@ MIGRATION_PATH = (
     / "migrations"
     / "001_pre_ai_street_resolution.sql"
 )
+_schema_ready = False
+_schema_lock = Lock()
 
 
 class LocationResolutionError(ValueError):
@@ -49,10 +52,17 @@ def _road_alias_key(value: str) -> str:
 
 
 def ensure_location_resolution_schema() -> None:
-    migration = MIGRATION_PATH.read_text(encoding="utf-8")
-    with get_database_connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(migration)
+    global _schema_ready
+    if _schema_ready:
+        return
+    with _schema_lock:
+        if _schema_ready:
+            return
+        migration = MIGRATION_PATH.read_text(encoding="utf-8")
+        with get_database_connection() as connection:
+            with connection.cursor() as cursor:
+                cursor.execute(migration)
+        _schema_ready = True
 
 
 def _query_key(normalized_query: str) -> str:
@@ -476,46 +486,7 @@ def _persist_resolved(candidate: dict, source: str, metadata: dict) -> dict:
     return get_resolved_street(street_id)
 
 
-def get_resolved_street(street_id: str) -> dict | None:
-    ensure_location_resolution_schema()
-    with get_database_connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(
-                """
-                WITH street_roads AS (
-                    SELECT street.street_id, street.display_name,
-                           street.normalized_name, street.entity_type,
-                           street.resolution_source, street.provider_place_id,
-                           street.resolution_confidence, street.metadata,
-                           ARRAY_AGG(road.id ORDER BY road.id) AS road_ids,
-                           ST_Multi(ST_CollectionExtract(
-                               ST_UnaryUnion(ST_Collect(road.geometry)), 2
-                           ))::geometry(MultiLineString, 4326) AS geometry
-                    FROM resolved_streets AS street
-                    JOIN resolved_street_roads AS membership
-                      ON membership.street_id = street.street_id
-                    JOIN roads AS road ON road.id = membership.road_id
-                    WHERE street.street_id = %s
-                    GROUP BY street.street_id
-                )
-                SELECT street_id, display_name, normalized_name, entity_type,
-                       resolution_source, provider_place_id,
-                       resolution_confidence, metadata, road_ids,
-                       ST_AsGeoJSON(geometry),
-                       ST_YMin(ST_Extent(geometry)), ST_XMin(ST_Extent(geometry)),
-                       ST_YMax(ST_Extent(geometry)), ST_XMax(ST_Extent(geometry)),
-                       ST_Y(ST_PointOnSurface(ST_Buffer(geometry::geography, 1)::geometry)),
-                       ST_X(ST_PointOnSurface(ST_Buffer(geometry::geography, 1)::geometry))
-                FROM street_roads
-                GROUP BY street_id, display_name, normalized_name, entity_type,
-                         resolution_source, provider_place_id,
-                         resolution_confidence, metadata, road_ids, geometry
-                """,
-                (street_id,),
-            )
-            row = cursor.fetchone()
-    if not row:
-        return None
+def _resolved_street_payload(row: tuple) -> dict:
     return {
         "street_id": row[0],
         "display_name": row[1],
@@ -536,34 +507,72 @@ def get_resolved_street(street_id: str) -> dict | None:
     }
 
 
-def list_resolved_streets() -> list[dict]:
-    ensure_location_resolution_schema()
-    with get_database_connection() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT street_id FROM resolved_streets ORDER BY display_name")
-            ids = [row[0] for row in cursor.fetchall()]
-    return [street for street_id in ids if (street := get_resolved_street(street_id))]
-
-
-def _persisted_street_candidates(normalized_query: str) -> list[dict]:
+def _query_resolved_streets(
+    predicate: str,
+    parameters: tuple = (),
+    order_by: str = "street_id",
+) -> list[dict]:
     with get_database_connection() as connection:
         with connection.cursor() as cursor:
             cursor.execute(
-                """
-                SELECT street_id
-                FROM resolved_streets
-                WHERE normalized_name = %s
-                  AND within_study_area = TRUE
-                  AND cache_expires_at > NOW()
-                ORDER BY updated_at DESC
+                f"""
+                WITH street_roads AS (
+                    SELECT street.street_id, street.display_name,
+                           street.normalized_name, street.entity_type,
+                           street.resolution_source, street.provider_place_id,
+                           street.resolution_confidence, street.metadata,
+                           ARRAY_AGG(road.id ORDER BY road.id) AS road_ids,
+                           ST_Multi(ST_CollectionExtract(
+                               ST_UnaryUnion(ST_Collect(road.geometry)), 2
+                           ))::geometry(MultiLineString, 4326) AS geometry
+                    FROM resolved_streets AS street
+                    JOIN resolved_street_roads AS membership
+                      ON membership.street_id = street.street_id
+                    JOIN roads AS road ON road.id = membership.road_id
+                    WHERE {predicate}
+                    GROUP BY street.street_id
+                )
+                SELECT street_id, display_name, normalized_name, entity_type,
+                       resolution_source, provider_place_id,
+                       resolution_confidence, metadata, road_ids,
+                       ST_AsGeoJSON(geometry),
+                       ST_YMin(ST_Extent(geometry)), ST_XMin(ST_Extent(geometry)),
+                       ST_YMax(ST_Extent(geometry)), ST_XMax(ST_Extent(geometry)),
+                       ST_Y(ST_PointOnSurface(ST_Buffer(geometry::geography, 1)::geometry)),
+                       ST_X(ST_PointOnSurface(ST_Buffer(geometry::geography, 1)::geometry))
+                FROM street_roads
+                GROUP BY street_id, display_name, normalized_name, entity_type,
+                         resolution_source, provider_place_id,
+                         resolution_confidence, metadata, road_ids, geometry
+                ORDER BY {order_by}
                 """,
-                (normalized_query,),
+                parameters,
             )
-            street_ids = [row[0] for row in cursor.fetchall()]
-    return [
-        street for street_id in street_ids
-        if (street := get_resolved_street(street_id))
-    ]
+            return [_resolved_street_payload(row) for row in cursor.fetchall()]
+
+
+def get_resolved_street(street_id: str) -> dict | None:
+    ensure_location_resolution_schema()
+    streets = _query_resolved_streets(
+        "street.street_id = %s",
+        (street_id,),
+    )
+    return streets[0] if streets else None
+
+
+def list_resolved_streets() -> list[dict]:
+    ensure_location_resolution_schema()
+    return _query_resolved_streets("TRUE", order_by="display_name, street_id")
+
+
+def _persisted_street_candidates(normalized_query: str) -> list[dict]:
+    return _query_resolved_streets(
+        "street.normalized_name = %s "
+        "AND street.within_study_area = TRUE "
+        "AND street.cache_expires_at > NOW()",
+        (normalized_query,),
+        order_by="street_id",
+    )
 
 
 def _persisted_alias_names(normalized_query: str) -> list[str]:

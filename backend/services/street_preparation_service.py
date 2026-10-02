@@ -2,7 +2,7 @@ import math
 
 from database import get_database_connection
 from services.location_resolution_service import get_complete_resolved_street
-from services.streetview_service import generate_road_sample_points
+from services.streetview_service import generate_roads_sample_points
 
 DEFAULT_STREET_CHECKPOINT_SPACING_M = 20.0
 CONCLUSIVE_UNAVAILABLE = {
@@ -149,12 +149,7 @@ def prepare_resolved_street(
         return None
     street_id = street["street_id"]
 
-    expected = []
-    for road_id in street["road_ids"]:
-        expected.extend(
-            {**checkpoint, "road_id": road_id}
-            for checkpoint in generate_road_sample_points(road_id, spacing_m)
-        )
+    expected = generate_roads_sample_points(street["road_ids"], spacing_m)
     cached = _cached_samples(street["road_ids"])
 
     cached_conclusive = [

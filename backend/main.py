@@ -1,3 +1,5 @@
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -8,8 +10,21 @@ from routers.parcels import router as parcels_router
 from routers.roads import router as roads_router
 from routers.streetview import router as streetview_router
 from routers.study_area import router as study_area_router
+from database import close_database_pool, open_database_pool
+from services.location_resolution_service import ensure_location_resolution_schema
+from services.streetview_service import ensure_streetview_schema
 
-app = FastAPI(title="Street Visuals 360 API")
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    open_database_pool()
+    ensure_location_resolution_schema()
+    ensure_streetview_schema()
+    yield
+    close_database_pool()
+
+
+app = FastAPI(title="Street Visuals 360 API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
