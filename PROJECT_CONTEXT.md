@@ -1,19 +1,18 @@
 # Street Visuals 360 - Authoritative Project Context and Development Plan
 
-Last repository verification: 2026-09-22
+Last repository verification: 2026-10-02
 
 Program: FarmwiseAI Campus Product Challenge 2
 Challenge: Task 5 - Google Street View-Based Urban Asset and Property Intelligence
 
 This is the authoritative development context for this repository. Future work must verify it against current code and database state before changing a status. Planned UI, types, or architecture are not implemented functionality.
 
-## Mandatory pre-AI completion gate
+## AI implementation gate
 
-**AI implementation must not start until Steps 1-12 are fully completed, tested end to end, verified, and explicitly approved by the user.**
+Steps 1-12 were completed, tested end to end, verified, and explicitly approved before Step 13 began.
 
-Step 13 is the official beginning of the AI implementation phase. Before that approval, do not implement:
+Step 13 established the permanent database and backend persistence foundation. It did not run an AI model. The following remain prohibited until their corresponding roadmap steps:
 
-- the AI observation schema;
 - AWS Bedrock or Amazon Nova Lite integration;
 - building detection, floor estimation, or usage classification;
 - urban-asset detection;
@@ -21,7 +20,7 @@ Step 13 is the official beginning of the AI implementation phase. Before that ap
 - production cadastral/property AI matching; or
 - any real AI inference workflow.
 
-After Step 12, stop and report the complete pre-AI verification results. Do not automatically proceed to Step 13. Labeled mock/sample observations are allowed only for testing Steps 9-12; they must remain clearly separated from real AI/property results and must never be presented as genuine detections.
+Labeled mock/sample observations remain active for the current frontend and must stay clearly separated from the empty production AI tables. No real AI inference is running yet.
 
 ## 1. Project objective
 
@@ -446,8 +445,21 @@ Application tables:
 - `streetview_location_cache`
 - legacy `corridor_identities` (currently empty)
 - `parcels` (currently mock)
+- `resolved_streets`
+- `resolved_street_roads`
+- `location_resolution_cache`
+- `ai_models`
+- `analysis_runs`
+- `analysis_run_models`
+- `canonical_objects`
+- `ai_observations`
+- `urban_observations`
+- `building_observations`
+- `satellite_observations`
+- `ocr_observations`
+- `observation_evidence`
 
-There are no real street/place entity, resolution cache, street-road membership, production AI observation, building, asset, OCR, model-run, evidence, review, property-match, cost, or audit tables yet.
+The Step 13 tables are permanent storage foundations only. They contain no fabricated production AI results. Property matching, production audit history, cost monitoring, and real model inference remain later steps.
 
 ## 17. Required data-model changes
 
@@ -547,7 +559,7 @@ FarmwiseAI supplied Amazon Bedrock access/credits:
 
 Nova Lite is a candidate for visible-floor estimation, frontage reasoning, and other multimodal tasks. Use cost-aware model routing.
 
-No AWS SDK, Bedrock client, inference request, or AI persistence pipeline currently exists.
+No AWS SDK, Bedrock client, or inference request currently exists. The Step 13 AI persistence service exists but has not been connected to a model or the current frontend dashboards.
 
 ## 21. Security and compliance
 
@@ -645,9 +657,11 @@ The natural-language UI performs deterministic intent/entity/location/filter ext
 
 ### Step 13 - AI Observation Database Schema
 
-**Status: PENDING**
+**Status: COMPLETED**
 
-This is the official start of the AI implementation phase. Only after explicit approval of the completed Step 1-12 gate, create migration-managed street-, road-, checkpoint-, panorama-, evidence-, model-, confidence-, time-, and review-aware observation storage.
+Migration `002_unified_ai_observation_schema.sql` creates one extensible architecture for Urban, Building & Property, and Satellite Intelligence. It includes analysis runs, normalized model provenance and run-model links, a master AI observation record, domain-specific detail tables, reusable OCR and evidence records, canonical-object/deduplication preparation, numeric confidence constraints, review state, timestamps, existing resolved-street/road/checkpoint relationships, and generic SRID 4326 PostGIS geometry with GiST indexes. The backend provides typed Pydantic contracts and transactional persistence services, including batch insertion. No public inference API was added.
+
+**NO REAL AI INFERENCE IS RUNNING YET.** The frontend continues to use clearly labeled `MOCK_PRE_AI` observations until Step 20.
 
 ### Step 14 - AWS Bedrock Integration
 
@@ -705,9 +719,9 @@ Complete full Task 5 validation, security/compliance checks, deployment, evidenc
 
 ### Status count
 
-- Completed: 12 steps (1-12).
+- Completed: 13 steps (1-13).
 - Partial: 0.
-- Pending: 10 steps (13-22).
+- Pending: 9 steps (14-22).
 - In progress: 0.
 - Substantially completed: 0 under the revised roadmap.
 - Blocked: 0, although external-request approval and official property data are later dependencies.
@@ -720,7 +734,8 @@ Complete full Task 5 validation, security/compliance checks, deployment, evidenc
 - **Step 10:** evidence cards and approve/reject/needs-review/reopen transitions are implemented. Review overrides remain intentionally in-memory until the production audit workflow in Step 19.
 - **Step 11:** provider-computed KPIs, Task 5 filtering, real street bars, result filters, evidence selection, and chart-to-map geometry focus are implemented.
 - **Step 12:** the full natural-language query flow updates resolved geometry, Street View preparation, mock results, map markers, dashboard, evidence, and review state.
-- **Verification:** backend unit/integration tests, frontend TypeScript, lint, production build, live API smoke tests, and rendered layout validation pass. Multiple genuine in-boundary OSM names are tested. A single live Google Geocoding acceptance lookup for `East Street` returned an outside-study-area candidate, so the pipeline correctly stops with `OUTSIDE_STUDY_AREA`; the successful end-to-end scenario uses genuine in-boundary `Sathy Main Road` and never fabricates geography.
+- **Step 13:** unified migration-managed storage and typed transactional services now support analysis runs, model provenance, master/domain observations, OCR, evidence, canonical objects, confidence, review state, PostGIS geometry, existing street/road/checkpoint associations, and batch insertion without connecting any AI model.
+- **Verification:** 36 backend unit/integration tests pass, including 9 Step 13 database tests for schema creation, three-domain persistence, OCR/evidence, provenance, constraints, PostGIS, foreign keys, rollback, and batching. Frontend ESLint, TypeScript, and production build pass. Existing Google Maps, Street View, road/street, query, mock dashboard, and evidence behavior remains unchanged.
 
 ### Superseded pre-implementation audit for Steps 7-12
 
@@ -799,36 +814,18 @@ Steps 7-12 may be marked complete only after their individual tests pass and thi
   -> make no AI/Bedrock inference request
 ```
 
-After this verification, stop and request the user's explicit approval before Step 13.
+This pre-AI gate was completed before the explicitly approved Step 13 implementation.
 
 ## 23. Exact next implementation task
 
-The next task is **Step 7A: design and implement a no-cost, read-only street/place resolution preview contract**.
+The next task is **Step 14: AWS Bedrock Integration**.
 
-Before any bulk Geocoding/Places requests or destructive migration:
-
-1. Define `street_entity` and street-to-road membership migration design.
-2. Define a request containing location text and optional map/user context.
-3. Search exact/normalized OSM names inside the official boundary first.
-4. Return OSM candidates, ambiguity state, candidate road IDs, and geometry.
-5. When OSM is insufficient, return an external-request estimate/requirement instead of automatically calling Google.
-6. Define how Google candidates will be boundary-validated and spatially matched.
-7. Add read-only tests for exact, missing, duplicate, outside-boundary, and ambiguous names.
-8. Keep all legacy corridor routes/UI operational during this work.
-
-After the preview is reviewed and approved, implement controlled Geocoding/Places resolution and persistence.
+Implement secure, configuration-driven Bedrock client/session handling, controlled invocation contracts, timeouts and error handling, model-route metadata, and test doubles. Do not place credentials in the repository, do not run bulk inference, and do not replace mock frontend observations yet. Real model outputs must use the Step 13 analysis-run and observation persistence contracts.
 
 ## 24. Remaining implementation order
 
 ```text
-Step 7A no-cost resolution preview and schema design
-  -> controlled Geocoding/Places candidate resolution
-  -> study-area validation and OSM road membership
-  -> resolved-street map highlighting
-  -> adapt Street View preparation away from corridor assumptions
-  -> street/place query routing
-  -> AI observation schema
-  -> Bedrock proof of concept
+Step 14 AWS Bedrock integration
   -> building and urban-asset AI
   -> OCR and deduplication
   -> official property matching
@@ -875,13 +872,13 @@ Step 7A no-cost resolution preview and schema design
 
 - `frontend/README.md` is stale and still describes several connected integrations as placeholders.
 - Backend requirements are unpinned.
-- No automated test suite exists in the current repository file set.
 - Legacy corridor identities are created lazily rather than through a migration framework.
 - Corridor dependencies currently exist across database, backend, frontend, API types, map focus, and audit tooling.
 - Street View sample spacing is not stored as a dedicated field.
 - `/streetview/coverage` currently emits available geometry only, although the frontend type also allows unavailable features.
 - Mock parcel data is outside the Coimbatore study area and is scaffolding only.
-- No real street entity/resolution cache, AI, Bedrock, OCR, production property matching, review backend, analytics data, or query execution exists.
+- No Bedrock/model inference, production OCR execution, property matching, persistent reviewer audit trail, real-AI dashboard data, or AWS cost monitoring exists yet.
+- The Step 13 production observation tables intentionally remain disconnected from the mock-powered frontend until Step 20.
 
 ## 27. Source-of-truth priority
 

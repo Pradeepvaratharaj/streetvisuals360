@@ -11,6 +11,7 @@ from routers.roads import router as roads_router
 from routers.streetview import router as streetview_router
 from routers.study_area import router as study_area_router
 from database import close_database_pool, open_database_pool
+from services.ai_observation_service import ensure_ai_observation_schema
 from services.location_resolution_service import ensure_location_resolution_schema
 from services.streetview_service import ensure_streetview_schema
 
@@ -20,6 +21,7 @@ async def lifespan(_: FastAPI):
     open_database_pool()
     ensure_location_resolution_schema()
     ensure_streetview_schema()
+    ensure_ai_observation_schema()
     yield
     close_database_pool()
 
