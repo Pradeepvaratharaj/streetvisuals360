@@ -16,6 +16,14 @@ RunStatus = Literal[
 ]
 TargetType = Literal["street", "road", "study_area", "location", "custom"]
 EvidenceSourceType = Literal["streetview", "satellite", "other"]
+SupportedUrbanAssetType = Literal[
+    "road_sign",
+    "electric_pole",
+    "street_light",
+    "dustbin",
+    "street_board",
+]
+InventoryLocationRole = Literal["observation", "camera_observation"]
 
 
 class ContractModel(BaseModel):
@@ -172,3 +180,101 @@ class ObservationEvidenceCreate(ContractModel):
 class ReviewStatusUpdate(ContractModel):
     review_status: ReviewStatus
     metadata: dict[str, Any] | None = None
+
+
+class UrbanAssetModelReference(ContractModel):
+    model_id: int
+    model_name: str
+    model_version: str
+    provider: str
+    model_type: str
+
+
+class UrbanAssetPanoramaReference(ContractModel):
+    evidence_id: int
+    panorama_id: str
+    checkpoint_sample_id: int | None = None
+    streetview_location_cache_id: int | None = None
+    camera_location: dict[str, Any] | None = None
+    heading: float | None = None
+    pitch: float | None = None
+    field_of_view: float | None = None
+    bounding_region: dict[str, Any] | None = None
+
+
+class UrbanAssetInventoryItem(ContractModel):
+    observation_id: int
+    asset_type: SupportedUrbanAssetType
+    confidence: float = Field(ge=0, le=1)
+    street_id: str | None = None
+    road_id: int | None = None
+    observation_location: dict[str, Any]
+    asset_location: dict[str, Any] | None = None
+    location_role: InventoryLocationRole
+    model: UrbanAssetModelReference
+    review_status: ReviewStatus
+    analysis_timestamp: datetime
+    panorama: UrbanAssetPanoramaReference | None = None
+
+
+class UrbanAssetInventoryListResponse(ContractModel):
+    data_source: Literal["SAVED_AI_OBSERVATIONS"] = "SAVED_AI_OBSERVATIONS"
+    is_mock: Literal[False] = False
+    inference_triggered: Literal[False] = False
+    total: int = Field(ge=0)
+    limit: int = Field(ge=1)
+    offset: int = Field(ge=0)
+    observations: list[UrbanAssetInventoryItem]
+
+
+class UrbanAssetCategoryCounts(ContractModel):
+    road_sign: int = Field(ge=0)
+    electric_pole: int = Field(ge=0)
+    street_light: int = Field(ge=0)
+    dustbin: int = Field(ge=0)
+    street_board: int = Field(ge=0)
+
+
+class UrbanAssetInventoryCountsResponse(ContractModel):
+    data_source: Literal["SAVED_AI_OBSERVATIONS"] = "SAVED_AI_OBSERVATIONS"
+    is_mock: Literal[False] = False
+    inference_triggered: Literal[False] = False
+    total: int = Field(ge=0)
+    counts: UrbanAssetCategoryCounts
+
+
+class UrbanAssetEvidenceReference(ContractModel):
+    evidence_id: int
+    source_type: EvidenceSourceType
+    checkpoint_sample_id: int | None = None
+    streetview_location_cache_id: int | None = None
+    panorama_id: str | None = None
+    camera_location: dict[str, Any] | None = None
+    heading: float | None = None
+    pitch: float | None = None
+    field_of_view: float | None = None
+    bounding_region: dict[str, Any] | None = None
+    source_metadata: dict[str, Any]
+    created_at: datetime
+
+
+class UrbanAssetAnalysisRunReference(ContractModel):
+    run_id: int
+    status: RunStatus
+    target_type: TargetType
+    target_street_id: str | None = None
+    target_road_id: int | None = None
+    target_reference: str | None = None
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+    created_at: datetime
+
+
+class UrbanAssetInventoryDetail(UrbanAssetInventoryItem):
+    asset_subtype: str | None = None
+    condition: str | None = None
+    condition_confidence: float | None = Field(default=None, ge=0, le=1)
+    attributes: dict[str, Any]
+    observation_metadata: dict[str, Any]
+    run: UrbanAssetAnalysisRunReference
+    evidence: list[UrbanAssetEvidenceReference]

@@ -1440,6 +1440,26 @@
   background: transparent;
 }
 
+.study-area-legend .legend-inventory-observation {
+  width: 10px;
+  height: 10px;
+  margin: 0 4px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: #0f766e;
+  box-shadow: 0 0 0 1px #0f766e;
+}
+
+.study-area-legend .legend-inventory-asset {
+  width: 9px;
+  height: 9px;
+  margin: 0 5px;
+  border: 1px solid #fff;
+  background: #7c3aed;
+  box-shadow: 0 0 0 1px #7c3aed;
+  transform: rotate(45deg);
+}
+
 .pre-ai-workspace {
   display: grid;
   gap: 8px;
@@ -2609,6 +2629,153 @@
   margin: 0 0 8px;
   color: #40575b;
   font-size: 0.68rem;
+}
+
+.urban-asset-inventory {
+  margin-top: 12px;
+  border: 1px solid #d7e4de;
+  border-radius: 10px;
+  padding: 11px;
+  background: #fff;
+  box-shadow: 0 3px 10px rgba(10, 41, 48, 0.035);
+}
+
+.urban-asset-inventory > header,
+.urban-asset-detail__heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.urban-asset-inventory > header > div,
+.urban-asset-detail__heading > div {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.urban-asset-inventory > header span,
+.urban-asset-detail__heading span {
+  color: #24584c;
+  font-size: 0.64rem;
+  font-weight: 800;
+  letter-spacing: 0.045em;
+  text-transform: uppercase;
+}
+
+.urban-asset-inventory > header small {
+  overflow: hidden;
+  color: #71847e;
+  font-size: 0.56rem;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.urban-asset-inventory > header > b,
+.urban-asset-detail__heading > b {
+  flex: 0 0 auto;
+  border-radius: 999px;
+  padding: 4px 7px;
+  color: #176657;
+  background: #e9f5ef;
+  font-size: 0.56rem;
+}
+
+.urban-asset-counts {
+  margin-top: 9px;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.urban-asset-counts > div {
+  min-width: 0;
+  border: 1px solid #e1e9e5;
+  border-radius: 7px;
+  padding: 6px 4px;
+  display: grid;
+  justify-items: center;
+  gap: 3px;
+  color: #60756f;
+  text-align: center;
+  background: #f7faf8;
+}
+
+.urban-asset-counts > div.is-active {
+  border-color: #70ae9c;
+  color: #155e50;
+  background: #eaf5ef;
+}
+
+.urban-asset-counts span {
+  overflow: hidden;
+  max-width: 100%;
+  font-size: 0.48rem;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+}
+
+.urban-asset-counts strong { font-size: 0.72rem; }
+.urban-asset-inventory .intelligence-empty { margin-top: 10px; }
+
+.urban-asset-detail {
+  margin-top: 10px;
+  border-top: 1px solid #e2ebe7;
+  padding-top: 10px;
+}
+
+.urban-asset-detail__heading strong {
+  color: #203f3a;
+  font-size: 0.76rem;
+  text-transform: capitalize;
+}
+
+.urban-asset-detail dl {
+  margin: 9px 0 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.urban-asset-detail dl > div {
+  min-width: 0;
+  border-radius: 6px;
+  padding: 6px 7px;
+  display: grid;
+  gap: 2px;
+  background: #f3f7f5;
+}
+
+.urban-asset-detail dt { color: #72837f; font-size: 0.5rem; }
+.urban-asset-detail dd { margin: 0; overflow-wrap: anywhere; color: #263f3a; font-size: 0.58rem; font-weight: 700; }
+
+.urban-asset-evidence-list {
+  margin-top: 8px;
+  display: grid;
+  gap: 5px;
+}
+
+.urban-asset-evidence-list > div {
+  border-left: 3px solid #80aa9b;
+  border-radius: 0 6px 6px 0;
+  padding: 6px 8px;
+  display: grid;
+  gap: 2px;
+  color: #576d67;
+  background: #f4f8f6;
+}
+
+.urban-asset-evidence-list strong { color: #315c52; font-size: 0.56rem; text-transform: capitalize; }
+.urban-asset-evidence-list span,
+.urban-asset-evidence-list small { overflow-wrap: anywhere; font-size: 0.52rem; }
+
+.urban-asset-evidence-notice {
+  margin: 8px 0 0;
+  color: #536f68;
+  font-size: 0.55rem;
+  line-height: 1.4;
 }
 
 .intelligence-workspace .road-detail-card { padding: 12px; }

@@ -1,0 +1,70 @@
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class InferenceContract(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class PixelBoundingBox(InferenceContract):
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+
+
+class NormalizedBoundingBox(InferenceContract):
+    x1: float = Field(ge=0, le=1)
+    y1: float = Field(ge=0, le=1)
+    x2: float = Field(ge=0, le=1)
+    y2: float = Field(ge=0, le=1)
+
+
+class UrbanAssetDetection(InferenceContract):
+    class_id: int = Field(ge=0, le=4)
+    model_class: Literal[
+        "road_sign",
+        "electric_pole",
+        "street_light",
+        "dustbin",
+        "street_board",
+    ]
+    confidence: float = Field(ge=0, le=1)
+    bbox_pixels: PixelBoundingBox
+    bbox_normalized: NormalizedBoundingBox
+
+
+class InferenceModelInfo(InferenceContract):
+    name: str
+    version: str
+    artifact_sha256: str
+    device: str
+
+
+class InferenceImageInfo(InferenceContract):
+    sha256: str
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+    format: Literal["JPEG", "PNG", "WEBP"]
+
+
+class InferenceTiming(InferenceContract):
+    decode: float = Field(ge=0)
+    model_load: float = Field(ge=0)
+    inference: float = Field(ge=0)
+    postprocess: float = Field(ge=0)
+    total: float = Field(ge=0)
+
+
+class UrbanAssetInferenceResponse(InferenceContract):
+    status: Literal["success"] = "success"
+    persisted: Literal[False] = False
+    source_type: Literal["independent_test"] = "independent_test"
+    license_reference: str
+    model: InferenceModelInfo
+    image: InferenceImageInfo
+    confidence_threshold: float = Field(ge=0, le=1)
+    nms: Literal["yolo_builtin"] = "yolo_builtin"
+    detections: list[UrbanAssetDetection]
+    timings_ms: InferenceTiming

@@ -363,6 +363,126 @@ export type MockAnalytics = {
   observations: PreAiObservation[]
 }
 
+export type UrbanAssetType =
+  | 'road_sign'
+  | 'electric_pole'
+  | 'street_light'
+  | 'dustbin'
+  | 'street_board'
+
+export type SavedObservationReviewStatus =
+  | 'pending'
+  | 'auto_verified'
+  | 'needs_review'
+  | 'human_verified'
+  | 'human_rejected'
+
+export type InventoryGeometry = {
+  type: string
+  coordinates?: unknown
+  geometries?: unknown[]
+}
+
+export type UrbanAssetModelReference = {
+  model_id: number
+  model_name: string
+  model_version: string
+  provider: string
+  model_type: string
+}
+
+export type UrbanAssetPanoramaReference = {
+  evidence_id: number
+  panorama_id: string
+  checkpoint_sample_id: number | null
+  streetview_location_cache_id: number | null
+  camera_location: InventoryGeometry | null
+  heading: number | null
+  pitch: number | null
+  field_of_view: number | null
+  bounding_region: Record<string, unknown> | null
+}
+
+export type UrbanAssetInventoryItem = {
+  observation_id: number
+  asset_type: UrbanAssetType
+  confidence: number
+  street_id: string | null
+  road_id: number | null
+  observation_location: InventoryGeometry
+  asset_location: InventoryGeometry | null
+  location_role: 'observation' | 'camera_observation'
+  model: UrbanAssetModelReference
+  review_status: SavedObservationReviewStatus
+  analysis_timestamp: string
+  panorama: UrbanAssetPanoramaReference | null
+}
+
+export type UrbanAssetCategoryCounts = Record<UrbanAssetType, number>
+
+export type UrbanAssetInventoryList = {
+  data_source: 'SAVED_AI_OBSERVATIONS'
+  is_mock: false
+  inference_triggered: false
+  total: number
+  limit: number
+  offset: number
+  observations: UrbanAssetInventoryItem[]
+}
+
+export type UrbanAssetInventoryCounts = {
+  data_source: 'SAVED_AI_OBSERVATIONS'
+  is_mock: false
+  inference_triggered: false
+  total: number
+  counts: UrbanAssetCategoryCounts
+}
+
+export type UrbanAssetEvidenceReference = {
+  evidence_id: number
+  source_type: 'streetview' | 'satellite' | 'other'
+  checkpoint_sample_id: number | null
+  streetview_location_cache_id: number | null
+  panorama_id: string | null
+  camera_location: InventoryGeometry | null
+  heading: number | null
+  pitch: number | null
+  field_of_view: number | null
+  bounding_region: Record<string, unknown> | null
+  source_metadata: Record<string, unknown>
+  created_at: string
+}
+
+export type UrbanAssetInventoryDetail = UrbanAssetInventoryItem & {
+  asset_subtype: string | null
+  condition: string | null
+  condition_confidence: number | null
+  attributes: Record<string, unknown>
+  observation_metadata: Record<string, unknown>
+  run: {
+    run_id: number
+    status: string
+    target_type: string
+    target_street_id: string | null
+    target_road_id: number | null
+    target_reference: string | null
+    started_at: string | null
+    completed_at: string | null
+    created_at: string
+  }
+  evidence: UrbanAssetEvidenceReference[]
+}
+
+export type UrbanAssetInventoryFilters = {
+  assetType?: UrbanAssetType
+  streetId?: string
+  roadId?: number
+  bounds?: { west: number; south: number; east: number; north: number }
+  reviewStatus?: SavedObservationReviewStatus
+  limit?: number
+  offset?: number
+}
+
 function isStudyAreaCollection(value: unknown): value is StudyAreaCollection {
   if (!value || typeof value !== 'object') return false
 
@@ -592,4 +712,63 @@ export async function updateMockObservationReview(
   )
   if (!response.ok) throw new Error('Review update failed')
   return response.json() as Promise<PreAiObservation>
+}
+
+function urbanAssetInventoryQuery(
+  filters: UrbanAssetInventoryFilters,
+  includeAssetType: boolean,
+): string {
+  const query = new URLSearchParams()
+  if (includeAssetType && filters.assetType) query.set('asset_type', filters.assetType)
+  if (filters.streetId) query.set('street_id', filters.streetId)
+  if (filters.roadId != null) query.set('road_id', String(filters.roadId))
+  if (filters.bounds) {
+    query.set('west', String(filters.bounds.west))
+    query.set('south', String(filters.bounds.south))
+    query.set('east', String(filters.bounds.east))
+    query.set('north', String(filters.bounds.north))
+  }
+  if (filters.reviewStatus) query.set('review_status', filters.reviewStatus)
+  if (filters.limit != null) query.set('limit', String(filters.limit))
+  if (filters.offset != null) query.set('offset', String(filters.offset))
+  const value = query.toString()
+  return value ? `?${value}` : ''
+}
+
+export async function fetchUrbanAssetObservations(
+  filters: UrbanAssetInventoryFilters,
+  signal?: AbortSignal,
+): Promise<UrbanAssetInventoryList> {
+  const query = urbanAssetInventoryQuery(filters, true)
+  const response = await fetch(
+    `${API_BASE_URL}/intelligence/urban-assets/observations${query}`,
+    { signal },
+  )
+  if (!response.ok) throw new Error('Urban asset observations request failed')
+  return response.json() as Promise<UrbanAssetInventoryList>
+}
+
+export async function fetchUrbanAssetCounts(
+  filters: Omit<UrbanAssetInventoryFilters, 'assetType' | 'limit' | 'offset'> = {},
+  signal?: AbortSignal,
+): Promise<UrbanAssetInventoryCounts> {
+  const query = urbanAssetInventoryQuery(filters, false)
+  const response = await fetch(
+    `${API_BASE_URL}/intelligence/urban-assets/counts${query}`,
+    { signal },
+  )
+  if (!response.ok) throw new Error('Urban asset counts request failed')
+  return response.json() as Promise<UrbanAssetInventoryCounts>
+}
+
+export async function fetchUrbanAssetObservation(
+  observationId: number,
+  signal?: AbortSignal,
+): Promise<UrbanAssetInventoryDetail> {
+  const response = await fetch(
+    `${API_BASE_URL}/intelligence/urban-assets/observations/${observationId}`,
+    { signal },
+  )
+  if (!response.ok) throw new Error('Urban asset observation details request failed')
+  return response.json() as Promise<UrbanAssetInventoryDetail>
 }

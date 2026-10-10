@@ -10,6 +10,9 @@ import type {
   ResolvedStreet,
   RoadFeature,
   StreetPreparation,
+  UrbanAssetCategoryCounts,
+  UrbanAssetInventoryDetail,
+  UrbanAssetType,
 } from '../services/api'
 import type {
   IntelligenceMapCallbacks,
@@ -20,6 +23,8 @@ import type { LogicalStreetContext, RoadClickLocation } from './GoogleStudyAreaM
 
 type PrimaryModule = 'urban' | 'property' | 'satellite'
 type UrbanAnalysis =
+  | 'road'
+  | 'utility'
   | 'road-condition'
   | 'accessibility'
   | 'infrastructure-condition'
@@ -81,16 +86,23 @@ type IntelligenceWorkspaceProps = {
     preparation?: StreetPreparation | null,
   ) => void
   onObservationsChange: (observations: PreAiObservation[]) => void
+  inventoryCategory: UrbanAssetType | null
+  inventoryCounts: UrbanAssetCategoryCounts
+  inventoryDetail: UrbanAssetInventoryDetail | null
+  inventoryDetailState: 'idle' | 'loading' | 'ready' | 'error'
+  inventoryError: string
+  inventoryEvidenceNotice: string
+  inventoryObservationTotal: number
+  inventoryState: 'idle' | 'loading' | 'ready' | 'error'
+  onInventoryCategoryChange: (category: UrbanAssetType | null) => void
 }
 
-const assetCategories: Array<{ id: VisualKind; label: string }> = [
-  { id: 'traffic-signal', label: 'Traffic Signals' },
-  { id: 'electric-pole', label: 'Electric Poles' },
-  { id: 'streetlight', label: 'Streetlights' },
-  { id: 'utility', label: 'Utility Infrastructure' },
-  { id: 'road', label: 'Road Features' },
-  { id: 'dustbin', label: 'Dustbins' },
-  { id: 'signboard', label: 'Signboards & Signage' },
+const assetCategories: Array<{ id: VisualKind; label: string; assetType: UrbanAssetType }> = [
+  { id: 'traffic-signal', label: 'Road Signs', assetType: 'road_sign' },
+  { id: 'electric-pole', label: 'Electric Pole', assetType: 'electric_pole' },
+  { id: 'streetlight', label: 'Street Light', assetType: 'street_light' },
+  { id: 'dustbin', label: 'Dustbin', assetType: 'dustbin' },
+  { id: 'signboard', label: 'Street Boards', assetType: 'street_board' },
 ]
 
 const urbanAnalysisCategories: Array<{ id: UrbanAnalysis; label: string; visual: VisualKind }> = [
@@ -100,6 +112,8 @@ const urbanAnalysisCategories: Array<{ id: UrbanAnalysis; label: string; visual:
   { id: 'gap-analysis', label: 'Infrastructure Gap Analysis', visual: 'gap-analysis' },
   { id: 'maintenance', label: 'Maintenance', visual: 'maintenance' },
   { id: 'field-verification', label: 'Field Verification', visual: 'field-verification' },
+  { id: 'road', label: 'Road Features', visual: 'road' },
+  { id: 'utility', label: 'Utility Features', visual: 'utility' },
 ]
 
 const characteristicCategories: Array<{ id: VisualKind; label: string }> = [
@@ -236,6 +250,135 @@ function EmptyState({ title, text }: { title: string; text: string }) {
   )
 }
 
+function inventoryCoordinates(geometry: UrbanAssetInventoryDetail['observation_location'] | null) {
+  if (geometry?.type !== 'Point' || !Array.isArray(geometry.coordinates)) return 'Unavailable'
+  const [longitude, latitude] = geometry.coordinates
+  if (typeof latitude !== 'number' || typeof longitude !== 'number') return 'Unavailable'
+  return `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`
+}
+
+function UrbanAssetInventoryPanel({
+  analysisStreet,
+  category,
+  counts,
+  detail,
+  detailState,
+  error,
+  evidenceNotice,
+  state,
+  total,
+}: {
+  analysisStreet: ResolvedStreet | null
+  category: UrbanAssetType | null
+  counts: UrbanAssetCategoryCounts
+  detail: UrbanAssetInventoryDetail | null
+  detailState: 'idle' | 'loading' | 'ready' | 'error'
+  error: string
+  evidenceNotice: string
+  state: 'idle' | 'loading' | 'ready' | 'error'
+  total: number
+}) {
+  const selectedLabel = assetCategories.find((item) => item.assetType === category)?.label
+  return (
+    <section className="urban-asset-inventory" aria-live="polite">
+      <header>
+        <div>
+          <span>Saved Urban Asset Inventory</span>
+          <small>{analysisStreet
+            ? `Analysis Street: ${analysisStreet.display_name}`
+            : 'Official study area'}</small>
+        </div>
+        <b>{category ? `${total} ${selectedLabel ?? 'assets'}` : `${total} total`}</b>
+      </header>
+      <div className="urban-asset-counts" aria-label="Saved urban asset counts">
+        {assetCategories.map((item) => (
+          <div className={item.assetType === category ? 'is-active' : ''} key={item.assetType}>
+            <span>{item.label}</span>
+            <strong>{counts[item.assetType]}</strong>
+          </div>
+        ))}
+      </div>
+
+      {state === 'loading' && (
+        <EmptyState title="Loading saved urban asset observations..." text="The inventory is being read without running model inference." />
+      )}
+      {state === 'error' && (
+        <EmptyState title="Urban asset inventory unavailable" text={error} />
+      )}
+      {state === 'ready' && (!category || total === 0) && (
+        <EmptyState
+          title="No analyzed urban asset observations are available for this selection."
+          text={category
+            ? 'No saved observations match this asset category and street scope.'
+            : 'Select an asset category to display saved observations on the map.'}
+        />
+      )}
+      {state === 'ready' && category && total > 0 && detailState === 'idle' && (
+        <EmptyState
+          title={`${total} saved ${selectedLabel ?? 'asset'} observation${total === 1 ? '' : 's'} available.`}
+          text="Select an inventory marker on the map to view its saved evidence."
+        />
+      )}
+      {detailState === 'loading' && (
+        <EmptyState title="Loading observation details..." text="Retrieving the saved Step-13 observation and evidence references." />
+      )}
+      {detailState === 'error' && (
+        <EmptyState title="Observation details unavailable" text={evidenceNotice} />
+      )}
+      {detailState === 'ready' && detail && (
+        <div className="urban-asset-detail">
+          <div className="urban-asset-detail__heading">
+            <div>
+              <span>Selected observation</span>
+              <strong>{selectedLabel ?? detail.asset_type.replaceAll('_', ' ')}</strong>
+            </div>
+            <b>{Math.round(detail.confidence * 1000) / 10}% confidence</b>
+          </div>
+          <dl>
+            <div><dt>Observation ID</dt><dd>{detail.observation_id}</dd></div>
+            <div><dt>Review status</dt><dd>{detail.review_status.replaceAll('_', ' ')}</dd></div>
+            <div><dt>Street ID</dt><dd>{detail.street_id ?? 'Unavailable'}</dd></div>
+            <div><dt>Road ID</dt><dd>{detail.road_id ?? 'Unavailable'}</dd></div>
+            <div>
+              <dt>{detail.location_role === 'camera_observation'
+                ? 'Camera observation location'
+                : 'Observation location'}</dt>
+              <dd>{inventoryCoordinates(detail.observation_location)}</dd>
+            </div>
+            <div>
+              <dt>Verified physical asset location</dt>
+              <dd>{detail.asset_location
+                ? inventoryCoordinates(detail.asset_location)
+                : 'Not verified'}</dd>
+            </div>
+            <div><dt>Model</dt><dd>{detail.model.model_name}</dd></div>
+            <div><dt>Model version</dt><dd>{detail.model.model_version}</dd></div>
+            <div><dt>Analysis timestamp</dt><dd>{new Date(detail.analysis_timestamp).toLocaleString()}</dd></div>
+            <div><dt>Evidence records</dt><dd>{detail.evidence.length}</dd></div>
+          </dl>
+          <div className="urban-asset-evidence-list">
+            {detail.evidence.map((evidence) => (
+              <div key={evidence.evidence_id}>
+                <strong>{evidence.source_type.replaceAll('_', ' ')}</strong>
+                <span>{evidence.panorama_id
+                  ? `Panorama ${evidence.panorama_id}`
+                  : `Evidence ${evidence.evidence_id}`}</span>
+                {(evidence.heading != null || evidence.pitch != null) && (
+                  <small>
+                    Heading {evidence.heading ?? 'Unavailable'} · Pitch {evidence.pitch ?? 'Unavailable'}
+                  </small>
+                )}
+                {evidence.bounding_region && <small>Detection bounding region recorded</small>}
+              </div>
+            ))}
+          </div>
+          {evidenceNotice && <p className="urban-asset-evidence-notice">{evidenceNotice}</p>}
+        </div>
+      )}
+    </section>
+  )
+}
+
 function KpiGrid({ labels }: { labels: string[] }) {
   return (
     <div className="kpi-grid embedded-kpis">
@@ -292,7 +435,7 @@ function DashboardSection({
       ? 'Visualize future satellite-based land and infrastructure observations.'
       : 'Visualize building characteristics and property-record comparison.'
   const kpis = urban
-    ? ['Detected Assets', 'Streetlights', 'Electric Poles', 'Traffic Signals', 'Issues / Review']
+    ? ['Detected Assets', 'Streetlights', 'Electric Poles', 'Road Signs', 'Issues / Review']
     : satellite
       ? ['Solar Observations', 'Parking Areas', 'Buildings / Rooftops', 'Open-Space Observations']
       : ['Buildings', 'Commercial', 'Residential', 'Matched', 'Unmatched', 'Review Needed']
@@ -382,6 +525,15 @@ function SelectedRoadCard({
 }
 
 function UrbanModule({
+  analysisStreet,
+  inventoryCategory,
+  inventoryCounts,
+  inventoryDetail,
+  inventoryDetailState,
+  inventoryError,
+  inventoryEvidenceNotice,
+  inventoryObservationTotal,
+  inventoryState,
   mapCallbacks,
   selectedRoad,
   location,
@@ -391,39 +543,35 @@ function UrbanModule({
   selectionPending,
   selectionNotice,
   streetViewNotice,
+  onInventoryCategoryChange,
   onToggleRoadSelection,
 }: Omit<
   IntelligenceWorkspaceProps,
   | 'analysisAddress'
   | 'analysisPreparation'
-  | 'analysisStreet'
   | 'analysisStreetViewLocation'
   | 'currentLocation'
   | 'onAnalyzeCurrentLocation'
   | 'onResolvedStreetChange'
   | 'onObservationsChange'
 >) {
-  const [selectedAsset, setSelectedAsset] = useState('')
   const [selectedAnalysis, setSelectedAnalysis] = useState<UrbanAnalysis | null>(null)
-  const selectedLabel = assetCategories.find((item) => item.id === selectedAsset)?.label
 
-  const selectAsset = (assetId: VisualKind) => {
-    setSelectedAsset((current) => current === assetId ? '' : assetId)
+  const selectAsset = (assetType: UrbanAssetType) => {
+    onInventoryCategoryChange(inventoryCategory === assetType ? null : assetType)
     setSelectedAnalysis(null)
     mapCallbacks.onClearMapResults('urban')
   }
 
   const selectAnalysis = (analysisId: UrbanAnalysis) => {
     setSelectedAnalysis((current) => current === analysisId ? null : analysisId)
-    setSelectedAsset('')
+    onInventoryCategoryChange(null)
     mapCallbacks.onClearMapResults('urban')
   }
 
-  const emptyLabel = selectedLabel
-    ? `No ${selectedLabel.replace(/s$/, '')} analysis available yet.`
-    : selectedAnalysis
-      ? `No ${urbanAnalysisCategories.find((item) => item.id === selectedAnalysis)?.label.toLowerCase()} analysis available yet.`
-      : 'No urban analysis available yet.'
+  const emptyLabel = selectedAnalysis
+    ? `No ${urbanAnalysisCategories.find((item) => item.id === selectedAnalysis)?.label.toLowerCase()} analysis available yet.`
+    : 'No urban analysis available yet.'
 
   return (
     <>
@@ -433,10 +581,10 @@ function UrbanModule({
           {assetCategories.map((category) => (
             <button
               aria-label={category.label}
-              aria-pressed={selectedAsset === category.id}
-              className={selectedAsset === category.id ? 'is-active' : ''}
+              aria-pressed={inventoryCategory === category.assetType}
+              className={inventoryCategory === category.assetType ? 'is-active' : ''}
               key={category.id}
-              onClick={() => selectAsset(category.id)}
+              onClick={() => selectAsset(category.assetType)}
               title={category.label}
               type="button"
             >
@@ -446,6 +594,18 @@ function UrbanModule({
           ))}
         </div>
       </section>
+
+      <UrbanAssetInventoryPanel
+        analysisStreet={analysisStreet}
+        category={inventoryCategory}
+        counts={inventoryCounts}
+        detail={inventoryDetail}
+        detailState={inventoryDetailState}
+        error={inventoryError}
+        evidenceNotice={inventoryEvidenceNotice}
+        state={inventoryState}
+        total={inventoryObservationTotal}
+      />
 
       <section className="visual-analysis-section urban-analysis-section">
         <h2>Urban Analysis</h2>
@@ -467,7 +627,9 @@ function UrbanModule({
         </div>
       </section>
 
-      <EmptyState title={emptyLabel} text="Future results will filter the map and update the dashboard below." />
+      {selectedAnalysis && (
+        <EmptyState title={emptyLabel} text="Future results will filter the map and update the dashboard below." />
+      )}
       <DashboardSection domain="urban" mapCallbacks={mapCallbacks} />
 
       <section className="selected-map-context simplified-map-context">
@@ -646,6 +808,15 @@ function IntelligenceWorkspace({
   onAnalyzeCurrentLocation,
   onResolvedStreetChange,
   onObservationsChange,
+  inventoryCategory,
+  inventoryCounts,
+  inventoryDetail,
+  inventoryDetailState,
+  inventoryError,
+  inventoryEvidenceNotice,
+  inventoryObservationTotal,
+  inventoryState,
+  onInventoryCategoryChange,
 }: IntelligenceWorkspaceProps) {
   const [primaryModule, setPrimaryModule] = useState<PrimaryModule>('urban')
 
@@ -713,10 +884,20 @@ function IntelligenceWorkspace({
       <div className="intelligence-workspace__scroll simplified-workspace-scroll">
         {primaryModule === 'urban' ? (
           <UrbanModule
+            analysisStreet={analysisStreet}
+            inventoryCategory={inventoryCategory}
+            inventoryCounts={inventoryCounts}
+            inventoryDetail={inventoryDetail}
+            inventoryDetailState={inventoryDetailState}
+            inventoryError={inventoryError}
+            inventoryEvidenceNotice={inventoryEvidenceNotice}
+            inventoryObservationTotal={inventoryObservationTotal}
+            inventoryState={inventoryState}
             location={location}
             logicalStreet={logicalStreet}
             mapCallbacks={mapCallbacks}
             onToggleRoadSelection={onToggleRoadSelection}
+            onInventoryCategoryChange={onInventoryCategoryChange}
             selectedRoad={selectedRoad}
             selectionNotice={selectionNotice}
             selectionPending={selectionPending}
@@ -727,7 +908,7 @@ function IntelligenceWorkspace({
         ) : primaryModule === 'property'
           ? <PropertyModule mapCallbacks={mapCallbacks} />
           : <SatelliteModule mapCallbacks={mapCallbacks} />}
-        <p className="inspector-footnote">No AI models are connected and no detections or property records are fabricated.</p>
+        <p className="inspector-footnote">Inventory views use saved observations only and never trigger model inference. No detections or property records are fabricated.</p>
       </div>
     </aside>
   )

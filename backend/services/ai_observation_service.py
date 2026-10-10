@@ -18,6 +18,14 @@ from schemas.ai_observations import (
     UrbanObservationCreate,
 )
 
+SUPPORTED_URBAN_ASSET_TYPES = (
+    "road_sign",
+    "electric_pole",
+    "street_light",
+    "dustbin",
+    "street_board",
+)
+
 MIGRATION_PATH = (
     Path(__file__).resolve().parents[1]
     / "migrations"
@@ -272,6 +280,352 @@ def get_ai_observation(observation_id: int) -> dict | None:
                 WHERE observation.observation_id = %s
                 """,
                 (observation_id,),
+            )
+            return _row_dict(cursor, cursor.fetchone())
+
+
+def _inventory_filter_sql(
+    *,
+    asset_type: str | None = None,
+    street_id: str | None = None,
+    road_id: int | None = None,
+    west: float | None = None,
+    south: float | None = None,
+    east: float | None = None,
+    north: float | None = None,
+    review_status: str | None = None,
+) -> tuple[str, list]:
+    bounds = (west, south, east, north)
+    supplied_bounds = sum(value is not None for value in bounds)
+    if supplied_bounds not in (0, 4):
+        raise ValueError("west, south, east and north must be provided together")
+    if supplied_bounds == 4:
+        if not (-180 <= west < east <= 180):
+            raise ValueError("west and east must define a valid longitude range")
+        if not (-90 <= south < north <= 90):
+            raise ValueError("south and north must define a valid latitude range")
+    if asset_type is not None and asset_type not in SUPPORTED_URBAN_ASSET_TYPES:
+        raise ValueError("Unsupported urban asset type")
+
+    clauses = [
+        "observation.intelligence_type = 'urban'",
+        "urban.asset_type = ANY(%s)",
+    ]
+    parameters: list = [list(SUPPORTED_URBAN_ASSET_TYPES)]
+    if asset_type is not None:
+        clauses.append("urban.asset_type = %s")
+        parameters.append(asset_type)
+    if street_id is not None:
+        clauses.append("observation.street_id = %s")
+        parameters.append(street_id)
+    if road_id is not None:
+        clauses.append("observation.road_id = %s")
+        parameters.append(road_id)
+    if supplied_bounds == 4:
+        clauses.append(
+            "ST_Intersects(observation.geom, ST_MakeEnvelope(%s, %s, %s, %s, 4326))"
+        )
+        parameters.extend([west, south, east, north])
+    if review_status is not None:
+        clauses.append("observation.review_status = %s")
+        parameters.append(review_status)
+    return " AND ".join(clauses), parameters
+
+
+_INVENTORY_FROM_SQL = """
+    FROM ai_observations AS observation
+    JOIN urban_observations AS urban
+      ON urban.observation_id = observation.observation_id
+    JOIN ai_models AS model ON model.model_id = observation.model_id
+    JOIN analysis_runs AS run ON run.run_id = observation.run_id
+    LEFT JOIN canonical_objects AS canonical
+      ON canonical.canonical_object_id = observation.canonical_object_id
+"""
+
+
+_PRIMARY_PANORAMA_SQL = """
+    LEFT JOIN LATERAL (
+        SELECT evidence.evidence_id,
+               COALESCE(
+                   evidence.panorama_id,
+                   checkpoint.panorama_id,
+                   location_cache.panorama_id
+               ) AS panorama_id,
+               evidence.checkpoint_sample_id,
+               evidence.streetview_location_cache_id,
+               CASE
+                   WHEN COALESCE(
+                       checkpoint.panorama_geometry,
+                       location_cache.panorama_geometry
+                   ) IS NULL THEN NULL
+                   ELSE ST_AsGeoJSON(COALESCE(
+                       checkpoint.panorama_geometry,
+                       location_cache.panorama_geometry
+                   ))::jsonb
+               END AS camera_location,
+               evidence.heading, evidence.pitch, evidence.field_of_view,
+               evidence.bounding_region
+        FROM observation_evidence AS evidence
+        LEFT JOIN streetview_samples AS checkpoint
+          ON checkpoint.id = evidence.checkpoint_sample_id
+        LEFT JOIN streetview_location_cache AS location_cache
+          ON location_cache.id = evidence.streetview_location_cache_id
+        WHERE evidence.observation_id = observation.observation_id
+          AND evidence.source_type = 'streetview'
+          AND COALESCE(
+              evidence.panorama_id,
+              checkpoint.panorama_id,
+              location_cache.panorama_id
+          ) IS NOT NULL
+        ORDER BY evidence.evidence_id
+        LIMIT 1
+    ) AS panorama ON TRUE
+"""
+
+
+def list_urban_asset_observations(
+    *,
+    asset_type: str | None = None,
+    street_id: str | None = None,
+    road_id: int | None = None,
+    west: float | None = None,
+    south: float | None = None,
+    east: float | None = None,
+    north: float | None = None,
+    review_status: str | None = None,
+    limit: int = 200,
+    offset: int = 0,
+) -> dict:
+    where_sql, parameters = _inventory_filter_sql(
+        asset_type=asset_type,
+        street_id=street_id,
+        road_id=road_id,
+        west=west,
+        south=south,
+        east=east,
+        north=north,
+        review_status=review_status,
+    )
+    with get_database_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"SELECT COUNT(*) {_INVENTORY_FROM_SQL} WHERE {where_sql}",
+                parameters,
+            )
+            total = int(cursor.fetchone()[0])
+            cursor.execute(
+                f"""
+                SELECT observation.observation_id,
+                       urban.asset_type,
+                       observation.confidence,
+                       observation.street_id,
+                       observation.road_id,
+                       COALESCE(
+                           panorama.camera_location,
+                           ST_AsGeoJSON(observation.geom)::jsonb
+                       ) AS observation_location,
+                       CASE WHEN canonical.geom IS NULL
+                                  OR NOT (canonical.metadata @> '{{"location_verified": true}}'::jsonb)
+                            THEN NULL
+                            ELSE ST_AsGeoJSON(canonical.geom)::jsonb END
+                           AS asset_location,
+                       CASE WHEN panorama.camera_location IS NULL
+                            THEN 'observation' ELSE 'camera_observation' END
+                           AS location_role,
+                       jsonb_build_object(
+                           'model_id', model.model_id,
+                           'model_name', model.model_name,
+                           'model_version', model.model_version,
+                           'provider', model.provider,
+                           'model_type', model.model_type
+                       ) AS model,
+                       observation.review_status,
+                       COALESCE(observation.observed_at, observation.created_at)
+                           AS analysis_timestamp,
+                       CASE WHEN panorama.evidence_id IS NULL THEN NULL
+                            ELSE jsonb_build_object(
+                                'evidence_id', panorama.evidence_id,
+                                'panorama_id', panorama.panorama_id,
+                                'checkpoint_sample_id', panorama.checkpoint_sample_id,
+                                'streetview_location_cache_id',
+                                    panorama.streetview_location_cache_id,
+                                'camera_location', panorama.camera_location,
+                                'heading', panorama.heading,
+                                'pitch', panorama.pitch,
+                                'field_of_view', panorama.field_of_view,
+                                'bounding_region', panorama.bounding_region
+                            ) END AS panorama
+                {_INVENTORY_FROM_SQL}
+                {_PRIMARY_PANORAMA_SQL}
+                WHERE {where_sql}
+                ORDER BY observation.observation_id
+                LIMIT %s OFFSET %s
+                """,
+                [*parameters, limit, offset],
+            )
+            observations = [
+                _row_dict(cursor, row) for row in cursor.fetchall()
+            ]
+    return {
+        "data_source": "SAVED_AI_OBSERVATIONS",
+        "is_mock": False,
+        "inference_triggered": False,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "observations": observations,
+    }
+
+
+def count_urban_asset_observations(
+    *,
+    street_id: str | None = None,
+    road_id: int | None = None,
+    west: float | None = None,
+    south: float | None = None,
+    east: float | None = None,
+    north: float | None = None,
+    review_status: str | None = None,
+) -> dict:
+    where_sql, parameters = _inventory_filter_sql(
+        street_id=street_id,
+        road_id=road_id,
+        west=west,
+        south=south,
+        east=east,
+        north=north,
+        review_status=review_status,
+    )
+    counts = {asset_type: 0 for asset_type in SUPPORTED_URBAN_ASSET_TYPES}
+    with get_database_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"""
+                SELECT urban.asset_type, COUNT(*)
+                {_INVENTORY_FROM_SQL}
+                WHERE {where_sql}
+                GROUP BY urban.asset_type
+                """,
+                parameters,
+            )
+            for asset_type, count in cursor.fetchall():
+                counts[asset_type] = int(count)
+    return {
+        "data_source": "SAVED_AI_OBSERVATIONS",
+        "is_mock": False,
+        "inference_triggered": False,
+        "total": sum(counts.values()),
+        "counts": counts,
+    }
+
+
+def get_urban_asset_observation(observation_id: int) -> dict | None:
+    with get_database_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"""
+                SELECT observation.observation_id,
+                       urban.asset_type,
+                       observation.confidence,
+                       observation.street_id,
+                       observation.road_id,
+                       COALESCE(
+                           panorama.camera_location,
+                           ST_AsGeoJSON(observation.geom)::jsonb
+                       ) AS observation_location,
+                       CASE WHEN canonical.geom IS NULL
+                                  OR NOT (canonical.metadata @> '{{"location_verified": true}}'::jsonb)
+                            THEN NULL
+                            ELSE ST_AsGeoJSON(canonical.geom)::jsonb END
+                           AS asset_location,
+                       CASE WHEN panorama.camera_location IS NULL
+                            THEN 'observation' ELSE 'camera_observation' END
+                           AS location_role,
+                       jsonb_build_object(
+                           'model_id', model.model_id,
+                           'model_name', model.model_name,
+                           'model_version', model.model_version,
+                           'provider', model.provider,
+                           'model_type', model.model_type
+                       ) AS model,
+                       observation.review_status,
+                       COALESCE(observation.observed_at, observation.created_at)
+                           AS analysis_timestamp,
+                       CASE WHEN panorama.evidence_id IS NULL THEN NULL
+                            ELSE jsonb_build_object(
+                                'evidence_id', panorama.evidence_id,
+                                'panorama_id', panorama.panorama_id,
+                                'checkpoint_sample_id', panorama.checkpoint_sample_id,
+                                'streetview_location_cache_id',
+                                    panorama.streetview_location_cache_id,
+                                'camera_location', panorama.camera_location,
+                                'heading', panorama.heading,
+                                'pitch', panorama.pitch,
+                                'field_of_view', panorama.field_of_view,
+                                'bounding_region', panorama.bounding_region
+                            ) END AS panorama,
+                       urban.asset_subtype,
+                       urban.condition,
+                       urban.condition_confidence,
+                       urban.attributes,
+                       observation.metadata AS observation_metadata,
+                       jsonb_build_object(
+                           'run_id', run.run_id,
+                           'status', run.status,
+                           'target_type', run.target_type,
+                           'target_street_id', run.target_street_id,
+                           'target_road_id', run.target_road_id,
+                           'target_reference', run.target_reference,
+                           'started_at', run.started_at,
+                           'completed_at', run.completed_at,
+                           'created_at', run.created_at
+                       ) AS run,
+                       COALESCE((
+                           SELECT jsonb_agg(
+                               jsonb_build_object(
+                                   'evidence_id', evidence.evidence_id,
+                                   'source_type', evidence.source_type,
+                                   'checkpoint_sample_id',
+                                       evidence.checkpoint_sample_id,
+                                   'streetview_location_cache_id',
+                                       evidence.streetview_location_cache_id,
+                                   'panorama_id', COALESCE(
+                                       evidence.panorama_id,
+                                       checkpoint.panorama_id,
+                                       location_cache.panorama_id
+                                   ),
+                                   'camera_location', CASE
+                                       WHEN COALESCE(
+                                           checkpoint.panorama_geometry,
+                                           location_cache.panorama_geometry
+                                       ) IS NULL THEN NULL
+                                       ELSE ST_AsGeoJSON(COALESCE(
+                                           checkpoint.panorama_geometry,
+                                           location_cache.panorama_geometry
+                                       ))::jsonb
+                                   END,
+                                   'heading', evidence.heading,
+                                   'pitch', evidence.pitch,
+                                   'field_of_view', evidence.field_of_view,
+                                   'bounding_region', evidence.bounding_region,
+                                   'source_metadata', evidence.source_metadata,
+                                   'created_at', evidence.created_at
+                               ) ORDER BY evidence.evidence_id
+                           )
+                           FROM observation_evidence AS evidence
+                           LEFT JOIN streetview_samples AS checkpoint
+                             ON checkpoint.id = evidence.checkpoint_sample_id
+                           LEFT JOIN streetview_location_cache AS location_cache
+                             ON location_cache.id = evidence.streetview_location_cache_id
+                           WHERE evidence.observation_id = observation.observation_id
+                       ), '[]'::jsonb) AS evidence
+                {_INVENTORY_FROM_SQL}
+                {_PRIMARY_PANORAMA_SQL}
+                WHERE observation.observation_id = %s
+                  AND observation.intelligence_type = 'urban'
+                  AND urban.asset_type = ANY(%s)
+                """,
+                (observation_id, list(SUPPORTED_URBAN_ASSET_TYPES)),
             )
             return _row_dict(cursor, cursor.fetchone())
 

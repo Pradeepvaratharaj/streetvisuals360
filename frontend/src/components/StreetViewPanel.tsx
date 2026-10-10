@@ -5,11 +5,18 @@ import type { RoadClickLocation } from './GoogleStudyAreaMap'
 
 type ViewerState = 'idle' | 'loading' | 'available' | 'unavailable' | 'error'
 
+export type StreetViewDisplayResult = Pick<
+  ClickedStreetViewResult,
+  'availability' | 'panorama_id' | 'imagery_date'
+>
+
 type StreetViewPanelProps = {
   road: RoadFeature | null
   location: RoadClickLocation | null
-  result: ClickedStreetViewResult | null
+  result: StreetViewDisplayResult | null
   loading: boolean
+  initialHeading?: number | null
+  initialPitch?: number | null
   onPositionChange?: (location: RoadClickLocation) => void
   onLocationDescriptionChange?: (
     description: string,
@@ -23,6 +30,8 @@ function StreetViewPanel({
   location,
   result,
   loading,
+  initialHeading,
+  initialPitch,
   onPositionChange,
   onLocationDescriptionChange,
   onPanoramaLoadFailure,
@@ -36,7 +45,7 @@ function StreetViewPanel({
   )
 
   useEffect(() => {
-    if (!road || !location || !panoramaContainer.current) {
+    if (!location || !panoramaContainer.current) {
       panoramaRef.current?.setVisible(false)
       return
     }
@@ -128,7 +137,10 @@ function StreetViewPanel({
         })
         setViewerState('loading')
         panoramaRef.current.setPano(panoramaId)
-        panoramaRef.current.setPov({ heading: 0, pitch: 0 })
+        panoramaRef.current.setPov({
+          heading: initialHeading ?? 0,
+          pitch: initialPitch ?? 0,
+        })
         panoramaRef.current.setVisible(true)
       } catch (error) {
         if (!active) return
@@ -148,15 +160,16 @@ function StreetViewPanel({
     }
   }, [
     loading,
+    initialHeading,
+    initialPitch,
     location,
     onLocationDescriptionChange,
     onPanoramaLoadFailure,
     onPositionChange,
     result,
-    road,
   ])
 
-  const displayState: ViewerState = !road || !location
+  const displayState: ViewerState = !location
     ? 'idle'
     : loading
       ? 'loading'
@@ -185,7 +198,7 @@ function StreetViewPanel({
               ? `Imagery ${result.imagery_date}`
               : 'Google Maps Platform'}
           </small>
-          {road && location && (
+          {(road || result?.panorama_id) && location && (
             <button
               aria-expanded={!collapsed}
               onClick={() => setCollapsedPanoramaId((current) => (

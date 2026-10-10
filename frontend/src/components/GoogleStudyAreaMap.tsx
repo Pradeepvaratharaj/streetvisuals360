@@ -11,6 +11,7 @@ import {
   type RoadFeature,
   type RoadSummary,
   type StudyAreaProperties,
+  type UrbanAssetInventoryItem,
 } from '../services/api'
 import { loadGoogleMapLibraries } from '../services/googleMaps'
 import type { MapFocusTarget } from '../types/intelligence'
@@ -42,6 +43,9 @@ type GoogleStudyAreaMapProps = {
   streetViewPanel?: ReactNode
   resolvedStreet?: ResolvedStreet | null
   resultObservations?: PreAiObservation[]
+  inventoryObservations?: UrbanAssetInventoryItem[]
+  selectedInventoryObservationId?: number | null
+  onInventoryObservationSelect?: (observationId: number) => void
 }
 
 type LayerVisibility = {
@@ -147,6 +151,14 @@ function roadHitStyle(layers: LayerVisibility): google.maps.Data.StyleOptions {
   return { visible: false }
 }
 
+function pointLocation(
+  geometry: UrbanAssetInventoryItem['observation_location'] | null,
+): RoadClickLocation | null {
+  if (geometry?.type !== 'Point' || !Array.isArray(geometry.coordinates)) return null
+  const [lng, lat] = geometry.coordinates
+  return typeof lat === 'number' && typeof lng === 'number' ? { lat, lng } : null
+}
+
 function GoogleStudyAreaMap({
   onRoadSelect,
   onSummaryLoad,
@@ -157,6 +169,9 @@ function GoogleStudyAreaMap({
   streetViewPanel,
   resolvedStreet,
   resultObservations = [],
+  inventoryObservations = [],
+  selectedInventoryObservationId,
+  onInventoryObservationSelect,
 }: GoogleStudyAreaMapProps) {
   const mapContainer = useRef<HTMLDivElement>(null)
   const mapRef = useRef<google.maps.Map | null>(null)
@@ -168,6 +183,7 @@ function GoogleStudyAreaMap({
   const corridorLayerRef = useRef<google.maps.Data | null>(null)
   const resolvedStreetLayerRef = useRef<google.maps.Data | null>(null)
   const resultMarkersRef = useRef<google.maps.Marker[]>([])
+  const inventoryMarkersRef = useRef<google.maps.Marker[]>([])
   const corridorFeaturesRef = useRef<CorridorCollection['features']>([])
   const activeCorridorIdRef = useRef<string | null>(null)
   const selectedMarkerRef = useRef<google.maps.Marker | null>(null)
@@ -302,6 +318,68 @@ function GoogleStudyAreaMap({
       },
     }))
   }, [resultObservations])
+
+  useEffect(() => {
+    inventoryMarkersRef.current.forEach((marker) => {
+      google.maps.event.clearInstanceListeners(marker)
+      marker.setMap(null)
+    })
+    inventoryMarkersRef.current = []
+    const map = mapRef.current
+    if (!map || mapState !== 'ready') return
+
+    inventoryObservations.forEach((observation) => {
+      const observationPosition = pointLocation(observation.observation_location)
+      if (!observationPosition) return
+      const selected = observation.observation_id === selectedInventoryObservationId
+      const observationMarker = new google.maps.Marker({
+        map,
+        position: observationPosition,
+        title: `${observation.asset_type.replaceAll('_', ' ')} observation location`,
+        zIndex: selected ? 15 : 12,
+        icon: {
+          path: google.maps.SymbolPath.CIRCLE,
+          fillColor: selected ? '#f59e0b' : '#0f766e',
+          fillOpacity: 0.92,
+          strokeColor: '#ffffff',
+          strokeOpacity: 1,
+          strokeWeight: 2,
+          scale: selected ? 8 : 7,
+        },
+      })
+      observationMarker.addListener('click', () => {
+        onInventoryObservationSelect?.(observation.observation_id)
+      })
+      inventoryMarkersRef.current.push(observationMarker)
+
+      const assetPosition = pointLocation(observation.asset_location)
+      if (!assetPosition) return
+      const assetMarker = new google.maps.Marker({
+        map,
+        position: assetPosition,
+        title: `Verified ${observation.asset_type.replaceAll('_', ' ')} asset location`,
+        zIndex: selected ? 16 : 13,
+        icon: {
+          path: 'M 0,-6 6,0 0,6 -6,0 z',
+          fillColor: '#7c3aed',
+          fillOpacity: 1,
+          strokeColor: '#ffffff',
+          strokeOpacity: 1,
+          strokeWeight: 1.5,
+          scale: selected ? 1.25 : 1,
+        },
+      })
+      assetMarker.addListener('click', () => {
+        onInventoryObservationSelect?.(observation.observation_id)
+      })
+      inventoryMarkersRef.current.push(assetMarker)
+    })
+  }, [
+    inventoryObservations,
+    mapState,
+    onInventoryObservationSelect,
+    selectedInventoryObservationId,
+  ])
 
   useEffect(() => {
     boundaryLayerRef.current?.setMap(layers.studyArea ? mapRef.current : null)
@@ -567,6 +645,11 @@ function GoogleStudyAreaMap({
       resolvedStreetLayerRef.current = null
       resultMarkersRef.current.forEach((marker) => marker.setMap(null))
       resultMarkersRef.current = []
+      inventoryMarkersRef.current.forEach((marker) => {
+        google.maps.event.clearInstanceListeners(marker)
+        marker.setMap(null)
+      })
+      inventoryMarkersRef.current = []
       corridorLabelsRef.current.forEach((marker) => marker.setMap(null))
       corridorLabelsRef.current = []
       corridorFeaturesRef.current = []
@@ -672,6 +755,12 @@ function GoogleStudyAreaMap({
           <span><i className="legend-google-streetview" aria-hidden="true" /> Google Street View coverage</span>
           <span><i className="legend-resolved-street" aria-hidden="true" /> Analysis street</span>
           <span><i className="legend-current-location" aria-hidden="true" /> Current Street View location</span>
+          {inventoryObservations.length > 0 && (
+            <>
+              <span><i className="legend-inventory-observation" aria-hidden="true" /> Asset observation location</span>
+              <span><i className="legend-inventory-asset" aria-hidden="true" /> Verified physical asset</span>
+            </>
+          )}
         </div>
 
         {streetViewPanel && (

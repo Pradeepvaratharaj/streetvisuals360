@@ -5,11 +5,14 @@ import GoogleStudyAreaMap, {
   type RoadClickLocation,
 } from './GoogleStudyAreaMap'
 import IntelligenceWorkspace from './IntelligenceWorkspace'
-import StreetViewPanel from './StreetViewPanel'
+import StreetViewPanel, { type StreetViewDisplayResult } from './StreetViewPanel'
 import { reverseGeocodeLocation } from '../services/googleMaps'
 import {
   checkClickedStreetView,
   fetchRoad,
+  fetchUrbanAssetCounts,
+  fetchUrbanAssetObservation,
+  fetchUrbanAssetObservations,
   prepareResolvedStreet,
   resolveStreetPlace,
   type CurrentLocationContext,
@@ -17,6 +20,10 @@ import {
   type PreAiObservation,
   type ResolvedStreet,
   type StreetPreparation,
+  type UrbanAssetCategoryCounts,
+  type UrbanAssetInventoryDetail,
+  type UrbanAssetInventoryItem,
+  type UrbanAssetType,
   updateRoadSelection,
   type ClickedStreetViewResult,
   type RoadFeature,
@@ -26,6 +33,31 @@ import type { IntelligenceMapCallbacks, MapFocusTarget } from '../types/intellig
 
 type PlatformWorkspaceProps = {
   onExit: () => void
+}
+
+type InventoryLoadState = 'idle' | 'loading' | 'ready' | 'error'
+
+type InventoryStreetViewEvidence = {
+  result: StreetViewDisplayResult
+  location: RoadClickLocation
+  heading: number | null
+  pitch: number | null
+}
+
+const EMPTY_URBAN_ASSET_COUNTS: UrbanAssetCategoryCounts = {
+  road_sign: 0,
+  electric_pole: 0,
+  street_light: 0,
+  dustbin: 0,
+  street_board: 0,
+}
+
+function inventoryPointLocation(
+  geometry: UrbanAssetInventoryItem['observation_location'] | null,
+): RoadClickLocation | null {
+  if (geometry?.type !== 'Point' || !Array.isArray(geometry.coordinates)) return null
+  const [lng, lat] = geometry.coordinates
+  return typeof lat === 'number' && typeof lng === 'number' ? { lat, lng } : null
 }
 
 function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
@@ -41,7 +73,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [streetViewCheckPending, setStreetViewCheckPending] = useState(false)
   const [streetViewVisible, setStreetViewVisible] = useState(false)
   const [streetViewCheckNotice, setStreetViewCheckNotice] = useState('')
-  const [streetViewSelectionSource, setStreetViewSelectionSource] = useState<'map' | 'analysis' | null>(null)
+  const [streetViewSelectionSource, setStreetViewSelectionSource] = useState<'map' | 'analysis' | 'inventory' | null>(null)
   const [mapFocusTarget, setMapFocusTarget] = useState<MapFocusTarget | null>(null)
   const [resolvedStreet, setResolvedStreet] = useState<ResolvedStreet | null>(null)
   const [analysisPreparation, setAnalysisPreparation] = useState<StreetPreparation | null>(null)
@@ -50,6 +82,17 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [currentLocation, setCurrentLocation] = useState<CurrentLocationContext | null>(null)
   const [interactiveStreetName, setInteractiveStreetName] = useState<string | null>(null)
   const [resultObservations, setResultObservations] = useState<PreAiObservation[]>([])
+  const [inventoryCategory, setInventoryCategory] = useState<UrbanAssetType | null>(null)
+  const [inventoryObservations, setInventoryObservations] = useState<UrbanAssetInventoryItem[]>([])
+  const [inventoryCounts, setInventoryCounts] = useState<UrbanAssetCategoryCounts>(EMPTY_URBAN_ASSET_COUNTS)
+  const [inventoryObservationTotal, setInventoryObservationTotal] = useState(0)
+  const [inventoryState, setInventoryState] = useState<InventoryLoadState>('idle')
+  const [inventoryError, setInventoryError] = useState('')
+  const [selectedInventoryObservationId, setSelectedInventoryObservationId] = useState<number | null>(null)
+  const [inventoryDetail, setInventoryDetail] = useState<UrbanAssetInventoryDetail | null>(null)
+  const [inventoryDetailState, setInventoryDetailState] = useState<InventoryLoadState>('idle')
+  const [inventoryEvidenceNotice, setInventoryEvidenceNotice] = useState('')
+  const [inventoryStreetViewEvidence, setInventoryStreetViewEvidence] = useState<InventoryStreetViewEvidence | null>(null)
   const streetViewRequestRevision = useRef(0)
   const currentLocationLookupRevision = useRef(0)
   const attemptedPanoramaRefreshes = useRef(new Set<string>())
@@ -60,6 +103,11 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     road: RoadFeature | null,
     location: RoadClickLocation | null,
   ) => {
+    setSelectedInventoryObservationId(null)
+    setInventoryDetail(null)
+    setInventoryDetailState('idle')
+    setInventoryEvidenceNotice('')
+    setInventoryStreetViewEvidence(null)
     streetViewRequestRevision.current += 1
     currentLocationLookupRevision.current += 1
     if (!road || !location) {
@@ -215,6 +263,11 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     street: ResolvedStreet | null,
     preparation?: StreetPreparation | null,
   ) => {
+    setSelectedInventoryObservationId(null)
+    setInventoryDetail(null)
+    setInventoryDetailState('idle')
+    setInventoryEvidenceNotice('')
+    setInventoryStreetViewEvidence(null)
     setResolvedStreet(street)
     setAnalysisPreparation(preparation ?? null)
     setAnalysisStreetViewLocation(null)
@@ -308,6 +361,117 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
         setStreetViewCheckPending(false)
       }
     }
+  }, [])
+
+  useEffect(() => {
+    const abortController = new AbortController()
+    const streetId = resolvedStreet?.street_id
+
+    const loadInventory = async () => {
+      setInventoryState('loading')
+      setInventoryError('')
+      setInventoryObservations([])
+      setInventoryObservationTotal(0)
+      setSelectedInventoryObservationId(null)
+      setInventoryDetail(null)
+      setInventoryDetailState('idle')
+      setInventoryEvidenceNotice('')
+      setInventoryStreetViewEvidence(null)
+      try {
+        const [counts, observations] = await Promise.all([
+          fetchUrbanAssetCounts({ streetId }, abortController.signal),
+          inventoryCategory
+            ? fetchUrbanAssetObservations(
+                { assetType: inventoryCategory, streetId, limit: 1000, offset: 0 },
+                abortController.signal,
+              )
+            : Promise.resolve(null),
+        ])
+        if (abortController.signal.aborted) return
+        setInventoryCounts(counts.counts)
+        setInventoryObservations(observations?.observations ?? [])
+        setInventoryObservationTotal(observations?.total ?? counts.total)
+        setInventoryState('ready')
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        setInventoryCounts(EMPTY_URBAN_ASSET_COUNTS)
+        setInventoryObservations([])
+        setInventoryObservationTotal(0)
+        setInventoryError('Urban asset inventory could not be loaded.')
+        setInventoryState('error')
+      }
+    }
+    void loadInventory()
+    return () => abortController.abort()
+  }, [inventoryCategory, resolvedStreet?.street_id])
+
+  useEffect(() => {
+    if (selectedInventoryObservationId == null) return
+    const abortController = new AbortController()
+
+    const loadObservation = async () => {
+      setInventoryDetailState('loading')
+      setInventoryDetail(null)
+      setInventoryEvidenceNotice('')
+      try {
+        const detail = await fetchUrbanAssetObservation(
+          selectedInventoryObservationId,
+          abortController.signal,
+        )
+        if (abortController.signal.aborted) return
+        setInventoryDetail(detail)
+        setInventoryDetailState('ready')
+        const panorama = detail.panorama
+        const location = inventoryPointLocation(panorama?.camera_location ?? null)
+          ?? inventoryPointLocation(detail.observation_location)
+        if (!panorama?.panorama_id || !location) {
+          setInventoryStreetViewEvidence(null)
+          setInventoryEvidenceNotice(
+            'No saved Street View panorama evidence is available for this observation.',
+          )
+          return
+        }
+        setInventoryStreetViewEvidence({
+          result: {
+            availability: 'available',
+            panorama_id: panorama.panorama_id,
+            imagery_date: null,
+          },
+          location,
+          heading: panorama.heading,
+          pitch: panorama.pitch,
+        })
+        setStreetViewSelectionSource('inventory')
+        setStreetViewPosition(location)
+        setStreetViewCheckPending(false)
+        setStreetViewVisible(true)
+        setInventoryEvidenceNotice('Saved Street View evidence opened in the interactive viewer.')
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        setInventoryDetail(null)
+        setInventoryDetailState('error')
+        setInventoryEvidenceNotice('Observation details could not be loaded.')
+      }
+    }
+    void loadObservation()
+    return () => abortController.abort()
+  }, [selectedInventoryObservationId])
+
+  const handleInventoryCategoryChange = useCallback((category: UrbanAssetType | null) => {
+    setInventoryCategory(category)
+    setResultObservations([])
+    if (streetViewSelectionSource === 'inventory') {
+      setStreetViewVisible(false)
+      setStreetViewSelectionSource(null)
+    }
+  }, [streetViewSelectionSource])
+
+  const handleInventoryObservationSelect = useCallback((observationId: number) => {
+    setSelectedInventoryObservationId(observationId)
+  }, [])
+
+  const handleInventoryPanoramaLoadFailure = useCallback(() => {
+    setInventoryEvidenceNotice('Saved Street View panorama evidence could not be opened.')
   }, [])
 
   useEffect(() => {
@@ -478,19 +642,26 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           currentStreetViewPosition={streetViewPosition}
           dataRevision={selectionRevision}
           focusTarget={mapFocusTarget}
+          inventoryObservations={inventoryObservations}
+          onInventoryObservationSelect={handleInventoryObservationSelect}
           onLogicalStreetChange={setCurrentLogicalStreet}
           onRoadSelect={handleRoadSelect}
           onSummaryLoad={handleSummaryLoad}
           resolvedStreet={resolvedStreet}
           resultObservations={resultObservations}
+          selectedInventoryObservationId={selectedInventoryObservationId}
           streetViewPanel={streetViewVisible ? (
             <StreetViewPanel
+              initialHeading={inventoryStreetViewEvidence?.heading}
+              initialPitch={inventoryStreetViewEvidence?.pitch}
               loading={streetViewCheckPending}
-              location={roadClickLocation}
+              location={inventoryStreetViewEvidence?.location ?? roadClickLocation}
               onLocationDescriptionChange={handleStreetViewLocationDescriptionChange}
-              onPanoramaLoadFailure={handlePanoramaLoadFailure}
+              onPanoramaLoadFailure={inventoryStreetViewEvidence
+                ? handleInventoryPanoramaLoadFailure
+                : handlePanoramaLoadFailure}
               onPositionChange={handleStreetViewPositionChange}
-              result={clickedStreetView}
+              result={inventoryStreetViewEvidence?.result ?? clickedStreetView}
               road={selectedRoad}
             />
           ) : null}
@@ -502,11 +673,20 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           analysisStreet={resolvedStreet}
           analysisStreetViewLocation={analysisStreetViewLocation}
           currentLocation={currentLocation}
+          inventoryCategory={inventoryCategory}
+          inventoryCounts={inventoryCounts}
+          inventoryDetail={inventoryDetail}
+          inventoryDetailState={inventoryDetailState}
+          inventoryError={inventoryError}
+          inventoryEvidenceNotice={inventoryEvidenceNotice}
+          inventoryObservationTotal={inventoryObservationTotal}
+          inventoryState={inventoryState}
           location={streetViewPosition ?? roadClickLocation}
           logicalStreet={currentLogicalStreet}
           mapCallbacks={mapCallbacks}
           onObservationsChange={setResultObservations}
           onAnalyzeCurrentLocation={handleAnalyzeCurrentLocation}
+          onInventoryCategoryChange={handleInventoryCategoryChange}
           onResolvedStreetChange={handleResolvedStreetChange}
           onToggleRoadSelection={toggleRoadSelection}
           selectedRoad={selectedRoad}
