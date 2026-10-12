@@ -46,33 +46,6 @@ const features = [
   },
 ]
 
-const workflow = [
-  {
-    title: 'Discover & Select',
-    detail: 'Choose an area, road, location, or supported property reference.',
-  },
-  {
-    title: 'Map Geographic Context',
-    detail: 'Connect the official study area with Google Maps and OSM/PostGIS roads.',
-  },
-  {
-    title: 'Access Street View',
-    detail: 'Check availability and open permitted interactive street-level context.',
-  },
-  {
-    title: 'Analyze On Demand',
-    detail: 'Planned vision and OCR workflows will create clearly labeled observations.',
-  },
-  {
-    title: 'Compare References',
-    detail: 'Relate observations to available parcel or reference records without assumptions.',
-  },
-  {
-    title: 'Review Intelligence',
-    detail: 'Explore map results, evidence, match status, and items requiring human review.',
-  },
-]
-
 const useCases = [
   'Property and building intelligence',
   'Potentially unmatched commercial buildings for verification',
@@ -196,30 +169,7 @@ function LandingPage({ onLaunch }: LandingPageProps) {
 
         <section className="page-section about-section" id="about">
           <div className="section-shell">
-            <div className="about-intro">
-              <span className="section-kicker">How it works</span>
-              <h2>From visible streets to verifiable geographic context.</h2>
-              <p>
-                Street Visuals 360 is being designed to connect permitted street-level
-                visual context with geospatial and reference information, helping teams
-                investigate what is visible, where it is located, and what needs review.
-              </p>
-            </div>
-
             <div className="about-workflow-layout">
-              <div className="workflow" aria-label="Street Visuals 360 workflow">
-                {workflow.map((step, index) => (
-                  <div className="workflow-step" key={step.title}>
-                    <span>{String(index + 1).padStart(2, '0')}</span>
-                    <div>
-                      <strong>{step.title}</strong>
-                      <small>{step.detail}</small>
-                    </div>
-                    {index < workflow.length - 1 && <b aria-hidden="true">→</b>}
-                  </div>
-                ))}
-              </div>
-
               <figure className="workflow-visual">
                 <div className="workflow-visual__grid" aria-hidden="true">
                   <span className="workflow-visual__road" />

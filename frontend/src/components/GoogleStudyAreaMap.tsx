@@ -46,6 +46,7 @@ type GoogleStudyAreaMapProps = {
   inventoryObservations?: UrbanAssetInventoryItem[]
   selectedInventoryObservationId?: number | null
   onInventoryObservationSelect?: (observationId: number) => void
+  toolbarActions?: ReactNode
 }
 
 type LayerVisibility = {
@@ -172,6 +173,7 @@ function GoogleStudyAreaMap({
   inventoryObservations = [],
   selectedInventoryObservationId,
   onInventoryObservationSelect,
+  toolbarActions,
 }: GoogleStudyAreaMapProps) {
   const mapContainer = useRef<HTMLDivElement>(null)
   const mapRef = useRef<google.maps.Map | null>(null)
@@ -663,6 +665,7 @@ function GoogleStudyAreaMap({
       <div className="map-toolbar">
         <span>Study area and logical streets</span>
         <div className="map-toolbar__status">
+          {toolbarActions}
           <span className="demo-pill">Google basemap</span>
         </div>
       </div>

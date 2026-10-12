@@ -3,7 +3,13 @@ $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 $backendPath = Join-Path $projectRoot 'backend'
 $frontendPath = Join-Path $projectRoot 'frontend'
-$backendPython = Join-Path $backendPath 'venv\Scripts\python.exe'
+$inferenceBackendPython = Join-Path $projectRoot 'backend-ai-venv\Scripts\python.exe'
+$standardBackendPython = Join-Path $backendPath 'venv\Scripts\python.exe'
+$backendPython = if (Test-Path -LiteralPath $inferenceBackendPython -PathType Leaf) {
+    $inferenceBackendPython
+} else {
+    $standardBackendPython
+}
 
 if (-not (Test-Path -LiteralPath $backendPath -PathType Container)) {
     throw "Backend folder not found: $backendPath"

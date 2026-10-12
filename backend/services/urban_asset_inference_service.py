@@ -11,6 +11,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
+from schemas.urban_asset_analysis import AuthorizedImage, AuthorizedImageRequest
+from services.authorized_imagery_service import (
+    AuthorizedImageryAdapter,
+    ImageryAuthorizationError,
+    ImageryUnavailableError,
+    validate_imagery_authorization,
+)
+
 
 EXPECTED_CLASSES = {
     0: "road_sign",
@@ -422,6 +430,87 @@ class UrbanAssetInferenceService:
                 "total": round((time.perf_counter() - total_started) * 1000, 3),
             },
         }
+
+
+def _validate_authorized_image_matches_request(
+    request: AuthorizedImageRequest,
+    image: AuthorizedImage,
+) -> None:
+    """Defend against an adapter returning pixels for a different logical view."""
+    validate_imagery_authorization(
+        image.authorization,
+        expected_reference=request.authorization_reference,
+        expected_provider=request.source_provider,
+    )
+    if (
+        image.source_provider != request.source_provider
+        or image.source_image_identifier != request.source_image_identifier
+        or image.view_identifier != request.view_identifier
+    ):
+        raise ImageryAuthorizationError(
+            "Authorized image provenance does not match the requested view"
+        )
+    if image.camera_location != request.camera_location:
+        raise ImageryAuthorizationError(
+            "Authorized image camera location does not match the request"
+        )
+    if (
+        image.heading != request.heading
+        or image.pitch != request.pitch
+        or image.field_of_view != request.field_of_view
+    ):
+        raise ImageryAuthorizationError(
+            "Authorized image orientation does not match the request"
+        )
+    if request.width is not None and image.width != request.width:
+        raise ImageryUnavailableError(
+            "Authorized image width does not match the request"
+        )
+    if request.height is not None and image.height != request.height:
+        raise ImageryUnavailableError(
+            "Authorized image height does not match the request"
+        )
+
+
+def infer_single_authorized_image(
+    request: AuthorizedImageRequest,
+    imagery_adapter: AuthorizedImageryAdapter,
+    inference_service: UrbanAssetInferenceService,
+    *,
+    confidence_threshold: float | None = None,
+    timeout_seconds: float = 30.0,
+) -> dict[str, Any]:
+    """Fetch and infer one authorized image without retaining pixels or results."""
+    image = imagery_adapter.fetch(request, timeout_seconds=timeout_seconds)
+    _validate_authorized_image_matches_request(request, image)
+    result = inference_service.infer(
+        image.pixels,
+        image.content_type,
+        confidence_threshold,
+    )
+    if (
+        result["image"]["width"] != image.width
+        or result["image"]["height"] != image.height
+    ):
+        raise InferenceInputError(
+            "Decoded image dimensions do not match authorized provenance"
+        )
+    result["source_type"] = "authorized_image"
+    result["provenance"] = {
+        "source_provider": image.source_provider,
+        "source_image_identifier": image.source_image_identifier,
+        "view_identifier": image.view_identifier,
+        "evidence_source_type": image.evidence_source_type,
+        "panorama_id": image.panorama_id,
+        "authorization_reference": image.authorization.reference,
+        "camera_latitude": image.camera_location.latitude,
+        "camera_longitude": image.camera_location.longitude,
+        "heading": image.heading,
+        "pitch": image.pitch,
+        "field_of_view": image.field_of_view,
+        "captured_at": image.captured_at,
+    }
+    return result
 
 
 _service: UrbanAssetInferenceService | None = None

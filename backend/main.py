@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from routers.health import router as health_router
+from routers.analysis_auth import router as analysis_auth_router
 from routers.intelligence import router as intelligence_router
 from routers.locations import router as locations_router
 from routers.parcels import router as parcels_router
@@ -30,12 +31,14 @@ app = FastAPI(title="Street Visuals 360 API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173"],
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 app.include_router(health_router)
+app.include_router(analysis_auth_router)
 app.include_router(intelligence_router)
 app.include_router(locations_router)
 app.include_router(parcels_router)

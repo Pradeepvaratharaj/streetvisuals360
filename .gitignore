@@ -20,6 +20,7 @@ backend-ai-venv/
 .env
 .env.*
 !.env.example
+backend/data/imagery_authorization.json
 
 # Frontend dependencies and build output
 node_modules/

@@ -5,6 +5,7 @@ import GoogleStudyAreaMap, {
   type RoadClickLocation,
 } from './GoogleStudyAreaMap'
 import IntelligenceWorkspace from './IntelligenceWorkspace'
+import DownloadReportDialog from './DownloadReportDialog'
 import StreetViewPanel, { type StreetViewDisplayResult } from './StreetViewPanel'
 import { reverseGeocodeLocation } from '../services/googleMaps'
 import {
@@ -13,8 +14,12 @@ import {
   fetchUrbanAssetCounts,
   fetchUrbanAssetObservation,
   fetchUrbanAssetObservations,
+  fetchUrbanAssetStreetBatch,
   prepareResolvedStreet,
   resolveStreetPlace,
+  retryUrbanAssetStreetBatch,
+  startUrbanAssetStreetBatch,
+  BatchAnalysisApiError,
   type CurrentLocationContext,
   type LocationAddress,
   type PreAiObservation,
@@ -23,6 +28,7 @@ import {
   type UrbanAssetCategoryCounts,
   type UrbanAssetInventoryDetail,
   type UrbanAssetInventoryItem,
+  type UrbanAssetBatchProgress,
   type UrbanAssetType,
   updateRoadSelection,
   type ClickedStreetViewResult,
@@ -30,12 +36,17 @@ import {
   type RoadSummary,
 } from '../services/api'
 import type { IntelligenceMapCallbacks, MapFocusTarget } from '../types/intelligence'
+import {
+  downloadStreetVisualsReport,
+  type ReportSection,
+} from '../services/reportPdf'
 
 type PlatformWorkspaceProps = {
   onExit: () => void
 }
 
 type InventoryLoadState = 'idle' | 'loading' | 'ready' | 'error'
+type AssetBatchLoadState = 'not_analyzed' | 'starting' | 'tracking' | 'ready' | 'error'
 
 type InventoryStreetViewEvidence = {
   result: StreetViewDisplayResult
@@ -93,6 +104,13 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [inventoryDetailState, setInventoryDetailState] = useState<InventoryLoadState>('idle')
   const [inventoryEvidenceNotice, setInventoryEvidenceNotice] = useState('')
   const [inventoryStreetViewEvidence, setInventoryStreetViewEvidence] = useState<InventoryStreetViewEvidence | null>(null)
+  const [assetBatch, setAssetBatch] = useState<UrbanAssetBatchProgress | null>(null)
+  const [assetBatchState, setAssetBatchState] = useState<AssetBatchLoadState>('not_analyzed')
+  const [assetBatchError, setAssetBatchError] = useState('')
+  const [inventoryRefreshRevision, setInventoryRefreshRevision] = useState(0)
+  const [reportDialogOpen, setReportDialogOpen] = useState(false)
+  const [reportDownloading, setReportDownloading] = useState(false)
+  const [reportError, setReportError] = useState('')
   const streetViewRequestRevision = useRef(0)
   const currentLocationLookupRevision = useRef(0)
   const attemptedPanoramaRefreshes = useRef(new Set<string>())
@@ -268,6 +286,9 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     setInventoryDetailState('idle')
     setInventoryEvidenceNotice('')
     setInventoryStreetViewEvidence(null)
+    setAssetBatch(null)
+    setAssetBatchState('not_analyzed')
+    setAssetBatchError('')
     setResolvedStreet(street)
     setAnalysisPreparation(preparation ?? null)
     setAnalysisStreetViewLocation(null)
@@ -403,7 +424,40 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     }
     void loadInventory()
     return () => abortController.abort()
-  }, [inventoryCategory, resolvedStreet?.street_id])
+  }, [inventoryCategory, inventoryRefreshRevision, resolvedStreet?.street_id])
+
+  useEffect(() => {
+    if (!assetBatch || !['pending', 'running'].includes(assetBatch.status)) return
+    const abortController = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+
+    const poll = async () => {
+      try {
+        const progress = await fetchUrbanAssetStreetBatch(
+          assetBatch.run_id,
+          abortController.signal,
+        )
+        if (abortController.signal.aborted) return
+        setAssetBatch(progress)
+        if (progress.status === 'pending' || progress.status === 'running') {
+          timer = setTimeout(poll, 2000)
+        } else {
+          setAssetBatchState('ready')
+          setInventoryRefreshRevision((revision) => revision + 1)
+        }
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        setAssetBatchState('error')
+        setAssetBatchError(error instanceof Error ? error.message : 'Batch progress could not be loaded.')
+      }
+    }
+
+    timer = setTimeout(poll, 2000)
+    return () => {
+      abortController.abort()
+      if (timer) clearTimeout(timer)
+    }
+  }, [assetBatch])
 
   useEffect(() => {
     if (selectedInventoryObservationId == null) return
@@ -497,6 +551,9 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           setClickedStreetView(result)
           setStreetViewPosition(panoramaPosition)
           setStreetViewVisible(true)
+          setAssetBatch(null)
+          setAssetBatchState('not_analyzed')
+          setAssetBatchError('')
           setResolvedStreet(null)
           setAnalysisPreparation(null)
           setAnalysisAddress(null)
@@ -578,6 +635,9 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       throw new Error('The current street could not be resolved for analysis.')
     }
     const preparation = await prepareResolvedStreet(resolution.street.street_id)
+    setAssetBatch(null)
+    setAssetBatchState('not_analyzed')
+    setAssetBatchError('')
     setResolvedStreet(resolution.street)
     setAnalysisPreparation(preparation)
     setAnalysisAddress(currentLocation.address)
@@ -610,6 +670,50 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     }
   }
 
+  const handleStartAssetBatch = useCallback(async () => {
+    if (!resolvedStreet) {
+      setAssetBatchState('error')
+      setAssetBatchError('Select an Analysis Street before starting asset analysis.')
+      return
+    }
+    setAssetBatchState('starting')
+    setAssetBatchError('')
+    try {
+      const progress = await startUrbanAssetStreetBatch(resolvedStreet.street_id)
+      setAssetBatch(progress)
+      setAssetBatchState(
+        progress.status === 'pending' || progress.status === 'running' ? 'tracking' : 'ready',
+      )
+    } catch (error) {
+      setAssetBatchState('error')
+      setAssetBatchError(
+        error instanceof BatchAnalysisApiError || error instanceof Error
+          ? error.message
+          : 'Asset analysis could not be started.',
+      )
+    }
+  }, [resolvedStreet])
+
+  const handleRetryAssetBatch = useCallback(async () => {
+    if (!assetBatch) return
+    setAssetBatchState('starting')
+    setAssetBatchError('')
+    try {
+      await retryUrbanAssetStreetBatch(
+        assetBatch.run_id,
+        'Explicit retry requested from the Asset Intelligence dashboard',
+      )
+      const progress = await fetchUrbanAssetStreetBatch(assetBatch.run_id)
+      setAssetBatch(progress)
+      setAssetBatchState(
+        progress.status === 'pending' || progress.status === 'running' ? 'tracking' : 'ready',
+      )
+    } catch (error) {
+      setAssetBatchState('error')
+      setAssetBatchError(error instanceof Error ? error.message : 'Asset analysis retry failed.')
+    }
+  }, [assetBatch])
+
   const mapCallbacks = useMemo<IntelligenceMapCallbacks>(() => ({
     onFocusRecord: (target) => setMapFocusTarget(target),
     onFocusStreet: (streetId, domain) => setMapFocusTarget({
@@ -619,6 +723,40 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     }),
     onClearMapResults: () => setMapFocusTarget(null),
   }), [])
+
+  const handleReportDownload = useCallback(async (sections: ReportSection[]) => {
+    setReportDownloading(true)
+    setReportError('')
+    try {
+      const reportLocation = streetViewPosition ?? roadClickLocation
+      await downloadStreetVisualsReport(sections, {
+        studyAreaName: 'Coimbatore - Ward 29',
+        analysisStreetName: resolvedStreet?.display_name ?? null,
+        currentLocationName: currentLocation?.address.street_name
+          ?? selectedRoad?.properties.street_name
+          ?? null,
+        currentCoordinates: reportLocation
+          ? { latitude: reportLocation.lat, longitude: reportLocation.lng }
+          : null,
+        urbanAssetCounts: inventoryCounts,
+        urbanAssetTotal: Object.values(inventoryCounts).reduce((total, count) => total + count, 0),
+        observations: resultObservations,
+      })
+      setReportDialogOpen(false)
+    } catch {
+      setReportError('The PDF report could not be generated. Please try again.')
+    } finally {
+      setReportDownloading(false)
+    }
+  }, [
+    currentLocation,
+    inventoryCounts,
+    resolvedStreet,
+    resultObservations,
+    roadClickLocation,
+    selectedRoad,
+    streetViewPosition,
+  ])
 
   return (
     <main className="workspace">
@@ -665,6 +803,21 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
               road={selectedRoad}
             />
           ) : null}
+          toolbarActions={(
+            <button
+              className="download-report-trigger"
+              onClick={() => {
+                setReportError('')
+                setReportDialogOpen(true)
+              }}
+              type="button"
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <path d="M12 3v11m0 0 4-4m-4 4-4-4M5 17v3h14v-3" />
+              </svg>
+              Download Report
+            </button>
+          )}
         />
 
         <IntelligenceWorkspace
@@ -672,6 +825,9 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           analysisPreparation={analysisPreparation}
           analysisStreet={resolvedStreet}
           analysisStreetViewLocation={analysisStreetViewLocation}
+          assetBatch={assetBatch}
+          assetBatchError={assetBatchError}
+          assetBatchState={assetBatchState}
           currentLocation={currentLocation}
           inventoryCategory={inventoryCategory}
           inventoryCounts={inventoryCounts}
@@ -686,6 +842,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           mapCallbacks={mapCallbacks}
           onObservationsChange={setResultObservations}
           onAnalyzeCurrentLocation={handleAnalyzeCurrentLocation}
+          onRetryAssetBatch={handleRetryAssetBatch}
+          onStartAssetBatch={handleStartAssetBatch}
           onInventoryCategoryChange={handleInventoryCategoryChange}
           onResolvedStreetChange={handleResolvedStreetChange}
           onToggleRoadSelection={toggleRoadSelection}
@@ -697,6 +855,16 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           streetViewResult={clickedStreetView}
         />
       </div>
+
+      {reportDialogOpen && (
+        <DownloadReportDialog
+          downloading={reportDownloading}
+          error={reportError}
+          onClose={() => !reportDownloading && setReportDialogOpen(false)}
+          onDownload={handleReportDownload}
+          open
+        />
+      )}
     </main>
   )
 }

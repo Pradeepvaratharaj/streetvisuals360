@@ -1,4 +1,21 @@
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://127.0.0.1:8000'
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000'
+let analysisCsrfToken: string | null = null
+
+async function ensureAnalysisSession(): Promise<string> {
+  if (analysisCsrfToken) return analysisCsrfToken
+  const response = await fetch(`${API_BASE_URL}/auth/analysis/session`, {
+    method: 'POST',
+    credentials: 'include',
+  })
+  const session = await batchResponse<{
+    authenticated: true
+    csrf_token: string
+    expires_at: number
+    user_id: string
+  }>(response)
+  analysisCsrfToken = session.csrf_token
+  return session.csrf_token
+}
 
 export type StudyAreaProperties = {
   townname: string
@@ -483,6 +500,82 @@ export type UrbanAssetInventoryFilters = {
   offset?: number
 }
 
+export type UrbanAssetBatchStatus =
+  | 'pending'
+  | 'running'
+  | 'completed'
+  | 'partial'
+  | 'failed'
+
+export type UrbanAssetBatchFailure = {
+  job_id: number
+  panorama_id: string
+  view_identifier: string
+  status: 'failed' | 'skipped'
+  reason_code: string
+}
+
+export type UrbanAssetBatchProgress = {
+  run_id: number
+  street_id: string
+  street_name: string
+  status: UrbanAssetBatchStatus
+  total_viewpoints: number
+  pending_viewpoints: number
+  running_viewpoints: number
+  completed_viewpoints: number
+  failed_viewpoints: number
+  skipped_viewpoints: number
+  processed_viewpoints: number
+  raw_detection_count: number
+  raw_detection_counts_by_class: Partial<UrbanAssetCategoryCounts>
+  verified_unique_asset_count: number
+  verified_unique_asset_counts_by_class: Partial<UrbanAssetCategoryCounts>
+  unique_asset_count_basis: 'human_verified_canonical_objects'
+  duplicate_handling: 'conservative_no_cross_view_assumption'
+  failures: UrbanAssetBatchFailure[]
+  processing_metadata: Record<string, unknown>
+  created_at: string
+  started_at: string | null
+  completed_at: string | null
+}
+
+export type UrbanAssetBatchScheduleResponse = UrbanAssetBatchProgress & {
+  created: boolean
+  unique_panoramas: number
+  scheduled_viewpoints: number
+  excluded_outside_authorized_scope: number
+}
+
+export class BatchAnalysisApiError extends Error {
+  status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = 'BatchAnalysisApiError'
+    this.status = status
+  }
+}
+
+async function batchResponse<T>(response: Response): Promise<T> {
+  if (response.ok) return response.json() as Promise<T>
+  let detail = ''
+  try {
+    const payload = await response.json() as { detail?: unknown }
+    if (typeof payload.detail === 'string') detail = payload.detail
+  } catch {
+    // Preserve the status-based fallback when the server does not return JSON.
+  }
+  const fallback = response.status === 401 || response.status === 403
+    ? 'Asset analysis access is not authorized.'
+    : response.status === 409
+      ? 'The authorized imagery quota is exhausted or this batch conflicts with an existing request.'
+      : response.status === 503
+        ? 'Asset analysis is unavailable. Live imagery retrieval may be disabled or inference may not be configured.'
+        : 'Asset analysis request failed.'
+  throw new BatchAnalysisApiError(response.status, detail || fallback)
+}
+
 function isStudyAreaCollection(value: unknown): value is StudyAreaCollection {
   if (!value || typeof value !== 'object') return false
 
@@ -771,4 +864,53 @@ export async function fetchUrbanAssetObservation(
   )
   if (!response.ok) throw new Error('Urban asset observation details request failed')
   return response.json() as Promise<UrbanAssetInventoryDetail>
+}
+
+export async function startUrbanAssetStreetBatch(
+  streetId: string,
+): Promise<UrbanAssetBatchScheduleResponse> {
+  const csrfToken = await ensureAnalysisSession()
+  const response = await fetch(`${API_BASE_URL}/intelligence/urban-assets/street-batches`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json', 'X-SV360-CSRF-Token': csrfToken },
+    body: JSON.stringify({
+      street_id: streetId,
+      confidence_threshold: 0.25,
+      max_views_per_panorama: 2,
+      requested_query: 'Frontend explicit urban asset analysis',
+    }),
+  })
+  return batchResponse<UrbanAssetBatchScheduleResponse>(response)
+}
+
+export async function fetchUrbanAssetStreetBatch(
+  runId: number,
+  signal?: AbortSignal,
+): Promise<UrbanAssetBatchProgress> {
+  const response = await fetch(
+    `${API_BASE_URL}/intelligence/urban-assets/street-batches/${runId}`,
+    { credentials: 'include', signal },
+  )
+  return batchResponse<UrbanAssetBatchProgress>(response)
+}
+
+export async function retryUrbanAssetStreetBatch(
+  runId: number,
+  reason: string,
+): Promise<{ run_id: number; retried_jobs: number; status: UrbanAssetBatchStatus; quota_accounting: 'preserved' }> {
+  const csrfToken = await ensureAnalysisSession()
+  const response = await fetch(
+    `${API_BASE_URL}/intelligence/urban-assets/street-batches/${runId}/retry`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', 'X-SV360-CSRF-Token': csrfToken },
+      body: JSON.stringify({
+        approved_by: 'authenticated-session',
+        reason,
+      }),
+    },
+  )
+  return batchResponse(response)
 }

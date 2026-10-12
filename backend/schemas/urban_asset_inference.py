@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -65,6 +66,34 @@ class UrbanAssetInferenceResponse(InferenceContract):
     model: InferenceModelInfo
     image: InferenceImageInfo
     confidence_threshold: float = Field(ge=0, le=1)
+    nms: Literal["yolo_builtin"] = "yolo_builtin"
+    detections: list[UrbanAssetDetection]
+    timings_ms: InferenceTiming
+
+
+class AuthorizedImageProvenance(InferenceContract):
+    source_provider: str
+    source_image_identifier: str
+    view_identifier: str
+    evidence_source_type: Literal["streetview", "other"]
+    panorama_id: str | None = None
+    authorization_reference: str
+    camera_latitude: float = Field(ge=-90, le=90)
+    camera_longitude: float = Field(ge=-180, le=180)
+    heading: float = Field(ge=0, lt=360)
+    pitch: float = Field(ge=-90, le=90)
+    field_of_view: float = Field(gt=0, le=180)
+    captured_at: datetime | None = None
+
+
+class AuthorizedUrbanAssetInferenceResponse(InferenceContract):
+    status: Literal["success"] = "success"
+    persisted: Literal[False] = False
+    source_type: Literal["authorized_image"] = "authorized_image"
+    provenance: AuthorizedImageProvenance
+    model: InferenceModelInfo
+    image: InferenceImageInfo
+    confidence_threshold: float = Field(gt=0, le=1)
     nms: Literal["yolo_builtin"] = "yolo_builtin"
     detections: list[UrbanAssetDetection]
     timings_ms: InferenceTiming

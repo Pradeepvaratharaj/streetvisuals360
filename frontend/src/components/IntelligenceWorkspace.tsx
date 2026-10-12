@@ -11,6 +11,7 @@ import type {
   RoadFeature,
   StreetPreparation,
   UrbanAssetCategoryCounts,
+  UrbanAssetBatchProgress,
   UrbanAssetInventoryDetail,
   UrbanAssetType,
 } from '../services/api'
@@ -22,6 +23,7 @@ import type {
 import type { LogicalStreetContext, RoadClickLocation } from './GoogleStudyAreaMap'
 
 type PrimaryModule = 'urban' | 'property' | 'satellite'
+type AssetBatchLoadState = 'not_analyzed' | 'starting' | 'tracking' | 'ready' | 'error'
 type UrbanAnalysis =
   | 'road'
   | 'utility'
@@ -69,6 +71,9 @@ type IntelligenceWorkspaceProps = {
   analysisPreparation: StreetPreparation | null
   analysisStreet: ResolvedStreet | null
   analysisStreetViewLocation: RoadClickLocation | null
+  assetBatch: UrbanAssetBatchProgress | null
+  assetBatchError: string
+  assetBatchState: AssetBatchLoadState
   currentLocation: CurrentLocationContext | null
   selectedRoad: RoadFeature | null
   location: RoadClickLocation | null
@@ -81,6 +86,8 @@ type IntelligenceWorkspaceProps = {
   onToggleRoadSelection: () => void
   mapCallbacks: IntelligenceMapCallbacks
   onAnalyzeCurrentLocation: () => Promise<void>
+  onRetryAssetBatch: () => void
+  onStartAssetBatch: () => void
   onResolvedStreetChange: (
     street: ResolvedStreet | null,
     preparation?: StreetPreparation | null,
@@ -255,6 +262,109 @@ function inventoryCoordinates(geometry: UrbanAssetInventoryDetail['observation_l
   const [longitude, latitude] = geometry.coordinates
   if (typeof latitude !== 'number' || typeof longitude !== 'number') return 'Unavailable'
   return `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`
+}
+
+function UrbanAssetBatchPanel({
+  analysisStreet,
+  batch,
+  error,
+  onRetry,
+  onStart,
+  state,
+}: {
+  analysisStreet: ResolvedStreet | null
+  batch: UrbanAssetBatchProgress | null
+  error: string
+  onRetry: () => void
+  onStart: () => void
+  state: AssetBatchLoadState
+}) {
+  const statusLabel = batch?.status === 'partial'
+    ? 'Partially completed'
+    : batch?.status
+      ? batch.status.replaceAll('_', ' ')
+      : 'Not analyzed'
+  const isActive = batch?.status === 'pending' || batch?.status === 'running'
+  const isCompletedWithoutDetections = batch?.status === 'completed'
+    && batch.raw_detection_count === 0
+
+  return (
+    <section className="urban-asset-batch" aria-live="polite">
+      <header>
+        <div>
+          <span>Street Asset Analysis</span>
+          <small>{analysisStreet
+            ? `${analysisStreet.display_name} · stable street ID retained`
+            : 'Select an Analysis Street to define the processing scope.'}</small>
+        </div>
+        <b className={`batch-status batch-status--${batch?.status ?? 'not-analyzed'}`}>
+          {statusLabel}
+        </b>
+      </header>
+
+      {!batch && (
+        <p className="urban-asset-batch__message">
+          {analysisStreet
+            ? 'This street has not been analyzed by the batch asset pipeline.'
+            : 'No street-level asset analysis is selected.'}
+        </p>
+      )}
+
+      {batch && (
+        <>
+          <div className="urban-asset-batch__progress">
+            <div><span>Completed viewpoints</span><strong>{batch.completed_viewpoints} / {batch.total_viewpoints}</strong></div>
+            <div><span>Failures</span><strong>{batch.failed_viewpoints + batch.skipped_viewpoints}</strong></div>
+            <div><span>Raw detections</span><strong>{batch.raw_detection_count}</strong></div>
+            <div><span>Verified unique assets</span><strong>{batch.verified_unique_asset_count}</strong></div>
+          </div>
+          <p className="urban-asset-batch__explanation">
+            Raw detections are model results from individual views. Verified unique assets count only human-verified canonical physical assets; separate views are not assumed to be separate assets.
+          </p>
+          <div className="urban-asset-batch__counts" aria-label="Batch detection counts by asset class">
+            {assetCategories.map((item) => (
+              <div key={item.assetType}>
+                <span>{item.label}</span>
+                <strong>{batch.raw_detection_counts_by_class[item.assetType] ?? 0} raw</strong>
+                <small>{batch.verified_unique_asset_counts_by_class[item.assetType] ?? 0} verified unique</small>
+              </div>
+            ))}
+          </div>
+          {isCompletedWithoutDetections && (
+            <p className="urban-asset-batch__message">Analysis completed successfully with zero detections.</p>
+          )}
+          {batch.status === 'partial' && (
+            <p className="urban-asset-batch__message">Some viewpoints completed, but one or more viewpoints failed or were skipped.</p>
+          )}
+          {batch.failures.length > 0 && (
+            <div className="urban-asset-batch__failures">
+              <strong>Viewpoint issues</strong>
+              <ul>
+                {batch.failures.map((failure) => (
+                  <li key={failure.job_id}>
+                    {failure.panorama_id} · {failure.view_identifier}: {failure.reason_code.replaceAll('_', ' ')}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </>
+      )}
+
+      {error && <p className="urban-asset-batch__error">{error}</p>}
+      <div className="urban-asset-batch__actions">
+        {!batch && (
+          <button disabled={!analysisStreet || state === 'starting'} onClick={onStart} type="button">
+            {state === 'starting' ? 'Starting…' : 'Start Asset Analysis'}
+          </button>
+        )}
+        {batch && batch.failures.length > 0 && !isActive && (
+          <button onClick={onRetry} type="button">Retry failed viewpoints</button>
+        )}
+        {isActive && <span>Progress updates automatically.</span>}
+      </div>
+    </section>
+  )
 }
 
 function UrbanAssetInventoryPanel({
@@ -526,6 +636,9 @@ function SelectedRoadCard({
 
 function UrbanModule({
   analysisStreet,
+  assetBatch,
+  assetBatchError,
+  assetBatchState,
   inventoryCategory,
   inventoryCounts,
   inventoryDetail,
@@ -544,6 +657,8 @@ function UrbanModule({
   selectionNotice,
   streetViewNotice,
   onInventoryCategoryChange,
+  onRetryAssetBatch,
+  onStartAssetBatch,
   onToggleRoadSelection,
 }: Omit<
   IntelligenceWorkspaceProps,
@@ -575,6 +690,15 @@ function UrbanModule({
 
   return (
     <>
+      <UrbanAssetBatchPanel
+        analysisStreet={analysisStreet}
+        batch={assetBatch}
+        error={assetBatchError}
+        onRetry={onRetryAssetBatch}
+        onStart={onStartAssetBatch}
+        state={assetBatchState}
+      />
+
       <section className="visual-analysis-section">
         <h2>Street assets</h2>
         <div className="visual-card-grid compact-five-grid">
@@ -794,6 +918,9 @@ function IntelligenceWorkspace({
   analysisPreparation,
   analysisStreet,
   analysisStreetViewLocation,
+  assetBatch,
+  assetBatchError,
+  assetBatchState,
   currentLocation,
   selectedRoad,
   location,
@@ -806,6 +933,8 @@ function IntelligenceWorkspace({
   onToggleRoadSelection,
   mapCallbacks,
   onAnalyzeCurrentLocation,
+  onRetryAssetBatch,
+  onStartAssetBatch,
   onResolvedStreetChange,
   onObservationsChange,
   inventoryCategory,
@@ -885,6 +1014,9 @@ function IntelligenceWorkspace({
         {primaryModule === 'urban' ? (
           <UrbanModule
             analysisStreet={analysisStreet}
+            assetBatch={assetBatch}
+            assetBatchError={assetBatchError}
+            assetBatchState={assetBatchState}
             inventoryCategory={inventoryCategory}
             inventoryCounts={inventoryCounts}
             inventoryDetail={inventoryDetail}
@@ -898,6 +1030,8 @@ function IntelligenceWorkspace({
             mapCallbacks={mapCallbacks}
             onToggleRoadSelection={onToggleRoadSelection}
             onInventoryCategoryChange={onInventoryCategoryChange}
+            onRetryAssetBatch={onRetryAssetBatch}
+            onStartAssetBatch={onStartAssetBatch}
             selectedRoad={selectedRoad}
             selectionNotice={selectionNotice}
             selectionPending={selectionPending}

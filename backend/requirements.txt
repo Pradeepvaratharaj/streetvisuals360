@@ -1,4 +1,6 @@
 fastapi
+httpx
 uvicorn
 psycopg[binary,pool]
 python-dotenv
+shapely>=2.1,<3

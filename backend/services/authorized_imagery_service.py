@@ -5,14 +5,31 @@ import io
 import json
 import os
 from pathlib import Path
-from typing import Mapping
+from typing import Any, Callable, Mapping
 from urllib.parse import urlencode
 
+import httpx
+import psycopg
+
+from database import get_database_connection
 from schemas.urban_asset_analysis import (
     AuthorizedImage,
     AuthorizedImageRequest,
     ImageryAuthorization,
 )
+from services.imagery_quota_service import (
+    ImageryQuotaConflictError,
+    ImageryQuotaError,
+    ImageryQuotaExhaustedError,
+    ImageryQuotaExpiredError,
+    ImageryRetrieval,
+    mark_retrieval_consumed,
+    mark_retrieval_uncertain,
+    register_authorization_quota,
+    release_retrieval,
+    reserve_image_request,
+)
+from services.study_area_service import STUDY_AREA_PATH
 
 
 class AuthorizedImageryError(RuntimeError):
@@ -29,6 +46,14 @@ class ImageryUnavailableError(AuthorizedImageryError):
 
 class ImageryTemporaryError(AuthorizedImageryError):
     """Timeout, rate limit or transient provider failure; the job may be retried."""
+
+
+class ImageryQuotaExceededError(ImageryAuthorizationError):
+    """The authorization has no unallocated imagery capacity."""
+
+
+class ImageryDuplicateRetrievalError(ImageryAuthorizationError):
+    """The logical retrieval already has an auditable lifecycle record."""
 
 
 GOOGLE_STATIC_PROVIDER = "google_street_view_static_api"
@@ -174,8 +199,13 @@ class GoogleStreetViewAdapterSettings:
             authorization_record_path=(
                 Path(authorization_path) if authorization_path else None
             ),
-            # Stage 11B.6A intentionally has no network retrieval implementation.
-            allow_image_retrieval=False,
+            allow_image_retrieval=(
+                os.getenv(
+                    "GOOGLE_STREETVIEW_STATIC_IMAGE_RETRIEVAL_ENABLED",
+                    "false",
+                ).strip().lower()
+                in TRUE_VALUES
+            ),
         )
 
     @property
@@ -184,10 +214,18 @@ class GoogleStreetViewAdapterSettings:
 
 
 class GoogleStreetViewStaticApiAdapter(AuthorizedImageryAdapter):
-    """Validated Google adapter shell; network retrieval is disabled in Stage 11B.6A."""
+    """Retrieve Google Street View images only after explicit authorization checks."""
 
-    def __init__(self, settings: GoogleStreetViewAdapterSettings | None = None):
+    def __init__(
+        self,
+        settings: GoogleStreetViewAdapterSettings | None = None,
+        *,
+        quota_connection_factory: Callable[[], Any] = get_database_connection,
+        study_area_path: Path = STUDY_AREA_PATH,
+    ):
         self.settings = settings or GoogleStreetViewAdapterSettings.from_environment()
+        self.quota_connection_factory = quota_connection_factory
+        self.study_area_path = study_area_path
 
     @staticmethod
     def _request_parameters(request: AuthorizedImageRequest) -> dict[str, str]:
@@ -234,6 +272,123 @@ class GoogleStreetViewStaticApiAdapter(AuthorizedImageryAdapter):
             expected_reference=request.authorization_reference,
         )
 
+    def require_image_retrieval_permission(
+        self,
+        request: AuthorizedImageRequest,
+    ) -> ImageryAuthorization:
+        authorization = self._authorization(request)
+        if not self.settings.allow_image_retrieval:
+            raise ImageryAuthorizationError(
+                "Google Street View image retrieval is disabled."
+            )
+        if not self.settings.api_key:
+            raise ImageryUnavailableError(
+                f"{GOOGLE_STATIC_KEY_ENV} is not configured."
+            )
+        return authorization
+
+    def _validate_retrieval_preconditions(
+        self,
+        request: AuthorizedImageRequest,
+    ) -> tuple[ImageryAuthorization, dict[str, str]]:
+        authorization = self.require_image_retrieval_permission(request)
+        # Local import avoids a module cycle because scope errors intentionally
+        # inherit the adapter's public ImageryAuthorizationError.
+        from services.imagery_authorization_scope_service import (
+            validate_imagery_authorization_scope,
+        )
+
+        validate_imagery_authorization_scope(
+            request.camera_location,
+            authorization,
+            study_area_path=self.study_area_path,
+        )
+        return authorization, self._request_parameters(request)
+
+    def _reserve_retrieval(
+        self,
+        request: AuthorizedImageRequest,
+        authorization: ImageryAuthorization,
+    ) -> ImageryRetrieval:
+        maximum_images = authorization.restrictions.get("maximum_images")
+        if (
+            isinstance(maximum_images, bool)
+            or not isinstance(maximum_images, int)
+            or maximum_images <= 0
+        ):
+            raise ImageryAuthorizationError(
+                "Imagery authorization maximum_images must be a positive integer"
+            )
+        expiry = authorization.expires_at
+        if expiry is not None and expiry.tzinfo is None:
+            expiry = expiry.replace(tzinfo=timezone.utc)
+        try:
+            register_authorization_quota(
+                request.source_provider,
+                authorization.reference,
+                maximum_images,
+                expiry,
+                connection_factory=self.quota_connection_factory,
+            )
+            retrieval, created = reserve_image_request(
+                request.source_provider,
+                authorization.reference,
+                request.source_image_identifier,
+                request.view_identifier,
+                analysis_job_id=request.job_id,
+                connection_factory=self.quota_connection_factory,
+            )
+        except ImageryQuotaExhaustedError as error:
+            raise ImageryQuotaExceededError(
+                "Imagery authorization quota is exhausted"
+            ) from error
+        except ImageryQuotaExpiredError as error:
+            raise ImageryAuthorizationError(
+                "Imagery authorization quota has expired"
+            ) from error
+        except ImageryQuotaConflictError as error:
+            raise ImageryAuthorizationError(
+                "Imagery authorization conflicts with its registered quota"
+            ) from error
+        except ImageryQuotaError as error:
+            raise ImageryTemporaryError("Imagery quota reservation failed") from error
+        except (psycopg.Error, OSError) as error:
+            raise ImageryTemporaryError("Imagery quota service is unavailable") from error
+        if not created:
+            raise ImageryDuplicateRetrievalError(
+                "Imagery retrieval already exists with status "
+                f"{retrieval.retrieval_status}; another HTTP request is not permitted"
+            )
+        return retrieval
+
+    def _settle_failed_retrieval(
+        self,
+        retrieval: ImageryRetrieval,
+        *,
+        transmission_attempted: bool,
+        reason_code: str,
+    ) -> None:
+        try:
+            if transmission_attempted:
+                mark_retrieval_uncertain(
+                    retrieval.retrieval_id,
+                    reason_code,
+                    connection_factory=self.quota_connection_factory,
+                )
+            else:
+                release_retrieval(
+                    retrieval.retrieval_id,
+                    reason_code,
+                    request_not_sent_confirmed=True,
+                    connection_factory=self.quota_connection_factory,
+                )
+        except (ImageryQuotaError, psycopg.Error, OSError) as error:
+            # A failed settlement deliberately leaves the original reservation
+            # charged for later recovery rather than risking an unsafe refund.
+            raise ImageryTemporaryError(
+                "Imagery quota outcome could not be settled"
+            ) from error
+
     def build_request_url(self, request: AuthorizedImageRequest) -> str:
         self._authorization(request)
         if not self.settings.api_key:
@@ -251,9 +406,8 @@ class GoogleStreetViewStaticApiAdapter(AuthorizedImageryAdapter):
 
     def preflight(self, request: AuthorizedImageRequest) -> dict[str, object]:
         try:
-            self._authorization(request)
-            self.build_request_url(request)
-        except (ImageryAuthorizationError, ImageryUnavailableError) as error:
+            self._validate_retrieval_preconditions(request)
+        except (ImageryAuthorizationError, ImageryUnavailableError, ValueError) as error:
             return {
                 "status": "blocked",
                 "reason": str(error),
@@ -261,10 +415,14 @@ class GoogleStreetViewStaticApiAdapter(AuthorizedImageryAdapter):
                 "dedicated_key_configured": self.settings.dedicated_key_configured,
             }
         return {
-            "status": "blocked",
-            "reason": "Google image retrieval is disabled for Stage 11B.6A",
+            "status": "ready",
+            "reason": (
+                "Local authorization, geographic, configuration, and request checks "
+                "passed; this does not independently verify Google permission"
+            ),
             "request_made": False,
             "dedicated_key_configured": True,
+            "quota_reservation": "deferred_until_fetch",
             "request_preview": self.safe_request_preview(request),
         }
 
@@ -274,15 +432,173 @@ class GoogleStreetViewStaticApiAdapter(AuthorizedImageryAdapter):
         *,
         timeout_seconds: float,
     ) -> AuthorizedImage:
-        del timeout_seconds
-        status = self.preflight(request)
-        if status["status"] == "blocked":
-            if "authorization" in str(status["reason"]).lower() or not self.settings.enabled:
-                raise ImageryAuthorizationError(str(status["reason"]))
-            raise ImageryUnavailableError(str(status["reason"]))
-        raise ImageryUnavailableError(
-            "Google image retrieval is disabled for Stage 11B.6A"
-        )
+        if timeout_seconds <= 0:
+            raise ValueError("timeout_seconds must be greater than zero")
+        authorization, params = self._validate_retrieval_preconditions(request)
+        params["key"] = self.settings.api_key
+        max_bytes = 15_000_000
+        retrieval = self._reserve_retrieval(request, authorization)
+        transmission_attempted = False
+        try:
+            with httpx.Client(
+                timeout=httpx.Timeout(timeout_seconds),
+                follow_redirects=False,
+            ) as client:
+                transmission_attempted = True
+                with client.stream(
+                    "GET",
+                    GOOGLE_STATIC_BASE_URL,
+                    params=params,
+                ) as response:
+                    if response.status_code in (429, 500, 502, 503, 504):
+                        raise ImageryTemporaryError(
+                            "Google Street View temporary HTTP error: "
+                            f"{response.status_code}"
+                        )
+                    if response.status_code in (400, 404):
+                        raise ImageryUnavailableError(
+                            "Google Street View unavailable: HTTP "
+                            f"{response.status_code}"
+                        )
+                    if response.status_code in (401, 403):
+                        raise ImageryAuthorizationError(
+                            "Google Street View access denied: HTTP "
+                            f"{response.status_code}"
+                        )
+                    if response.is_redirect:
+                        raise ImageryUnavailableError(
+                            "Unexpected Google Street View redirect"
+                        )
+                    response.raise_for_status()
+                    content_type = (
+                        response.headers.get("content-type", "")
+                        .split(";")[0]
+                        .strip()
+                        .lower()
+                    )
+                    if content_type not in SUPPORTED_IMAGE_CONTENT_TYPES:
+                        raise ImageryUnavailableError(
+                            "Google Street View returned an unsupported content type"
+                        )
+                    image_bytes = bytearray()
+                    for chunk in response.iter_bytes():
+                        image_bytes.extend(chunk)
+                        if len(image_bytes) > max_bytes:
+                            raise ImageryUnavailableError(
+                                "Google Street View image exceeds the configured byte limit"
+                            )
+            image = AuthorizedImage(
+                pixels=bytes(image_bytes),
+                content_type=content_type,
+                source_provider=request.source_provider,
+                source_image_identifier=request.source_image_identifier,
+                view_identifier=request.view_identifier,
+                evidence_source_type="streetview",
+                panorama_id=request.source_image_identifier,
+                camera_location=request.camera_location,
+                heading=request.heading,
+                pitch=request.pitch,
+                field_of_view=request.field_of_view,
+                width=request.width,
+                height=request.height,
+                authorization=authorization,
+                source_metadata={
+                    "access_mechanism": authorization.access_mechanism,
+                    "configuration_version": request.configuration_version,
+                    "requested_size": {
+                        "width": request.width,
+                        "height": request.height,
+                    },
+                    "imagery_retrieval_id": retrieval.retrieval_id,
+                },
+            )
+            validate_image_payload(image, max_bytes=max_bytes)
+        except ImageryAuthorizationError:
+            self._settle_failed_retrieval(
+                retrieval,
+                transmission_attempted=transmission_attempted,
+                reason_code="PROVIDER_AUTHORIZATION_FAILURE",
+            )
+            raise
+        except ImageryUnavailableError:
+            self._settle_failed_retrieval(
+                retrieval,
+                transmission_attempted=transmission_attempted,
+                reason_code="PROVIDER_OR_IMAGE_UNAVAILABLE",
+            )
+            raise
+        except ImageryTemporaryError:
+            self._settle_failed_retrieval(
+                retrieval,
+                transmission_attempted=transmission_attempted,
+                reason_code="PROVIDER_TEMPORARY_FAILURE",
+            )
+            raise
+        except httpx.TimeoutException as error:
+            self._settle_failed_retrieval(
+                retrieval,
+                transmission_attempted=transmission_attempted,
+                reason_code="HTTP_TIMEOUT_AMBIGUOUS",
+            )
+            raise ImageryTemporaryError(
+                "Google Street View image request timed out"
+            ) from error
+        except httpx.TransportError as error:
+            self._settle_failed_retrieval(
+                retrieval,
+                transmission_attempted=transmission_attempted,
+                reason_code="HTTP_TRANSPORT_AMBIGUOUS",
+            )
+            raise ImageryTemporaryError(
+                "Google Street View image request failed"
+            ) from error
+        except httpx.HTTPStatusError as error:
+            self._settle_failed_retrieval(
+                retrieval,
+                transmission_attempted=transmission_attempted,
+                reason_code="HTTP_STATUS_FAILURE",
+            )
+            if error.response.status_code >= 500:
+                raise ImageryTemporaryError(
+                    "Google Street View temporary HTTP error: "
+                    f"{error.response.status_code}"
+                ) from error
+            raise ImageryUnavailableError(
+                "Google Street View request failed: HTTP "
+                f"{error.response.status_code}"
+            ) from error
+        except Exception as error:
+            self._settle_failed_retrieval(
+                retrieval,
+                transmission_attempted=transmission_attempted,
+                reason_code=(
+                    "UNEXPECTED_FAILURE_AFTER_TRANSMISSION"
+                    if transmission_attempted
+                    else "LOCAL_FAILURE_BEFORE_TRANSMISSION"
+                ),
+            )
+            raise ImageryTemporaryError(
+                "Google Street View retrieval failed before completion"
+            ) from error
+
+        try:
+            mark_retrieval_consumed(
+                retrieval.retrieval_id,
+                connection_factory=self.quota_connection_factory,
+            )
+        except (ImageryQuotaError, psycopg.Error, OSError) as error:
+            try:
+                mark_retrieval_uncertain(
+                    retrieval.retrieval_id,
+                    "QUOTA_SETTLEMENT_FAILED_AFTER_SUCCESS",
+                    connection_factory=self.quota_connection_factory,
+                )
+            except (ImageryQuotaError, psycopg.Error, OSError):
+                pass
+            raise ImageryTemporaryError(
+                "Image was retrieved but quota settlement was not confirmed"
+            ) from error
+        return image
 
 
 def validate_image_payload(
