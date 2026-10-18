@@ -28,6 +28,7 @@ import {
   type UrbanAssetCategoryCounts,
   type UrbanAssetInventoryDetail,
   type UrbanAssetInventoryItem,
+  type UrbanAssetModelProvider,
   type UrbanAssetBatchProgress,
   type UrbanAssetType,
   updateRoadSelection,
@@ -94,9 +95,11 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [interactiveStreetName, setInteractiveStreetName] = useState<string | null>(null)
   const [resultObservations, setResultObservations] = useState<PreAiObservation[]>([])
   const [inventoryCategory, setInventoryCategory] = useState<UrbanAssetType | null>(null)
+  const [inventoryModelProvider, setInventoryModelProvider] = useState<UrbanAssetModelProvider>('ultralytics')
   const [inventoryObservations, setInventoryObservations] = useState<UrbanAssetInventoryItem[]>([])
   const [inventoryCounts, setInventoryCounts] = useState<UrbanAssetCategoryCounts>(EMPTY_URBAN_ASSET_COUNTS)
   const [inventoryObservationTotal, setInventoryObservationTotal] = useState(0)
+  const [areaInventoryScope, setAreaInventoryScope] = useState<{ streetId: string | null; label: string } | null>(null)
   const [inventoryState, setInventoryState] = useState<InventoryLoadState>('idle')
   const [inventoryError, setInventoryError] = useState('')
   const [selectedInventoryObservationId, setSelectedInventoryObservationId] = useState<number | null>(null)
@@ -386,8 +389,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
 
   useEffect(() => {
     const abortController = new AbortController()
-    const streetId = resolvedStreet?.street_id
-
+    const streetId = areaInventoryScope ? areaInventoryScope.streetId ?? undefined : resolvedStreet?.street_id
     const loadInventory = async () => {
       setInventoryState('loading')
       setInventoryError('')
@@ -400,17 +402,24 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       setInventoryStreetViewEvidence(null)
       try {
         const [counts, observations] = await Promise.all([
-          fetchUrbanAssetCounts({ streetId }, abortController.signal),
+          fetchUrbanAssetCounts({ streetId, modelProvider: inventoryModelProvider }, abortController.signal),
           inventoryCategory
             ? fetchUrbanAssetObservations(
-                { assetType: inventoryCategory, streetId, limit: 1000, offset: 0 },
+                { assetType: inventoryCategory, streetId, modelProvider: inventoryModelProvider, limit: 1000, offset: 0 },
                 abortController.signal,
               )
             : Promise.resolve(null),
         ])
+        const allObservations = [...(observations?.observations ?? [])]
+        while (inventoryCategory && observations && allObservations.length < observations.total) {
+          if (abortController.signal.aborted) return
+          const page = await fetchUrbanAssetObservations({ assetType: inventoryCategory, streetId, modelProvider: inventoryModelProvider, limit: 1000, offset: allObservations.length }, abortController.signal)
+          if (!page.observations.length) break
+          allObservations.push(...page.observations)
+        }
         if (abortController.signal.aborted) return
         setInventoryCounts(counts.counts)
-        setInventoryObservations(observations?.observations ?? [])
+        setInventoryObservations(allObservations)
         setInventoryObservationTotal(observations?.total ?? counts.total)
         setInventoryState('ready')
       } catch (error) {
@@ -424,7 +433,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     }
     void loadInventory()
     return () => abortController.abort()
-  }, [inventoryCategory, inventoryRefreshRevision, resolvedStreet?.street_id])
+  }, [inventoryCategory, inventoryModelProvider, inventoryRefreshRevision, resolvedStreet?.street_id, areaInventoryScope])
 
   useEffect(() => {
     if (!assetBatch || !['pending', 'running'].includes(assetBatch.status)) return
@@ -781,6 +790,13 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           dataRevision={selectionRevision}
           focusTarget={mapFocusTarget}
           inventoryObservations={inventoryObservations}
+          inventoryModelProvider={inventoryModelProvider}
+          onInventoryModelProviderChange={(provider) => {
+            setInventoryModelProvider(provider)
+            setSelectedInventoryObservationId(null)
+            setInventoryDetail(null)
+            setInventoryDetailState('idle')
+          }}
           onInventoryObservationSelect={handleInventoryObservationSelect}
           onLogicalStreetChange={setCurrentLogicalStreet}
           onRoadSelect={handleRoadSelect}
@@ -790,6 +806,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           selectedInventoryObservationId={selectedInventoryObservationId}
           streetViewPanel={streetViewVisible ? (
             <StreetViewPanel
+              detection={inventoryStreetViewEvidence ? inventoryDetail : null}
               initialHeading={inventoryStreetViewEvidence?.heading}
               initialPitch={inventoryStreetViewEvidence?.pitch}
               loading={streetViewCheckPending}
@@ -830,6 +847,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           assetBatchState={assetBatchState}
           currentLocation={currentLocation}
           inventoryCategory={inventoryCategory}
+          inventoryModelProvider={inventoryModelProvider}
           inventoryCounts={inventoryCounts}
           inventoryDetail={inventoryDetail}
           inventoryDetailState={inventoryDetailState}
@@ -844,6 +862,15 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           onAnalyzeCurrentLocation={handleAnalyzeCurrentLocation}
           onRetryAssetBatch={handleRetryAssetBatch}
           onStartAssetBatch={handleStartAssetBatch}
+          onReviewEvidence={handleInventoryObservationSelect}
+          onAreaInventoryScope={setAreaInventoryScope}
+          inventoryScopeLabel={areaInventoryScope?.label}
+          onIdentityReviewed={() => {
+            setInventoryRefreshRevision((revision) => revision + 1)
+            if (assetBatch) void fetchUrbanAssetStreetBatch(assetBatch.run_id).then((progress) => {
+              setAssetBatch((current) => current?.run_id === progress.run_id ? progress : current)
+            }).catch(() => setAssetBatchError('Review saved; reload batch progress to refresh unique counts.'))
+          }}
           onInventoryCategoryChange={handleInventoryCategoryChange}
           onResolvedStreetChange={handleResolvedStreetChange}
           onToggleRoadSelection={toggleRoadSelection}

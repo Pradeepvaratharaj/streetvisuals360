@@ -10,8 +10,9 @@ class StreetBatchContract(BaseModel):
 class StreetBatchScheduleRequest(StreetBatchContract):
     street_id: str = Field(min_length=1, max_length=120)
     confidence_threshold: float = Field(default=0.25, gt=0, le=1)
-    max_views_per_panorama: int = Field(default=2, ge=1, le=4)
+    max_views_per_panorama: int = Field(default=4, ge=1, le=4)
     requested_query: str | None = Field(default=None, max_length=2000)
+    confirm_billable_inference: Literal[True]
 
 
 class StreetBatchRetryRequest(StreetBatchContract):
@@ -41,6 +42,7 @@ class StreetBatchProgress(StreetBatchContract):
     processed_viewpoints: int = Field(ge=0)
     raw_detection_count: int = Field(ge=0)
     raw_detection_counts_by_class: dict[str, int]
+    raw_detection_counts_by_model: dict[str, dict[str, int]]
     verified_unique_asset_count: int = Field(ge=0)
     verified_unique_asset_counts_by_class: dict[str, int]
     unique_asset_count_basis: Literal["human_verified_canonical_objects"] = (

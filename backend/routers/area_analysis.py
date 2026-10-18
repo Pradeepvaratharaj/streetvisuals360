@@ -1,0 +1,107 @@
+from typing import Literal
+
+import psycopg
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Path, Request
+from pydantic import BaseModel, Field
+
+from services.analysis_session_service import (AnalysisSessionSettings, MUTATION_LIMITER,
+    require_analysis_session, require_csrf, require_analysis_run_access, audit_analysis_event)
+from services.authorized_imagery_service import GoogleStreetViewAdapterSettings
+from services.street_batch_analysis_service import load_configured_google_authorization, StreetBatchModel, StreetBatchConfigurationError
+from services.urban_asset_inference_service import UrbanAssetInferenceError, inference_is_enabled, get_urban_asset_inference_service
+from services.nova_lite_inference_service import get_nova_lite_inference_service
+from services.area_batch_analysis_service import (AreaBatchError, plan_area_batch, public_plan,
+    schedule_area_batch, area_batch_progress, pause_area_batch, execute_area_batch)
+
+router = APIRouter(prefix='/intelligence/urban-assets/area-batches', tags=['urban-asset-area-analysis'])
+
+
+class AreaStart(BaseModel):
+    plan_id: str = Field(pattern=r'^[0-9a-f]{64}$')
+    approved_image_budget: int = Field(ge=0, le=100000)
+    confirm_billable_requests: Literal[True]
+
+
+class AreaControl(BaseModel):
+    paused: bool
+
+
+def require_live_configuration():
+    settings = GoogleStreetViewAdapterSettings.from_environment()
+    if not settings.enabled or not settings.allow_image_retrieval or not settings.api_key:
+        raise HTTPException(status_code=503, detail='Live imagery retrieval is disabled or not configured')
+    if not inference_is_enabled():
+        raise HTTPException(status_code=503, detail='Urban asset inference is disabled')
+    # Verify/load the trusted cached model BEFORE a billable image can be fetched.
+    try:
+        get_urban_asset_inference_service().get_model()
+        get_nova_lite_inference_service().validate_configuration()
+    except UrbanAssetInferenceError as error:
+        raise HTTPException(status_code=503, detail='Approved inference model is unavailable') from error
+
+
+@router.get('/preview')
+def preview_area(request: Request):
+    require_analysis_session(request)
+    try:
+        plan = public_plan(plan_area_batch(load_configured_google_authorization(), StreetBatchModel.from_environment()))
+        settings = GoogleStreetViewAdapterSettings.from_environment()
+        plan['live_retrieval_enabled'] = bool(settings.enabled and settings.allow_image_retrieval and settings.api_key)
+        return plan
+    except (AreaBatchError, StreetBatchConfigurationError, UrbanAssetInferenceError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except (psycopg.Error, OSError, ValueError) as error:
+        raise HTTPException(status_code=503, detail='Area preview is unavailable') from error
+
+
+@router.post('')
+def start_area(payload: AreaStart, request: Request, background: BackgroundTasks):
+    session = require_analysis_session(request)
+    require_csrf(request, session)
+    require_live_configuration()
+    try:
+        with MUTATION_LIMITER.acquire(session, AnalysisSessionSettings.from_environment()):
+            result = schedule_area_batch(load_configured_google_authorization(), StreetBatchModel.from_environment(),
+                session.user_id, payload.plan_id, payload.approved_image_budget)
+        background.add_task(execute_area_batch, result['run_id'])
+        audit_analysis_event('area_started', session, run_id=result['run_id'])
+        return result
+    except (AreaBatchError, StreetBatchConfigurationError, UrbanAssetInferenceError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except (psycopg.Error, OSError, ValueError) as error:
+        raise HTTPException(status_code=503, detail='Area scheduling is unavailable') from error
+
+
+@router.get('/{run_id}')
+def area_progress(request: Request, run_id: int = Path(ge=1)):
+    session = require_analysis_session(request)
+    require_analysis_run_access(run_id, session)
+    try:
+        return area_batch_progress(run_id)
+    except AreaBatchError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except (psycopg.Error, OSError) as error:
+        raise HTTPException(status_code=503, detail='Area progress is unavailable') from error
+
+
+@router.post('/{run_id}/control')
+def control_area(payload: AreaControl, request: Request, background: BackgroundTasks, run_id: int = Path(ge=1)):
+    session = require_analysis_session(request)
+    require_csrf(request, session)
+    require_analysis_run_access(run_id, session)
+    if not payload.paused:
+        require_live_configuration()
+    try:
+        with MUTATION_LIMITER.acquire(session, AnalysisSessionSettings.from_environment()):
+            area_batch_progress(run_id)  # Validate type before mutation.
+            if not payload.paused:
+                load_configured_google_authorization()
+            pause_area_batch(run_id, payload.paused)
+        if not payload.paused:
+            background.add_task(execute_area_batch, run_id)
+        audit_analysis_event('area_paused' if payload.paused else 'area_resumed', session, run_id=run_id)
+        return {'run_id':run_id,'paused':payload.paused}
+    except (AreaBatchError, StreetBatchConfigurationError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except (psycopg.Error, OSError) as error:
+        raise HTTPException(status_code=503, detail='Area control is unavailable') from error

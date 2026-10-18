@@ -196,7 +196,7 @@ def claim_analysis_run_access(run_id: int, session: AnalysisSession) -> None:
                 """
                 UPDATE analysis_runs
                 SET processing_metadata=processing_metadata || jsonb_build_object(
-                        'requested_by_user_id', %s,
+                        'requested_by_user_id', %s::text,
                         'authentication_method', 'signed_session'
                     ),
                     updated_at=NOW()

@@ -84,6 +84,36 @@ class DeterministicInference:
         }
 
 
+class DeterministicNovaLiteInference:
+    def __init__(self, image_bytes):
+        self.image_bytes = image_bytes
+        self.calls = 0
+
+    def infer(self, image_bytes, content_type, confidence_threshold):
+        self.calls += 1
+        if image_bytes != self.image_bytes or content_type != "image/png":
+            raise AssertionError("Nova Lite input did not match the authorized fixture")
+        return {
+            "status": "success",
+            "persisted": False,
+            "model": {
+                "name": "nova-lite-urban-assets",
+                "version": "apac.amazon.nova-lite-v1:0",
+                "provider": "amazon-bedrock",
+                "artifact_sha256": None,
+            },
+            "image": {
+                "sha256": hashlib.sha256(image_bytes).hexdigest(),
+                "width": 64,
+                "height": 32,
+                "format": "PNG",
+            },
+            "detections": [],
+            "timings_ms": {"inference": 0},
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }
+
+
 @unittest.skipUnless(
     os.getenv(TEST_DATABASE_ENV) == EXPECTED_TEST_DATABASE,
     "Requires explicit isolated scheduler PostGIS test database",
@@ -178,6 +208,33 @@ class UrbanAssetPipelineIntegrationTests(unittest.TestCase):
                     """
                 )
                 self.run_id = cursor.fetchone()[0]
+                cursor.execute(
+                    """
+                    INSERT INTO analysis_run_models (
+                        run_id, model_id, model_role, inference_metadata
+                    ) VALUES (%s, %s, 'primary', '{}'::jsonb)
+                    """,
+                    (self.run_id, self.model_id),
+                )
+                cursor.execute(
+                    """
+                    INSERT INTO ai_models (
+                        model_name, model_version, provider, model_type, metadata
+                    ) VALUES (
+                        'nova-lite-urban-assets', 'apac.amazon.nova-lite-v1:0',
+                        'amazon-bedrock', 'object_detection', '{}'::jsonb
+                    ) RETURNING model_id
+                    """
+                )
+                nova_model_id = cursor.fetchone()[0]
+                cursor.execute(
+                    """
+                    INSERT INTO analysis_run_models (
+                        run_id, model_id, model_role, inference_metadata
+                    ) VALUES (%s, %s, 'comparison', '{}'::jsonb)
+                    """,
+                    (self.run_id, nova_model_id),
+                )
 
     def tearDown(self):
         clear_scheduler_test_data()
@@ -276,11 +333,13 @@ class UrbanAssetPipelineIntegrationTests(unittest.TestCase):
         inference = DeterministicInference(
             detections, model_sha=model_sha, image_bytes=fixture.pixels
         )
+        nova_inference = DeterministicNovaLiteInference(fixture.pixels)
         worker = UrbanAssetBatchWorker(
             f"pipeline-worker-{uuid4().hex}",
             adapter,
             connection_factory=scheduler_test_connection,
             inference_service_factory=lambda: inference,
+            nova_lite_service_factory=lambda: nova_inference,
             lease_seconds=30,
         )
         return worker, adapter, inference
@@ -400,6 +459,7 @@ class UrbanAssetPipelineIntegrationTests(unittest.TestCase):
         inference = DeterministicInference(
             [self.detection()], image_bytes=fixture.pixels
         )
+        nova_inference = DeterministicNovaLiteInference(fixture.pixels)
 
         def run(worker_number):
             return UrbanAssetBatchWorker(
@@ -407,6 +467,7 @@ class UrbanAssetPipelineIntegrationTests(unittest.TestCase):
                 adapter,
                 connection_factory=scheduler_test_connection,
                 inference_service_factory=lambda: inference,
+                nova_lite_service_factory=lambda: nova_inference,
                 lease_seconds=30,
             ).run_one()
 

@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from 'react'
+import { assetSymbolDrawing } from '../services/assetSymbols'
 import SearchPanel from './SearchPanel'
+import AssetIdentityReview from './AssetIdentityReview'
 import PropertyMatchingPanel, { type PropertyResultFilter } from './PropertyMatchingPanel'
 import PreAiWorkspace from './PreAiWorkspace'
 import type {
@@ -13,6 +15,7 @@ import type {
   UrbanAssetCategoryCounts,
   UrbanAssetBatchProgress,
   UrbanAssetInventoryDetail,
+  UrbanAssetModelProvider,
   UrbanAssetType,
 } from '../services/api'
 import type {
@@ -88,12 +91,17 @@ type IntelligenceWorkspaceProps = {
   onAnalyzeCurrentLocation: () => Promise<void>
   onRetryAssetBatch: () => void
   onStartAssetBatch: () => void
+  onReviewEvidence: (id: number) => void
+  onIdentityReviewed: () => void
+  onAreaInventoryScope: (scope: { streetId: string | null; label: string } | null) => void
+  inventoryScopeLabel?: string
   onResolvedStreetChange: (
     street: ResolvedStreet | null,
     preparation?: StreetPreparation | null,
   ) => void
   onObservationsChange: (observations: PreAiObservation[]) => void
   inventoryCategory: UrbanAssetType | null
+  inventoryModelProvider: UrbanAssetModelProvider
   inventoryCounts: UrbanAssetCategoryCounts
   inventoryDetail: UrbanAssetInventoryDetail | null
   inventoryDetailState: 'idle' | 'loading' | 'ready' | 'error'
@@ -143,6 +151,12 @@ const satelliteCategories: Array<{ id: VisualKind; label: string; description: s
 ]
 
 function VisualIcon({ kind }: { kind: VisualKind }) {
+  const assetKinds: Partial<Record<VisualKind, UrbanAssetType>> = {
+    'traffic-signal': 'road_sign', 'electric-pole': 'electric_pole',
+    streetlight: 'street_light', dustbin: 'dustbin', signboard: 'street_board',
+  }
+  const assetType = assetKinds[kind]
+  if (assetType) return <svg viewBox="0 0 48 48" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" dangerouslySetInnerHTML={{ __html: assetSymbolDrawing[assetType] }} />
   const common = {
     fill: 'none',
     stroke: 'currentColor',
@@ -279,6 +293,11 @@ function UrbanAssetBatchPanel({
   onStart: () => void
   state: AssetBatchLoadState
 }) {
+  const [approvedStreetId, setApprovedStreetId] = useState<string | null>(null)
+  const billableInferenceApproved = Boolean(
+    analysisStreet && approvedStreetId === analysisStreet.street_id,
+  )
+
   const statusLabel = batch?.status === 'partial'
     ? 'Partially completed'
     : batch?.status
@@ -309,6 +328,19 @@ function UrbanAssetBatchPanel({
             : 'No street-level asset analysis is selected.'}
         </p>
       )}
+      {!batch && <>
+        <p>Four directions per eligible panorama. Each retrieved image is analyzed by both YOLO and Nova Lite; image retrieval and Bedrock inference may incur separate charges. Review repeated detections before counting unique assets.</p>
+        <label>
+          <input
+            checked={billableInferenceApproved}
+            onChange={(event) => setApprovedStreetId(
+              event.target.checked ? analysisStreet?.street_id ?? null : null,
+            )}
+            type="checkbox"
+          />
+          I approve the billable image-retrieval and Nova Lite inference requests for this street.
+        </label>
+      </>}
 
       {batch && (
         <>
@@ -319,8 +351,15 @@ function UrbanAssetBatchPanel({
             <div><span>Verified unique assets</span><strong>{batch.verified_unique_asset_count}</strong></div>
           </div>
           <p className="urban-asset-batch__explanation">
-            Raw detections are model results from individual views. Verified unique assets count only human-verified canonical physical assets; separate views are not assumed to be separate assets.
+            Raw detections are model results from individual views, with YOLO and Nova Lite counted separately below. Verified unique assets count only human-verified canonical physical assets; separate views are not assumed to be separate assets.
           </p>
+          <ul aria-label="Detections by model">
+            {Object.entries(batch.raw_detection_counts_by_model).map(([model, counts]) => (
+              <li key={model}>
+                {model.includes('nova-lite') ? 'Nova Lite' : model.includes('yolo') ? 'YOLO' : model}: {Object.values(counts).reduce((sum, count) => sum + count, 0)} detections
+              </li>
+            ))}
+          </ul>
           <div className="urban-asset-batch__counts" aria-label="Batch detection counts by asset class">
             {assetCategories.map((item) => (
               <div key={item.assetType}>
@@ -354,7 +393,7 @@ function UrbanAssetBatchPanel({
       {error && <p className="urban-asset-batch__error">{error}</p>}
       <div className="urban-asset-batch__actions">
         {!batch && (
-          <button disabled={!analysisStreet || state === 'starting'} onClick={onStart} type="button">
+          <button disabled={!analysisStreet || !billableInferenceApproved || state === 'starting'} onClick={onStart} type="button">
             {state === 'starting' ? 'Starting…' : 'Start Asset Analysis'}
           </button>
         )}
@@ -375,8 +414,10 @@ function UrbanAssetInventoryPanel({
   detailState,
   error,
   evidenceNotice,
+  modelProvider,
   state,
   total,
+  scopeLabel,
 }: {
   analysisStreet: ResolvedStreet | null
   category: UrbanAssetType | null
@@ -385,20 +426,22 @@ function UrbanAssetInventoryPanel({
   detailState: 'idle' | 'loading' | 'ready' | 'error'
   error: string
   evidenceNotice: string
+  modelProvider: UrbanAssetModelProvider
   state: 'idle' | 'loading' | 'ready' | 'error'
   total: number
+  scopeLabel?: string
 }) {
   const selectedLabel = assetCategories.find((item) => item.assetType === category)?.label
   return (
     <section className="urban-asset-inventory" aria-live="polite">
       <header>
         <div>
-          <span>Saved Urban Asset Inventory</span>
-          <small>{analysisStreet
+          <span>Saved {modelProvider === 'amazon-bedrock' ? 'Nova Lite' : 'YOLO'} Inventory</span>
+          <small>{scopeLabel ?? (analysisStreet
             ? `Analysis Street: ${analysisStreet.display_name}`
-            : 'Official study area'}</small>
+            : 'Official study area')}</small>
         </div>
-        <b>{category ? `${total} ${selectedLabel ?? 'assets'}` : `${total} total`}</b>
+        <b>{category ? `${counts[category]} ${selectedLabel ?? 'assets'}` : `${Object.values(counts).reduce((sum, count) => sum + count, 0)} total`}</b>
       </header>
       <div className="urban-asset-counts" aria-label="Saved urban asset counts">
         {assetCategories.map((item) => (
@@ -408,6 +451,7 @@ function UrbanAssetInventoryPanel({
           </div>
         ))}
       </div>
+      <p>Saved detections may include repeated sightings. Symbols use verified asset positions when available; otherwise they show camera sighting locations.</p>
 
       {state === 'loading' && (
         <EmptyState title="Loading saved urban asset observations..." text="The inventory is being read without running model inference." />
@@ -417,10 +461,10 @@ function UrbanAssetInventoryPanel({
       )}
       {state === 'ready' && (!category || total === 0) && (
         <EmptyState
-          title="No analyzed urban asset observations are available for this selection."
+          title={category ? 'No saved detections are available for this selection.' : 'Select an asset category to show its symbols on the map.'}
           text={category
-            ? 'No saved observations match this asset category and street scope.'
-            : 'Select an asset category to display saved observations on the map.'}
+            ? 'Only saved detection results are displayed.'
+            : 'Click a symbol to inspect its saved evidence.'}
         />
       )}
       {state === 'ready' && category && total > 0 && detailState === 'idle' && (
@@ -640,6 +684,7 @@ function UrbanModule({
   assetBatchError,
   assetBatchState,
   inventoryCategory,
+  inventoryModelProvider,
   inventoryCounts,
   inventoryDetail,
   inventoryDetailState,
@@ -659,6 +704,9 @@ function UrbanModule({
   onInventoryCategoryChange,
   onRetryAssetBatch,
   onStartAssetBatch,
+  onReviewEvidence,
+  onIdentityReviewed,
+  inventoryScopeLabel,
   onToggleRoadSelection,
 }: Omit<
   IntelligenceWorkspaceProps,
@@ -700,6 +748,7 @@ function UrbanModule({
       />
 
       <section className="visual-analysis-section">
+        {assetBatch && !['pending', 'running'].includes(assetBatch.status) && <AssetIdentityReview key={assetBatch.run_id} runId={assetBatch.run_id} onEvidence={onReviewEvidence} onReviewed={onIdentityReviewed} />}
         <h2>Street assets</h2>
         <div className="visual-card-grid compact-five-grid">
           {assetCategories.map((category) => (
@@ -720,8 +769,10 @@ function UrbanModule({
       </section>
 
       <UrbanAssetInventoryPanel
+        scopeLabel={inventoryScopeLabel}
         analysisStreet={analysisStreet}
         category={inventoryCategory}
+        modelProvider={inventoryModelProvider}
         counts={inventoryCounts}
         detail={inventoryDetail}
         detailState={inventoryDetailState}
@@ -935,9 +986,14 @@ function IntelligenceWorkspace({
   onAnalyzeCurrentLocation,
   onRetryAssetBatch,
   onStartAssetBatch,
+  onReviewEvidence,
+  onIdentityReviewed,
+  onAreaInventoryScope,
+  inventoryScopeLabel,
   onResolvedStreetChange,
   onObservationsChange,
   inventoryCategory,
+  inventoryModelProvider,
   inventoryCounts,
   inventoryDetail,
   inventoryDetailState,
@@ -1018,6 +1074,7 @@ function IntelligenceWorkspace({
             assetBatchError={assetBatchError}
             assetBatchState={assetBatchState}
             inventoryCategory={inventoryCategory}
+            inventoryModelProvider={inventoryModelProvider}
             inventoryCounts={inventoryCounts}
             inventoryDetail={inventoryDetail}
             inventoryDetailState={inventoryDetailState}
@@ -1032,6 +1089,10 @@ function IntelligenceWorkspace({
             onInventoryCategoryChange={onInventoryCategoryChange}
             onRetryAssetBatch={onRetryAssetBatch}
             onStartAssetBatch={onStartAssetBatch}
+            onReviewEvidence={onReviewEvidence}
+            onIdentityReviewed={onIdentityReviewed}
+            onAreaInventoryScope={onAreaInventoryScope}
+            inventoryScopeLabel={inventoryScopeLabel}
             selectedRoad={selectedRoad}
             selectionNotice={selectionNotice}
             selectionPending={selectionPending}

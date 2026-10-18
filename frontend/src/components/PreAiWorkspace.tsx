@@ -229,7 +229,7 @@ function PreAiWorkspace({
         <div className="resolved-street-card">
           <span>{analysisStreet ? 'Analysis street' : 'Current location'}</span>
           <div className="resolved-street-card__title-row">
-            <strong>{activeAddress?.street_name || analysisStreet?.display_name || 'Unnamed road'}</strong>
+            <strong>{analysisStreet?.display_name || activeAddress?.street_name || 'Unnamed road'}</strong>
             <div className="resolved-street-card__coordinate">
               <span>{analysisStreet && analysisStreetViewLocation
                 ? 'Current Street View location'

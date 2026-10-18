@@ -191,6 +191,36 @@ class GoogleStreetViewAdapterTests(unittest.TestCase):
             granted = enabled.require_image_retrieval_permission(self.request())
             self.assertEqual(granted.reference, "AUTH-DOC-1")
 
+    def test_existing_stricter_quota_is_reused_when_authorization_limit_increases(self):
+        adapter = GoogleStreetViewStaticApiAdapter(
+            quota_connection_factory=lambda: None
+        )
+        grant = authorization(
+            GOOGLE_STATIC_PROVIDER, "AUTH-DOC-1", maximum_images=20
+        )
+        quota = SimpleNamespace(
+            maximum_image_count=10,
+            authorization_expires_at=None,
+        )
+        retrieval = SimpleNamespace(retrieval_id=1, retrieval_status="reserved")
+        with (
+            patch(
+                "services.authorized_imagery_service.get_quota_status",
+                return_value=quota,
+            ),
+            patch(
+                "services.authorized_imagery_service.register_authorization_quota"
+            ) as register,
+            patch(
+                "services.authorized_imagery_service.reserve_image_request",
+                return_value=(retrieval, True),
+            ) as reserve,
+        ):
+            result = adapter._reserve_retrieval(self.request(), grant)
+        self.assertEqual(result.retrieval_id, retrieval.retrieval_id)
+        register.assert_not_called()
+        reserve.assert_called_once()
+
     def test_authorized_configuration_builds_safe_ready_preflight(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "authorization.json"

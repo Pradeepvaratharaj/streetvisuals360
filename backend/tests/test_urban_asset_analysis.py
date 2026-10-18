@@ -32,6 +32,7 @@ from services.urban_asset_analysis_service import (
     ingest_completed_analysis_job,
     validate_authorized_image_for_job,
 )
+from services.urban_asset_inference_service import UrbanAssetInferenceError
 
 
 MODEL_SHA = "35344c03e2598c5b6c10e4378931929c9db702bc7aa415e3f63f663f2bbc0b90"
@@ -137,6 +138,28 @@ def inference_result(detections=None):
     }
 
 
+def nova_lite_result(image):
+    return {
+        "status": "success",
+        "persisted": False,
+        "model": {
+            "name": "nova-lite-urban-assets",
+            "version": "apac.amazon.nova-lite-v1:0",
+            "provider": "amazon-bedrock",
+            "artifact_sha256": None,
+        },
+        "image": {
+            "sha256": hashlib.sha256(image.pixels).hexdigest(),
+            "width": image.width,
+            "height": image.height,
+            "format": "JPEG",
+        },
+        "detections": [],
+        "timings_ms": {"inference": 0},
+        "usage": {"input_tokens": 1, "output_tokens": 1},
+    }
+
+
 class StaticAdapter(AuthorizedImageryAdapter):
     def __init__(self, image):
         self.image = image
@@ -167,6 +190,8 @@ class RecordingCursor:
             raise RuntimeError("simulated database failure")
         if compact.startswith("SELECT job.job_id") and self.lease_available:
             self.results.append((20, "urban", "yolo11m_v1"))
+        elif compact.startswith("SELECT model.model_id"):
+            self.results.append((12,))
         elif compact.startswith("INSERT INTO ai_observations"):
             self.results.append((100 + len(self.results),))
         elif compact.startswith("UPDATE urban_asset_analysis_jobs"):
@@ -368,6 +393,22 @@ class UrbanAssetTransactionalIngestionTests(unittest.TestCase):
         self.assertFalse(any("INSERT INTO ai_observations" in sql for sql, _ in cursor.executions))
         self.assertTrue(any("status = 'completed'" in sql for sql, _ in cursor.executions))
 
+    def test_nova_only_result_is_persisted_without_yolo_result(self):
+        cursor = RecordingCursor()
+        connection = RecordingConnection(cursor)
+        image = authorized_image()
+        ids = ingest_completed_analysis_job(
+            job_claim(),
+            image,
+            None,
+            additional_inference_results=[nova_lite_result(image)],
+            connection_factory=lambda: connection,
+        )
+        self.assertEqual(ids, [])
+        self.assertTrue(any("SELECT model.model_id" in sql for sql, _ in cursor.executions))
+        self.assertTrue(any("status = 'completed'" in sql for sql, _ in cursor.executions))
+        self.assertFalse(any("INSERT INTO ai_observations" in sql for sql, _ in cursor.executions))
+
     def test_failure_rolls_back_before_job_completion(self):
         cursor = RecordingCursor(fail_on="INSERT INTO observation_evidence")
         connection = RecordingConnection(cursor)
@@ -410,6 +451,9 @@ class UrbanAssetBatchWorkerTests(unittest.TestCase):
         inference = SimpleNamespace(
             infer=Mock(return_value=inference_result())
         )
+        nova_inference = SimpleNamespace(
+            infer=Mock(return_value=nova_lite_result(adapter.image))
+        )
         with (
             patch(
                 "services.urban_asset_analysis_service.claim_next_analysis_job",
@@ -424,10 +468,50 @@ class UrbanAssetBatchWorkerTests(unittest.TestCase):
                 "worker-1", adapter,
                 connection_factory=Mock(),
                 inference_service_factory=lambda: inference,
+                nova_lite_service_factory=lambda: nova_inference,
             ).run_one()
         self.assertEqual(result, BatchWorkerResult(status="completed", job_id=20))
         inference.infer.assert_called_once()
+        nova_inference.infer.assert_called_once()
         ingest.assert_called_once()
+        self.assertEqual(
+            ingest.call_args.kwargs["additional_inference_results"][0]["model"]["provider"],
+            "amazon-bedrock",
+        )
+
+    def test_nova_only_worker_never_loads_or_runs_yolo(self):
+        claim = job_claim()
+        adapter = StaticAdapter(authorized_image())
+        inference_factory = Mock()
+        nova_inference = SimpleNamespace(
+            infer=Mock(return_value=nova_lite_result(adapter.image))
+        )
+        with (
+            patch(
+                "services.urban_asset_analysis_service.claim_next_analysis_job",
+                return_value=claim,
+            ),
+            patch(
+                "services.urban_asset_analysis_service.ingest_completed_analysis_job",
+                return_value=[],
+            ) as ingest,
+        ):
+            result = UrbanAssetBatchWorker(
+                "nova-only-worker",
+                adapter,
+                connection_factory=Mock(),
+                inference_service_factory=inference_factory,
+                nova_lite_service_factory=lambda: nova_inference,
+                nova_only=True,
+            ).run_one()
+        self.assertEqual(result, BatchWorkerResult(status="completed", job_id=20))
+        inference_factory.assert_not_called()
+        nova_inference.infer.assert_called_once()
+        self.assertIsNone(ingest.call_args.args[2])
+        self.assertEqual(
+            ingest.call_args.kwargs["additional_inference_results"][0]["model"]["provider"],
+            "amazon-bedrock",
+        )
 
     def test_permission_failure_skips_without_inference(self):
         claim = job_claim()
@@ -453,6 +537,37 @@ class UrbanAssetBatchWorkerTests(unittest.TestCase):
         self.assertEqual(result.reason_code, "imagery_authorization_rejected")
         inference_factory.assert_not_called()
         skipped.assert_called_once()
+
+    def test_nova_failure_fails_job_instead_of_returning_yolo_only_success(self):
+        claim = job_claim()
+        adapter = StaticAdapter(authorized_image())
+        inference = SimpleNamespace(infer=Mock(return_value=inference_result()))
+        nova_inference = SimpleNamespace(
+            infer=Mock(side_effect=UrbanAssetInferenceError("Nova request failed"))
+        )
+        with (
+            patch(
+                "services.urban_asset_analysis_service.claim_next_analysis_job",
+                return_value=claim,
+            ),
+            patch(
+                "services.urban_asset_analysis_service.mark_analysis_job_failed"
+            ) as mark_failed,
+        ):
+            result = UrbanAssetBatchWorker(
+                "worker-1",
+                adapter,
+                connection_factory=Mock(),
+                inference_service_factory=lambda: inference,
+                nova_lite_service_factory=lambda: nova_inference,
+            ).run_one()
+        self.assertEqual(
+            result,
+            BatchWorkerResult(
+                status="failed", job_id=claim.job_id, reason_code="inference_failure"
+            ),
+        )
+        mark_failed.assert_called_once()
 
 if __name__ == "__main__":
     unittest.main()

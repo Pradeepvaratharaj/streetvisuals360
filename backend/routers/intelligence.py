@@ -1,4 +1,6 @@
 import psycopg
+from typing import Literal
+
 from fastapi import APIRouter, HTTPException, Path, Query, Request
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
@@ -50,6 +52,7 @@ from services.urban_asset_inference_service import (
     infer_single_authorized_image,
     inference_is_enabled,
 )
+from services.nova_lite_inference_service import get_nova_lite_inference_service
 from services.authorized_imagery_service import (
     AuthorizedImageryError,
     GoogleStreetViewStaticApiAdapter,
@@ -78,8 +81,45 @@ from services.analysis_session_service import (
     require_analysis_session,
     require_csrf,
 )
+from services.asset_identity_review_service import review_queue, confirm_asset_identity
 
 router = APIRouter(prefix="/intelligence", tags=["pre-ai-intelligence"])
+
+class AssetIdentityReview(BaseModel):
+    observation_ids: list[int] = Field(min_length=1, max_length=200)
+    existing_asset_id: int | None = Field(default=None, ge=1)
+    notes: str = Field(min_length=1, max_length=1000)
+    return_to_review: bool = False
+
+
+@router.get("/urban-assets/street-batches/{run_id}/identity-review")
+def asset_identity_review_queue(request: Request, run_id: int = Path(ge=1), offset: int = Query(default=0, ge=0)):
+    session = require_analysis_session(request)
+    require_analysis_run_access(run_id, session)
+    try:
+        return review_queue(run_id, offset=offset)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except (psycopg.Error, OSError) as error:
+        raise HTTPException(status_code=503, detail="Asset review is unavailable") from error
+
+
+@router.post("/urban-assets/street-batches/{run_id}/identity-review")
+def asset_identity_review(payload: AssetIdentityReview, request: Request, run_id: int = Path(ge=1)):
+    session = require_analysis_session(request)
+    require_csrf(request, session)
+    require_analysis_run_access(run_id, session)
+    try:
+        with MUTATION_LIMITER.acquire(session, AnalysisSessionSettings.from_environment()):
+            result = confirm_asset_identity(run_id, payload.observation_ids, session.user_id,
+                                            payload.notes, payload.existing_asset_id,
+                                            return_to_review=payload.return_to_review)
+        audit_analysis_event("asset_identity_reviewed", session, run_id=run_id, asset_id=result["asset_id"])
+        return result
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except (psycopg.Error, OSError) as error:
+        raise HTTPException(status_code=503, detail="Asset review could not be saved") from error
 
 
 class QueryRequest(BaseModel):
@@ -239,6 +279,7 @@ def create_urban_asset_street_batch(payload: StreetBatchScheduleRequest, request
             detail="Live Street View imagery retrieval is disabled",
         )
     try:
+        get_nova_lite_inference_service().validate_configuration()
         with MUTATION_LIMITER.acquire(session, settings):
             authorization = load_configured_google_authorization()
             model = StreetBatchModel.from_environment()
@@ -327,7 +368,9 @@ def retry_urban_asset_street_batch(
     tags=["urban-asset-inventory"],
 )
 def urban_asset_observations(
+    verified_unique: bool = Query(default=False),
     asset_type: SupportedUrbanAssetType | None = Query(default=None),
+    model_provider: Literal["ultralytics", "amazon-bedrock"] | None = Query(default=None),
     street_id: str | None = Query(default=None, max_length=120),
     road_id: int | None = Query(default=None, ge=1),
     west: float | None = Query(default=None, ge=-180, le=180),
@@ -340,7 +383,9 @@ def urban_asset_observations(
 ):
     try:
         return list_urban_asset_observations(
+            verified_unique=verified_unique,
             asset_type=asset_type,
+            model_provider=model_provider,
             street_id=street_id,
             road_id=road_id,
             west=west,
@@ -365,6 +410,8 @@ def urban_asset_observations(
     tags=["urban-asset-inventory"],
 )
 def urban_asset_counts(
+    verified_unique: bool = Query(default=False),
+    model_provider: Literal["ultralytics", "amazon-bedrock"] | None = Query(default=None),
     street_id: str | None = Query(default=None, max_length=120),
     road_id: int | None = Query(default=None, ge=1),
     west: float | None = Query(default=None, ge=-180, le=180),
@@ -375,6 +422,8 @@ def urban_asset_counts(
 ):
     try:
         return count_urban_asset_observations(
+            verified_unique=verified_unique,
+            model_provider=model_provider,
             street_id=street_id,
             road_id=road_id,
             west=west,

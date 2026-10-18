@@ -2,11 +2,12 @@ import os
 import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
 from main import app
+from services.analysis_session_service import AnalysisSession, claim_analysis_run_access
 from services.street_batch_analysis_service import StreetBatchQuotaError
 
 
@@ -37,6 +38,7 @@ def batch_response():
         "processed_viewpoints": 0,
         "raw_detection_count": 0,
         "raw_detection_counts_by_class": {},
+        "raw_detection_counts_by_model": {},
         "verified_unique_asset_count": 0,
         "verified_unique_asset_counts_by_class": {},
         "unique_asset_count_basis": "human_verified_canonical_objects",
@@ -72,7 +74,11 @@ class AnalysisSessionRouteTests(unittest.TestCase):
 
     @staticmethod
     def payload():
-        return {"street_id": "secure-street", "confidence_threshold": 0.25}
+        return {
+            "street_id": "secure-street",
+            "confidence_threshold": 0.25,
+            "confirm_billable_inference": True,
+        }
 
     def route_patches(self, schedule_result=None):
         return (
@@ -102,6 +108,20 @@ class AnalysisSessionRouteTests(unittest.TestCase):
         )
         self.assertEqual(response.status_code, 403)
         self.assertEqual(response.json()["detail"], "CSRF validation failed")
+
+    def test_billable_dual_model_inference_requires_explicit_confirmation(self):
+        csrf = self.create_session()
+        with patch("routers.intelligence.schedule_street_batch") as schedule:
+            response = self.client.post(
+                "/intelligence/urban-assets/street-batches",
+                json={"street_id": "secure-street"},
+                headers={
+                    "Origin": "http://localhost:5173",
+                    "X-SV360-CSRF-Token": csrf,
+                },
+            )
+        self.assertEqual(response.status_code, 422)
+        schedule.assert_not_called()
 
     def test_authorized_mocked_batch_start(self):
         csrf = self.create_session()
@@ -182,6 +202,30 @@ class AnalysisSessionRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         access.assert_called_once()
         self.assertEqual(retry.call_args.kwargs["approved_by"], "local-development-user")
+
+
+class AnalysisRunAccessTests(unittest.TestCase):
+    def test_claim_casts_user_id_for_jsonb_update(self):
+        connection = MagicMock()
+        cursor = connection.cursor.return_value.__enter__.return_value
+        cursor.fetchone.return_value = (None,)
+        connection_context = MagicMock()
+        connection_context.__enter__.return_value = connection
+        session = AnalysisSession(
+            session_id="test-session",
+            user_id="local-development-user",
+            csrf_token="test-csrf",
+            expires_at=9_999_999_999,
+        )
+
+        with patch(
+            "services.analysis_session_service.get_database_connection",
+            return_value=connection_context,
+        ):
+            claim_analysis_run_access(71, session)
+
+        update_sql = cursor.execute.call_args_list[1].args[0]
+        self.assertIn("'requested_by_user_id', %s::text", update_sql)
 
 
 if __name__ == "__main__":

@@ -80,6 +80,31 @@ class MockInference:
         }
 
 
+class MockNovaLiteInference:
+    def infer(self, image_bytes, content_type, confidence_threshold):
+        image = Image.open(io.BytesIO(image_bytes))
+        return {
+            "status": "success",
+            "persisted": False,
+            "model": {
+                "name": "nova-lite-urban-assets",
+                "version": "apac.amazon.nova-lite-v1:0",
+                "provider": "amazon-bedrock",
+                "artifact_sha256": None,
+            },
+            "image": {
+                "sha256": hashlib.sha256(image_bytes).hexdigest(),
+                "width": image.width,
+                "height": image.height,
+                "format": "PNG",
+            },
+            "confidence_threshold": confidence_threshold,
+            "detections": [],
+            "timings_ms": {"inference": 0},
+            "usage": {"input_tokens": 1, "output_tokens": 1},
+        }
+
+
 @unittest.skipUnless(
     os.getenv(TEST_DATABASE_ENV) == EXPECTED_TEST_DATABASE,
     "Requires explicit isolated scheduler PostGIS test database",
@@ -265,6 +290,41 @@ class StreetBatchAnalysisIntegrationTests(unittest.TestCase):
                 2,
             )
 
+    def test_expanded_batch_reuses_completed_views_and_their_observations(self):
+        original = self.schedule()
+        with scheduler_test_connection() as connection:
+            jobs = connection.execute(
+                'SELECT job_id,model_id FROM urban_asset_analysis_jobs ORDER BY job_id'
+            ).fetchall()
+            connection.execute("UPDATE urban_asset_analysis_jobs SET status='completed',completed_at=NOW()")
+            connection.execute("""
+                INSERT INTO ai_observations(run_id,intelligence_type,object_type,street_id,road_id,
+                    geom,confidence,model_id,review_status,metadata)
+                VALUES (%s,'urban','street_light',%s,%s,
+                    ST_SetSRID(ST_MakePoint(76.983,11.03),4326),.95,%s,'needs_review',
+                    jsonb_build_object('analysis_job_id',%s::bigint))
+            """, (original['run_id'],self.street_id,self.road_id,jobs[0][1],jobs[0][0]))
+        expanded = self.schedule(configuration=self.configuration(max_views_per_panorama=4))
+        self.assertEqual(expanded['total_viewpoints'],8)
+        self.assertEqual(expanded['completed_viewpoints'],2)
+        self.assertEqual(expanded['pending_viewpoints'],6)
+        self.assertEqual(expanded['raw_detection_count'],1)
+        from services.asset_identity_review_service import review_queue
+        self.assertEqual(len(review_queue(expanded['run_id'],connection_factory=scheduler_test_connection)['observations']),1)
+        repeated = self.schedule(configuration=self.configuration(max_views_per_panorama=4))
+        self.assertEqual(repeated['run_id'],expanded['run_id'])
+        with scheduler_test_connection() as connection:
+            self.assertEqual(connection.execute('SELECT count(*) FROM urban_asset_analysis_jobs').fetchone()[0],8)
+            self.assertEqual(connection.execute('SELECT analysis_run_id FROM urban_asset_analysis_jobs WHERE job_id=%s',(jobs[0][0],)).fetchone()[0],original['run_id'])
+            self.assertEqual(connection.execute('SELECT count(*) FROM imagery_retrieval_ledger').fetchone()[0],0)
+
+    def test_expansion_budgets_only_new_views_and_reuses_pending_jobs(self):
+        self.schedule()
+        with patch('services.street_batch_analysis_service._remaining_quota',return_value=6):
+            expanded=self.schedule(configuration=self.configuration(max_views_per_panorama=4))
+        self.assertEqual(expanded['pending_viewpoints'],8)
+        self.assertEqual(expanded['total_viewpoints'],8)
+
     def test_authorized_scope_exclusion_happens_before_scheduling(self):
         def scope_validator(location, authorization):
             del authorization
@@ -343,6 +403,10 @@ class StreetBatchAnalysisIntegrationTests(unittest.TestCase):
         self.assertEqual(progress["failed_viewpoints"], 1)
         self.assertEqual(progress["raw_detection_count"], 2)
         self.assertEqual(progress["raw_detection_counts_by_class"]["street_light"], 2)
+        self.assertEqual(
+            progress["raw_detection_counts_by_model"]["yolo11m-urban-assets"]["street_light"],
+            2,
+        )
         self.assertEqual(progress["verified_unique_asset_count"], 0)
         self.assertEqual(
             progress["duplicate_handling"],
@@ -381,6 +445,7 @@ class StreetBatchAnalysisIntegrationTests(unittest.TestCase):
             adapter,
             connection_factory=scheduler_test_connection,
             inference_service_factory=MockInference,
+            nova_lite_service_factory=MockNovaLiteInference,
             lease_seconds=30,
         )
 
@@ -394,6 +459,10 @@ class StreetBatchAnalysisIntegrationTests(unittest.TestCase):
         self.assertEqual(adapter.fetch.call_count, 1)
         self.assertEqual(progress["completed_viewpoints"], 1)
         self.assertEqual(progress["raw_detection_count"], 1)
+        self.assertEqual(
+            progress["raw_detection_counts_by_model"]["yolo11m-urban-assets"]["street_light"],
+            1,
+        )
         self.assertEqual(progress["verified_unique_asset_count"], 0)
         self.assertEqual(progress["status"], "running")
 

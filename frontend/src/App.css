@@ -1419,6 +1419,41 @@
 
 .map-layer-control .is-disabled { opacity: 0.52; }
 
+.map-model-control {
+  position: absolute;
+  z-index: 5;
+  top: 112px;
+  left: 52px;
+  border: 1px solid rgba(204, 216, 209, 0.94);
+  border-radius: 10px;
+  padding: 8px 10px;
+  display: grid;
+  gap: 6px;
+  color: #50635f;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: 0 8px 22px rgba(10, 41, 48, 0.1);
+  font-size: 0.62rem;
+}
+
+.map-model-control strong {
+  color: #31494d;
+  font-size: 0.64rem;
+}
+
+.map-model-control label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.map-model-control input {
+  width: 13px;
+  height: 13px;
+  margin: 0;
+  accent-color: var(--green);
+}
+
 .osm-data-attribution {
   margin: 0 0 5px 5px;
   border-radius: 3px;
@@ -1850,11 +1885,14 @@
 
 .map-streetview-window {
   position: absolute;
-  z-index: 6;
+  z-index: 20;
   left: 16px;
   bottom: 54px;
   width: clamp(280px, 34%, 390px);
+  min-height: 235px;
   min-width: 0;
+  isolation: isolate;
+  pointer-events: auto;
 }
 
 .road-layer-notice {
@@ -2213,10 +2251,13 @@
 
 .streetview-panel {
   position: relative;
-  min-height: 0;
+  width: 100%;
+  height: 235px;
+  min-height: 235px;
   margin: 0;
   border: 1px solid #c9d7d2;
   border-radius: 12px;
+  box-sizing: border-box;
   overflow: hidden;
   background: var(--navy);
   box-shadow: 0 14px 36px rgba(10, 41, 48, 0.2);
@@ -2259,9 +2300,23 @@
 }
 
 .streetview-panorama {
+  position: relative;
+  width: 100%;
   height: 195px;
+  min-height: 195px;
+  visibility: visible;
   background: #dfe7e2;
 }
+
+.streetview-panel:has(.streetview-detection-toolbar):not(.is-collapsed) { height: auto; }
+.streetview-viewport { position: relative; }
+.streetview-detection-overlay { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.streetview-detection-overlay polygon { fill: rgba(255, 210, 0, 0.08); stroke: #ffd200; stroke-width: 2; }
+.streetview-detection-overlay text { fill: #fff; stroke: #0a2930; stroke-width: 3; paint-order: stroke; font: bold 12px Arial, sans-serif; }
+.streetview-detection-toolbar { padding: 7px 10px; display: flex; flex-wrap: wrap; gap: 6px; color: #fff; font-size: 11px; }
+.streetview-detection-toolbar button { cursor: pointer; padding: 4px 7px; border-radius: 5px; }
+.streetview-panel.is-collapsed .streetview-viewport,
+.streetview-panel.is-collapsed .streetview-detection-toolbar { display: none; }
 
 .streetview-panel__state {
   position: absolute;
@@ -2306,6 +2361,11 @@
 
 .streetview-panel.is-collapsed {
   width: min(260px, 100%);
+  height: 38px;
+  min-height: 38px;
+}
+
+.map-streetview-window:has(.streetview-panel.is-collapsed) {
   min-height: 38px;
 }
 
@@ -3729,8 +3789,9 @@
   .map-toolbar__status > span:first-child { display: none; }
   .map-toolbar .demo-pill { display: none; }
   .map-layer-control { top: 12px; left: 12px; gap: 5px 9px; }
+  .map-model-control { top: 103px; left: 12px; }
   .study-area-legend {
-    top: 112px;
+    top: 178px;
     right: auto;
     left: 12px;
     width: 180px;
@@ -3745,3 +3806,16 @@
   .streetview-panel__heading small { display: none; }
   .road-detail-actions { grid-template-columns: 1fr; }
 }
+.asset-identity-review { padding: 12px; border: 1px solid #c8ded7; border-radius: 12px; margin-bottom: 12px; }
+.asset-identity-review summary { cursor: pointer; font-weight: 700; }
+.asset-identity-review p { font-size: 12px; line-height: 1.5; }
+.asset-identity-review__list { max-height: 240px; overflow: auto; }
+.asset-identity-review__list > div { padding: 8px 0; border-bottom: 1px solid #c8ded7; }
+.asset-identity-review label { display: block; font-size: 12px; margin: 6px 0; }
+.asset-identity-review select, .asset-identity-review textarea { width: 100%; max-width: 100%; }
+.asset-identity-review button { margin: 4px; }
+.area-asset-analysis { margin-bottom: 14px; }
+.area-asset-analysis p, .area-asset-analysis label { font-size: 12px; line-height: 1.5; }
+.area-asset-analysis__streets { max-height: 300px; overflow: auto; }
+.area-asset-analysis__streets details { padding: 8px 0; border-bottom: 1px solid #c8ded7; }
+.area-asset-analysis summary { cursor: pointer; }

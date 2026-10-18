@@ -24,8 +24,17 @@ from services.streetview_static_preparation_service import (
     authorized_view_to_scheduler_payload,
     prepare_static_view_dry_run,
 )
-from services.urban_asset_analysis_service import build_job_idempotency_key
+from services.urban_asset_analysis_service import (
+    build_job_idempotency_key,
+    register_analysis_model,
+)
 from services.urban_asset_inference_service import UrbanAssetInferenceSettings
+from services.nova_lite_inference_service import (
+    NOVA_LITE_CONFIG_VERSION,
+    NOVA_LITE_MODEL_NAME,
+    NOVA_LITE_PROVIDER,
+    NovaLiteSettings,
+)
 
 
 ConnectionFactory = Callable[[], Any]
@@ -202,6 +211,7 @@ def list_street_panorama_candidates(
 def _batch_identity(
     street_id: str,
     model: StreetBatchModel,
+    nova_settings: NovaLiteSettings,
     configuration: StaticViewConfiguration,
     confidence_threshold: float,
 ) -> tuple[str, str]:
@@ -210,6 +220,8 @@ def _batch_identity(
         "configuration": configuration.model_dump(),
         "model_sha256": model.artifact_sha256,
         "model_version": model.version,
+        "nova_lite_model_id": nova_settings.model_id,
+        "nova_lite_region": nova_settings.region,
         "street_id": street_id,
     }
     digest = hashlib.sha256(_json(identity).encode("utf-8")).hexdigest()
@@ -247,7 +259,7 @@ def schedule_street_batch(
 ) -> dict:
     if not 0 < confidence_threshold <= 1:
         raise ValueError("confidence_threshold must be greater than 0 and at most 1")
-    config = configuration or StaticViewConfiguration()
+    config = configuration or StaticViewConfiguration(max_views_per_panorama=4)
     street, candidates = list_street_panorama_candidates(
         street_id, connection_factory=connection_factory
     )
@@ -278,8 +290,9 @@ def schedule_street_batch(
         raise StreetBatchConfigurationError(
             "No authorized verified Street View viewpoints are available for this street"
         )
+    nova_settings = NovaLiteSettings.from_environment()
     batch_key, target_reference = _batch_identity(
-        street_id, model, config, confidence_threshold
+        street_id, model, nova_settings, config, confidence_threshold
     )
     with connection_factory() as connection:
         with connection.cursor() as cursor:
@@ -298,10 +311,25 @@ def schedule_street_batch(
                 run_id = existing[0]
                 created = False
             else:
+                view_keys = []
+                for view in views:
+                    planned, _ = authorized_view_to_scheduler_payload(
+                        view, authorization, analysis_run_id=1, model_id=1,
+                        model_version=model.version, model_sha256=model.artifact_sha256,
+                        inference_config_version=config.configuration_version,
+                        confidence_threshold=confidence_threshold,
+                    )
+                    view_keys.append(build_job_idempotency_key(planned))
+                cursor.execute(
+                    "SELECT idempotency_key FROM urban_asset_analysis_jobs WHERE idempotency_key=ANY(%s)",
+                    (view_keys,),
+                )
+                known_keys = {item[0] for item in cursor.fetchall()}
+                new_requests = len(set(view_keys) - known_keys)
                 remaining = _remaining_quota(cursor, authorization)
-                if len(views) > remaining:
+                if new_requests > remaining:
                     raise StreetBatchQuotaError(
-                        f"Batch requires {len(views)} image requests but only "
+                        f"Batch requires {new_requests} new image requests but only "
                         f"{remaining} authorized quota slots remain"
                     )
                 cursor.execute(
@@ -340,6 +368,21 @@ def schedule_street_batch(
                     (street_id, target_reference, requested_query, _json(metadata)),
                 )
                 run_id = cursor.fetchone()[0]
+                register_analysis_model(
+                    cursor,
+                    run_id=run_id,
+                    name=NOVA_LITE_MODEL_NAME,
+                    version=nova_settings.model_id,
+                    provider=NOVA_LITE_PROVIDER,
+                    model_type="object_detection",
+                    metadata={
+                        "inference_profile_id": nova_settings.model_id,
+                        "region": nova_settings.region,
+                        "max_tokens": nova_settings.max_tokens,
+                        "inference_config_version": NOVA_LITE_CONFIG_VERSION,
+                    },
+                    role="comparison",
+                )
                 cursor.execute(
                     """
                     INSERT INTO analysis_run_models (
@@ -355,6 +398,7 @@ def schedule_street_batch(
                         }),
                     ),
                 )
+                job_ids = []
                 for view in views:
                     payload, _ = authorized_view_to_scheduler_payload(
                         view,
@@ -404,10 +448,20 @@ def schedule_street_batch(
                             _json(values["source_metadata"]),
                         ),
                     )
-                    if cursor.fetchone() is None:
-                        raise StreetBatchConflictError(
-                            "A view is already attached to a different analysis batch"
+                    inserted = cursor.fetchone()
+                    if inserted is None:
+                        # A view is globally idempotent, not owned exclusively by
+                        # this batch. Keep its original run and evidence intact.
+                        cursor.execute(
+                            "SELECT job_id FROM urban_asset_analysis_jobs WHERE idempotency_key=%s",
+                            (job_key,),
                         )
+                        inserted = cursor.fetchone()
+                    job_ids.append(inserted[0])
+                cursor.execute(
+                    "UPDATE analysis_runs SET processing_metadata=processing_metadata || %s::jsonb WHERE run_id=%s",
+                    (_json({"street_job_ids": job_ids, "new_image_requests": new_requests}), run_id),
+                )
                 created = True
     progress = get_street_batch_progress(run_id, connection_factory=connection_factory)
     progress.update(
@@ -445,6 +499,7 @@ def get_street_batch_progress(
                   ON street.street_id=run.target_street_id
                 LEFT JOIN urban_asset_analysis_jobs AS job
                   ON job.analysis_run_id=run.run_id
+                     OR run.processing_metadata->'street_job_ids' @> jsonb_build_array(job.job_id)
                 WHERE run.run_id=%s AND run.intelligence_type='urban'
                   AND run.target_type='street'
                 GROUP BY run.run_id, street.display_name
@@ -477,24 +532,47 @@ def get_street_batch_progress(
                              AND review_status='human_verified'
                        )::int
                 FROM ai_observations
-                WHERE run_id=%s
+                WHERE run_id=%s OR metadata->>'analysis_job_id' IN (
+                    SELECT jsonb_array_elements_text(processing_metadata->'street_job_ids')
+                    FROM analysis_runs WHERE run_id=%s
+                )
                 GROUP BY object_type ORDER BY object_type
                 """,
-                (run_id,),
+                (run_id, run_id),
             )
             counts = cursor.fetchall()
             raw_by_class = {item[0]: item[1] for item in counts}
             unique_by_class = {item[0]: item[2] for item in counts}
             cursor.execute(
                 """
+                SELECT model.model_name, observation.object_type, COUNT(*)::int
+                FROM ai_observations AS observation
+                JOIN ai_models AS model ON model.model_id=observation.model_id
+                WHERE observation.run_id=%s OR observation.metadata->>'analysis_job_id' IN (
+                    SELECT jsonb_array_elements_text(processing_metadata->'street_job_ids')
+                    FROM analysis_runs WHERE run_id=%s
+                )
+                GROUP BY model.model_name, observation.object_type
+                ORDER BY model.model_name, observation.object_type
+                """,
+                (run_id, run_id),
+            )
+            raw_by_model = {}
+            for model_name, asset_type, count in cursor.fetchall():
+                raw_by_model.setdefault(model_name, {})[asset_type] = count
+            cursor.execute(
+                """
                 SELECT job_id, source_image_identifier AS panorama_id,
                        view_identifier, status,
                        COALESCE(failure_reason, skip_reason, 'unspecified') AS reason_code
                 FROM urban_asset_analysis_jobs
-                WHERE analysis_run_id=%s AND status IN ('failed','skipped')
+                WHERE (analysis_run_id=%s OR job_id IN (
+                    SELECT jsonb_array_elements_text(processing_metadata->'street_job_ids')::bigint
+                    FROM analysis_runs WHERE run_id=%s
+                )) AND status IN ('failed','skipped')
                 ORDER BY job_id LIMIT 100
                 """,
-                (run_id,),
+                (run_id, run_id),
             )
             failures = [_row_dict(cursor, item) for item in cursor.fetchall()]
             progress_metadata = {
@@ -537,6 +615,7 @@ def get_street_batch_progress(
         "processed_viewpoints": processed,
         "raw_detection_count": sum(raw_by_class.values()),
         "raw_detection_counts_by_class": raw_by_class,
+        "raw_detection_counts_by_model": raw_by_model,
         "verified_unique_asset_count": sum(unique_by_class.values()),
         "verified_unique_asset_counts_by_class": unique_by_class,
         "unique_asset_count_basis": "human_verified_canonical_objects",

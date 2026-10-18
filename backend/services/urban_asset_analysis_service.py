@@ -28,6 +28,13 @@ from services.urban_asset_inference_service import (
     UrbanAssetInferenceError,
     get_urban_asset_inference_service,
 )
+from services.nova_lite_inference_service import (
+    NOVA_LITE_CONFIG_VERSION,
+    NOVA_LITE_MODEL_NAME,
+    NOVA_LITE_PROVIDER,
+    NovaLiteSettings,
+    get_nova_lite_inference_service,
+)
 
 
 ConnectionFactory = Callable[[], Any]
@@ -212,6 +219,7 @@ def claim_next_analysis_job(
     *,
     lease_seconds: int = 300,
     connection_factory: ConnectionFactory = get_database_connection,
+    job_ids: list[int] | None = None,
 ) -> UrbanAssetJobClaim | None:
     if not worker_id.strip():
         raise ValueError("worker_id is required")
@@ -225,8 +233,15 @@ def claim_next_analysis_job(
                 WITH candidate AS (
                     SELECT job_id
                     FROM urban_asset_analysis_jobs
-                    WHERE status = 'pending'
-                       OR (status = 'running' AND lease_expires_at <= NOW())
+                    WHERE (status = 'pending'
+                       OR (status = 'running' AND lease_expires_at <= NOW()))
+                      AND (%s::bigint[] IS NULL OR job_id=ANY(%s::bigint[]))
+                      AND NOT EXISTS (
+                          SELECT 1 FROM analysis_runs area_run
+                          WHERE area_run.run_id=urban_asset_analysis_jobs.analysis_run_id
+                            AND area_run.target_type='study_area'
+                            AND area_run.processing_metadata @> '{"paused": true}'::jsonb
+                      )
                     ORDER BY CASE WHEN status = 'running' THEN 0 ELSE 1 END, job_id
                     FOR UPDATE SKIP LOCKED
                     LIMIT 1
@@ -258,7 +273,7 @@ def claim_next_analysis_job(
                     job.lease_token::text AS lease_token,
                     job.lease_generation, job.lease_expires_at
                 """,
-                (worker_id.strip(), lease_token, lease_seconds),
+                (job_ids, job_ids, worker_id.strip(), lease_token, lease_seconds),
             )
             row = _row_dict(cursor, cursor.fetchone())
     if row is None:
@@ -433,14 +448,25 @@ def _validate_inference_result(
     claim: UrbanAssetJobClaim,
     image: AuthorizedImage,
     result: dict,
+    *,
+    primary_model: bool = True,
 ) -> None:
     if result.get("status") != "success" or result.get("persisted") is not False:
         raise AnalysisJobValidationError("Inference result status is invalid")
     model = result.get("model") or {}
-    if model.get("version") != claim.model_version:
-        raise AnalysisJobValidationError("Inference model version does not match the job")
-    if model.get("artifact_sha256") != claim.model_sha256:
-        raise AnalysisJobValidationError("Inference model checksum does not match the job")
+    if primary_model:
+        if model.get("version") != claim.model_version:
+            raise AnalysisJobValidationError("Inference model version does not match the job")
+        if model.get("artifact_sha256") != claim.model_sha256:
+            raise AnalysisJobValidationError("Inference model checksum does not match the job")
+    elif (
+        model.get("name") != NOVA_LITE_MODEL_NAME
+        or model.get("provider") != NOVA_LITE_PROVIDER
+        or not isinstance(model.get("version"), str)
+        or not model["version"].strip()
+        or model.get("artifact_sha256") is not None
+    ):
+        raise AnalysisJobValidationError("Nova Lite model provenance is invalid")
     result_image = result.get("image") or {}
     if result_image.get("width") != image.width or result_image.get("height") != image.height:
         raise AnalysisJobValidationError("Inference image dimensions do not match the source")
@@ -492,19 +518,77 @@ def _detection_key(job_key: str, index: int, detection: dict) -> str:
     return hashlib.sha256(_json(identity).encode("utf-8")).hexdigest()
 
 
+def register_analysis_model(
+    cursor,
+    *,
+    run_id: int,
+    name: str,
+    version: str,
+    provider: str,
+    model_type: str,
+    metadata: dict,
+    role: str,
+) -> int:
+    cursor.execute(
+        """
+        INSERT INTO ai_models (
+            model_name, model_version, provider, model_type, metadata
+        ) VALUES (%s, %s, %s, %s, %s::jsonb)
+        ON CONFLICT (model_name, model_version, provider)
+        DO UPDATE SET model_type = EXCLUDED.model_type,
+                      metadata = EXCLUDED.metadata
+        RETURNING model_id
+        """,
+        (name, version, provider, model_type, _json(metadata)),
+    )
+    model_id = cursor.fetchone()[0]
+    cursor.execute(
+        """
+        INSERT INTO analysis_run_models (
+            run_id, model_id, model_role, inference_metadata
+        ) VALUES (%s, %s, %s, %s::jsonb)
+        ON CONFLICT (run_id, model_id, model_role)
+        DO UPDATE SET inference_metadata = EXCLUDED.inference_metadata
+        """,
+        (run_id, model_id, role, _json(metadata)),
+    )
+    return model_id
+
+
 def ingest_completed_analysis_job(
     claim: UrbanAssetJobClaim,
     image: AuthorizedImage,
-    inference_result: dict,
+    inference_result: dict | None,
     *,
+    additional_inference_results: list[dict] | None = None,
     connection_factory: ConnectionFactory = get_database_connection,
 ) -> list[int]:
     """Atomically persist all detections and fence completion to the active lease."""
     validate_authorized_image_for_job(claim, image)
-    _validate_inference_result(claim, image, inference_result)
-    detections = inference_result.get("detections", [])
-    image_info = inference_result["image"]
-    timings = inference_result.get("timings_ms", {})
+    results = (
+        ([inference_result] if inference_result is not None else [])
+        + (additional_inference_results or [])
+    )
+    if not results:
+        raise AnalysisJobValidationError("At least one inference result is required")
+    model_identities: set[tuple[str, str, str]] = set()
+    for index, result in enumerate(results):
+        is_primary_result = inference_result is not None and index == 0
+        _validate_inference_result(
+            claim, image, result, primary_model=is_primary_result
+        )
+        model = result["model"]
+        identity = (
+            model.get("name", ""),
+            model.get("version", ""),
+            model.get("provider", "ultralytics" if index == 0 else ""),
+        )
+        if identity in model_identities:
+            raise AnalysisJobValidationError("Duplicate inference model result")
+        model_identities.add(identity)
+    image_info = results[0]["image"]
+    if any(result["image"].get("sha256") != image_info["sha256"] for result in results):
+        raise AnalysisJobValidationError("Inference models did not analyze the same image")
     evidence_source_metadata = {
         "source_provider": image.source_provider,
         "source_image_identifier": image.source_image_identifier,
@@ -542,81 +626,129 @@ def ingest_completed_analysis_job(
                     "The analysis run or registered model does not match the job"
                 )
 
-            for index, detection in enumerate(detections):
-                asset_type = detection["model_class"]
-                observation_metadata = {
-                    "analysis_job_id": claim.job_id,
-                    "source_provider": image.source_provider,
-                    "source_image_identifier": image.source_image_identifier,
-                    "view_identifier": image.view_identifier,
-                    "original_model_class": asset_type,
-                    "original_class_id": detection["class_id"],
-                    "location_role": "camera_observation",
-                }
-                cursor.execute(
-                    """
-                    INSERT INTO ai_observations (
-                        run_id, intelligence_type, object_type, street_id,
-                        road_id, geom, confidence, model_id, deduplication_key,
-                        review_status, observed_at, metadata
-                    ) VALUES (
-                        %s, 'urban', %s, %s, %s,
-                        ST_SetSRID(ST_MakePoint(%s, %s), 4326),
-                        %s, %s, %s, 'needs_review', %s, %s::jsonb
+            result_metadata = {"image_sha256": image_info["sha256"], "models": {}}
+            for model_index, result in enumerate(results):
+                model = result["model"]
+                provider = model.get(
+                    "provider", "ultralytics" if model_index == 0 else ""
+                )
+                if inference_result is not None and model_index == 0:
+                    model_id = claim.model_id
+                else:
+                    cursor.execute(
+                        """
+                        SELECT model.model_id
+                        FROM ai_models AS model
+                        JOIN analysis_run_models AS linked
+                          ON linked.model_id = model.model_id
+                        WHERE linked.run_id = %s
+                          AND model.model_name = %s
+                          AND model.model_version = %s
+                          AND model.provider = %s
+                        """,
+                        (
+                            claim.analysis_run_id, model["name"],
+                            model["version"], provider,
+                        ),
                     )
-                    RETURNING observation_id
-                    """,
-                    (
-                        claim.analysis_run_id, asset_type, claim.street_id,
-                        claim.road_id, image.camera_location.longitude,
-                        image.camera_location.latitude, detection["confidence"],
-                        claim.model_id,
-                        _detection_key(claim.idempotency_key, index, detection),
-                        image.captured_at, _json(observation_metadata),
-                    ),
-                )
-                observation_id = cursor.fetchone()[0]
-                observation_ids.append(observation_id)
-                cursor.execute(
-                    """
-                    INSERT INTO urban_observations (
-                        observation_id, asset_type, attributes
-                    ) VALUES (%s, %s, %s::jsonb)
-                    """,
-                    (
-                        observation_id, asset_type,
-                        _json({"source": "yolo11m", "analysis_job_id": claim.job_id}),
-                    ),
-                )
-                bounding_region = {
-                    "coordinate_space": "image",
-                    "pixels": detection["bbox_pixels"],
-                    "normalized": detection["bbox_normalized"],
-                    "image_width": image.width,
-                    "image_height": image.height,
+                    registered = cursor.fetchone()
+                    if registered is None:
+                        raise AnalysisJobValidationError(
+                            "Inference model is not registered on the analysis run"
+                        )
+                    model_id = registered[0]
+                detections = result["detections"]
+                for index, detection in enumerate(detections):
+                    asset_type = detection["model_class"]
+                    observation_metadata = {
+                        "analysis_job_id": claim.job_id,
+                        "source_provider": image.source_provider,
+                        "source_image_identifier": image.source_image_identifier,
+                        "view_identifier": image.view_identifier,
+                        "original_model_class": asset_type,
+                        "original_class_id": detection["class_id"],
+                        "location_role": "camera_observation",
+                    }
+                    cursor.execute(
+                        """
+                        INSERT INTO ai_observations (
+                            run_id, intelligence_type, object_type, street_id,
+                            road_id, geom, confidence, model_id, deduplication_key,
+                            review_status, observed_at, metadata
+                        ) VALUES (
+                            %s, 'urban', %s, %s, %s,
+                            ST_SetSRID(ST_MakePoint(%s, %s), 4326),
+                            %s, %s, %s, 'needs_review', %s, %s::jsonb
+                        )
+                        RETURNING observation_id
+                        """,
+                        (
+                            claim.analysis_run_id, asset_type, claim.street_id,
+                            claim.road_id, image.camera_location.longitude,
+                            image.camera_location.latitude, detection["confidence"],
+                            model_id,
+                            _detection_key(
+                                f"{claim.idempotency_key}:{model_id}",
+                                index,
+                                detection,
+                            ),
+                            image.captured_at, _json(observation_metadata),
+                        ),
+                    )
+                    observation_id = cursor.fetchone()[0]
+                    observation_ids.append(observation_id)
+                    cursor.execute(
+                        """
+                        INSERT INTO urban_observations (
+                            observation_id, asset_type, attributes
+                        ) VALUES (%s, %s, %s::jsonb)
+                        """,
+                        (
+                            observation_id, asset_type,
+                            _json({
+                                "source": model["name"],
+                                "model_version": model["version"],
+                                "analysis_job_id": claim.job_id,
+                            }),
+                        ),
+                    )
+                    bounding_region = {
+                        "coordinate_space": "image",
+                        "pixels": detection["bbox_pixels"],
+                        "normalized": detection["bbox_normalized"],
+                        "image_width": image.width,
+                        "image_height": image.height,
+                    }
+                    cursor.execute(
+                        """
+                        INSERT INTO observation_evidence (
+                            observation_id, source_type, checkpoint_sample_id,
+                            panorama_id, heading, pitch, field_of_view,
+                            bounding_region, source_metadata
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb)
+                        """,
+                        (
+                            observation_id, image.evidence_source_type,
+                            claim.checkpoint_sample_id, image.panorama_id,
+                            image.heading, image.pitch, image.field_of_view,
+                            _json(bounding_region), _json(evidence_source_metadata),
+                        ),
+                    )
+                counts = Counter(item["model_class"] for item in detections)
+                result_metadata["models"][model["name"]] = {
+                    "model_id": model_id,
+                    "provider": provider,
+                    "version": model["version"],
+                    "detection_count": len(detections),
+                    "class_counts": dict(sorted(counts.items())),
+                    "timings_ms": result.get("timings_ms", {}),
+                    "usage": result.get("usage", {}),
                 }
-                cursor.execute(
-                    """
-                    INSERT INTO observation_evidence (
-                        observation_id, source_type, checkpoint_sample_id,
-                        panorama_id, heading, pitch, field_of_view,
-                        bounding_region, source_metadata
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s::jsonb)
-                    """,
-                    (
-                        observation_id, image.evidence_source_type,
-                        claim.checkpoint_sample_id, image.panorama_id,
-                        image.heading, image.pitch, image.field_of_view,
-                        _json(bounding_region), _json(evidence_source_metadata),
-                    ),
-                )
-
-            counts = Counter(item["model_class"] for item in detections)
             result_metadata = {
-                "detection_count": len(detections),
-                "class_counts": dict(sorted(counts.items())),
-                "image_sha256": image_info["sha256"],
-                "timings_ms": timings,
+                **result_metadata,
+                "detection_count": sum(
+                    item["detection_count"] for item in result_metadata["models"].values()
+                ),
                 "persisted_observation_ids": observation_ids,
             }
             cursor.execute(
@@ -648,6 +780,8 @@ class UrbanAssetBatchWorker:
         *,
         connection_factory: ConnectionFactory = get_database_connection,
         inference_service_factory=get_urban_asset_inference_service,
+        nova_lite_service_factory=get_nova_lite_inference_service,
+        nova_only: bool = False,
         lease_seconds: int = 300,
         imagery_timeout_seconds: float = 30.0,
     ):
@@ -657,14 +791,17 @@ class UrbanAssetBatchWorker:
         self.imagery_adapter = imagery_adapter
         self.connection_factory = connection_factory
         self.inference_service_factory = inference_service_factory
+        self.nova_lite_service_factory = nova_lite_service_factory
+        self.nova_only = nova_only
         self.lease_seconds = lease_seconds
         self.imagery_timeout_seconds = imagery_timeout_seconds
 
-    def run_one(self) -> BatchWorkerResult:
+    def run_one(self, *, job_ids: list[int] | None = None) -> BatchWorkerResult:
         claim = claim_next_analysis_job(
             self.worker_id,
             lease_seconds=self.lease_seconds,
             connection_factory=self.connection_factory,
+            job_ids=job_ids,
         )
         if claim is None:
             return BatchWorkerResult(status="idle")
@@ -699,7 +836,15 @@ class UrbanAssetBatchWorker:
                 timeout_seconds=self.imagery_timeout_seconds,
             )
             validate_authorized_image_for_job(claim, image)
-            inference = self.inference_service_factory().infer(
+            inference = None
+            if not self.nova_only:
+                inference_service = self.inference_service_factory()
+                inference = inference_service.infer(
+                    image.pixels,
+                    image.content_type,
+                    claim.confidence_threshold,
+                )
+            nova_inference = self.nova_lite_service_factory().infer(
                 image.pixels,
                 image.content_type,
                 claim.confidence_threshold,
@@ -708,13 +853,17 @@ class UrbanAssetBatchWorker:
                 claim,
                 image,
                 inference,
+                additional_inference_results=[nova_inference],
                 connection_factory=self.connection_factory,
             )
             return BatchWorkerResult(
                 status="completed",
                 job_id=claim.job_id,
                 observation_ids=observation_ids,
-                detection_count=len(inference.get("detections", [])),
+                detection_count=(
+                    (len(inference.get("detections", [])) if inference else 0)
+                    + len(nova_inference.get("detections", []))
+                ),
             )
         except (ImageryAuthorizationError, ImageryUnavailableError) as error:
             reason = (

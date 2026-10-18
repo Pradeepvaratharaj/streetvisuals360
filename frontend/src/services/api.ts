@@ -387,6 +387,8 @@ export type UrbanAssetType =
   | 'dustbin'
   | 'street_board'
 
+export type UrbanAssetModelProvider = 'ultralytics' | 'amazon-bedrock'
+
 export type SavedObservationReviewStatus =
   | 'pending'
   | 'auto_verified'
@@ -491,6 +493,8 @@ export type UrbanAssetInventoryDetail = UrbanAssetInventoryItem & {
 }
 
 export type UrbanAssetInventoryFilters = {
+  verifiedUnique?: boolean
+  modelProvider?: UrbanAssetModelProvider
   assetType?: UrbanAssetType
   streetId?: string
   roadId?: number
@@ -529,6 +533,7 @@ export type UrbanAssetBatchProgress = {
   processed_viewpoints: number
   raw_detection_count: number
   raw_detection_counts_by_class: Partial<UrbanAssetCategoryCounts>
+  raw_detection_counts_by_model: Record<string, Partial<UrbanAssetCategoryCounts>>
   verified_unique_asset_count: number
   verified_unique_asset_counts_by_class: Partial<UrbanAssetCategoryCounts>
   unique_asset_count_basis: 'human_verified_canonical_objects'
@@ -812,6 +817,8 @@ function urbanAssetInventoryQuery(
   includeAssetType: boolean,
 ): string {
   const query = new URLSearchParams()
+  if (filters.verifiedUnique) query.set('verified_unique', 'true')
+  if (filters.modelProvider) query.set('model_provider', filters.modelProvider)
   if (includeAssetType && filters.assetType) query.set('asset_type', filters.assetType)
   if (filters.streetId) query.set('street_id', filters.streetId)
   if (filters.roadId != null) query.set('road_id', String(filters.roadId))
@@ -877,8 +884,9 @@ export async function startUrbanAssetStreetBatch(
     body: JSON.stringify({
       street_id: streetId,
       confidence_threshold: 0.25,
-      max_views_per_panorama: 2,
+      max_views_per_panorama: 4,
       requested_query: 'Frontend explicit urban asset analysis',
+      confirm_billable_inference: true,
     }),
   })
   return batchResponse<UrbanAssetBatchScheduleResponse>(response)
@@ -893,6 +901,70 @@ export async function fetchUrbanAssetStreetBatch(
     { credentials: 'include', signal },
   )
   return batchResponse<UrbanAssetBatchProgress>(response)
+}
+
+export type AreaPlan = {
+  plan_id: string; known_eligible_panoramas: number; total_viewpoints: number
+  new_image_requests: number; reused_viewpoints: number; remaining_quota: number
+  unresolved_street_panoramas: number; excluded_by_geographic_authorization: number
+  blocked_retrievals: number; can_schedule: boolean; live_retrieval_enabled: boolean
+}
+export type AreaProgress = {
+  run_id: number; status: 'pending' | 'running' | 'paused' | 'completed' | 'partial' | 'failed'
+  total_viewpoints: number; completed_viewpoints: number; failed_viewpoints: number
+  pending_viewpoints: number; running_viewpoints: number
+  raw_counts: Partial<UrbanAssetCategoryCounts>; verified_unique_counts: Partial<UrbanAssetCategoryCounts>
+  model_raw_counts: Record<string, Partial<UrbanAssetCategoryCounts>>
+  streets: { key: string; street_id: string | null; street_name: string; association: string
+    total_viewpoints: number; completed_viewpoints: number; failed_viewpoints: number
+    raw_counts: Partial<UrbanAssetCategoryCounts>; model_raw_counts: Record<string, Partial<UrbanAssetCategoryCounts>>
+    verified_unique_counts: Partial<UrbanAssetCategoryCounts> }[]
+  failures: { job_id: number; reason: string }[]
+}
+export async function previewAreaAnalysis(): Promise<AreaPlan> {
+  await ensureAnalysisSession()
+  return batchResponse<AreaPlan>(await fetch(`${API_BASE_URL}/intelligence/urban-assets/area-batches/preview`, { credentials: 'include' }))
+}
+export async function startAreaAnalysis(plan: AreaPlan): Promise<{ run_id: number }> {
+  const csrf = await ensureAnalysisSession()
+  return batchResponse(await fetch(`${API_BASE_URL}/intelligence/urban-assets/area-batches`, {
+    method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-SV360-CSRF-Token': csrf },
+    body: JSON.stringify({ plan_id: plan.plan_id, approved_image_budget: plan.new_image_requests, confirm_billable_requests: true }),
+  }))
+}
+export async function fetchAreaAnalysis(runId: number, signal?: AbortSignal): Promise<AreaProgress> {
+  await ensureAnalysisSession()
+  return batchResponse(await fetch(`${API_BASE_URL}/intelligence/urban-assets/area-batches/${runId}`, { credentials: 'include', signal }))
+}
+export async function controlAreaAnalysis(runId: number, paused: boolean) {
+  const csrf = await ensureAnalysisSession()
+  return batchResponse(await fetch(`${API_BASE_URL}/intelligence/urban-assets/area-batches/${runId}/control`, {
+    method: 'POST', credentials: 'include', headers: { 'Content-Type': 'application/json', 'X-SV360-CSRF-Token': csrf },
+    body: JSON.stringify({ paused }),
+  }))
+}
+
+export type AssetIdentityQueue = {
+  possible_duplicate_pairs: [number, number][]
+  observations: { observation_id: number; asset_type: UrbanAssetType; confidence: number; review_status: string; asset_id: number | null }[]
+  assets: { asset_id: number; asset_type: UrbanAssetType }[]
+  has_more: boolean
+  offset: number
+}
+
+export async function fetchAssetIdentityQueue(runId: number, offset: number, signal?: AbortSignal): Promise<AssetIdentityQueue> {
+  const response = await fetch(`${API_BASE_URL}/intelligence/urban-assets/street-batches/${runId}/identity-review?offset=${offset}`, { credentials: 'include', signal })
+  return batchResponse<AssetIdentityQueue>(response)
+}
+
+export async function confirmAssetIdentity(runId: number, ids: number[], notes: string, existingAssetId: number | null, returnToReview = false) {
+  const csrfToken = await ensureAnalysisSession()
+  const response = await fetch(`${API_BASE_URL}/intelligence/urban-assets/street-batches/${runId}/identity-review`, {
+    method: 'POST', credentials: 'include',
+    headers: { 'Content-Type': 'application/json', 'X-SV360-CSRF-Token': csrfToken },
+    body: JSON.stringify({ observation_ids: ids, notes, existing_asset_id: existingAssetId, return_to_review: returnToReview }),
+  })
+  return batchResponse<{ asset_id: number | null }>(response)
 }
 
 export async function retryUrbanAssetStreetBatch(

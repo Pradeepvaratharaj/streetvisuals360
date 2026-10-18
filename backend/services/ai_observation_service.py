@@ -287,6 +287,7 @@ def get_ai_observation(observation_id: int) -> dict | None:
 def _inventory_filter_sql(
     *,
     asset_type: str | None = None,
+    model_provider: str | None = None,
     street_id: str | None = None,
     road_id: int | None = None,
     west: float | None = None,
@@ -306,15 +307,24 @@ def _inventory_filter_sql(
             raise ValueError("south and north must define a valid latitude range")
     if asset_type is not None and asset_type not in SUPPORTED_URBAN_ASSET_TYPES:
         raise ValueError("Unsupported urban asset type")
+    if model_provider is not None and model_provider not in {
+        "ultralytics",
+        "amazon-bedrock",
+    }:
+        raise ValueError("Unsupported urban asset model provider")
 
     clauses = [
         "observation.intelligence_type = 'urban'",
         "urban.asset_type = ANY(%s)",
+        "(urban.asset_type <> 'dustbin' OR observation.confidence > 0.90)",
     ]
     parameters: list = [list(SUPPORTED_URBAN_ASSET_TYPES)]
     if asset_type is not None:
         clauses.append("urban.asset_type = %s")
         parameters.append(asset_type)
+    if model_provider is not None:
+        clauses.append("model.provider = %s")
+        parameters.append(model_provider)
     if street_id is not None:
         clauses.append("observation.street_id = %s")
         parameters.append(street_id)
@@ -386,6 +396,7 @@ _PRIMARY_PANORAMA_SQL = """
 def list_urban_asset_observations(
     *,
     asset_type: str | None = None,
+    model_provider: str | None = None,
     street_id: str | None = None,
     road_id: int | None = None,
     west: float | None = None,
@@ -395,9 +406,11 @@ def list_urban_asset_observations(
     review_status: str | None = None,
     limit: int = 200,
     offset: int = 0,
+    verified_unique: bool = False,
 ) -> dict:
     where_sql, parameters = _inventory_filter_sql(
         asset_type=asset_type,
+        model_provider=model_provider,
         street_id=street_id,
         road_id=road_id,
         west=west,
@@ -406,16 +419,22 @@ def list_urban_asset_observations(
         north=north,
         review_status=review_status,
     )
+    if verified_unique:
+        where_sql += " AND observation.review_status = 'human_verified' AND observation.canonical_object_id IS NOT NULL"
+        where_sql += " AND EXISTS (SELECT 1 FROM study_areas area WHERE area.data_source='FARMWISEAI_PROVIDED' AND ST_Covers(area.geometry, observation.geom))"
+    count_sql = "COUNT(DISTINCT observation.canonical_object_id)" if verified_unique else "COUNT(*)"
+    distinct_sql = "DISTINCT ON (observation.canonical_object_id)" if verified_unique else ""
+    order_sql = "observation.canonical_object_id, observation.confidence DESC," if verified_unique else ""
     with get_database_connection() as connection:
         with connection.cursor() as cursor:
             cursor.execute(
-                f"SELECT COUNT(*) {_INVENTORY_FROM_SQL} WHERE {where_sql}",
+                f"SELECT {count_sql} {_INVENTORY_FROM_SQL} WHERE {where_sql}",
                 parameters,
             )
             total = int(cursor.fetchone()[0])
             cursor.execute(
                 f"""
-                SELECT observation.observation_id,
+                SELECT {distinct_sql} observation.observation_id,
                        urban.asset_type,
                        observation.confidence,
                        observation.street_id,
@@ -458,7 +477,7 @@ def list_urban_asset_observations(
                 {_INVENTORY_FROM_SQL}
                 {_PRIMARY_PANORAMA_SQL}
                 WHERE {where_sql}
-                ORDER BY observation.observation_id
+                ORDER BY {order_sql} observation.observation_id
                 LIMIT %s OFFSET %s
                 """,
                 [*parameters, limit, offset],
@@ -479,6 +498,7 @@ def list_urban_asset_observations(
 
 def count_urban_asset_observations(
     *,
+    model_provider: str | None = None,
     street_id: str | None = None,
     road_id: int | None = None,
     west: float | None = None,
@@ -486,8 +506,10 @@ def count_urban_asset_observations(
     east: float | None = None,
     north: float | None = None,
     review_status: str | None = None,
+    verified_unique: bool = False,
 ) -> dict:
     where_sql, parameters = _inventory_filter_sql(
+        model_provider=model_provider,
         street_id=street_id,
         road_id=road_id,
         west=west,
@@ -496,12 +518,16 @@ def count_urban_asset_observations(
         north=north,
         review_status=review_status,
     )
+    if verified_unique:
+        where_sql += " AND observation.review_status = 'human_verified' AND observation.canonical_object_id IS NOT NULL"
+        where_sql += " AND EXISTS (SELECT 1 FROM study_areas area WHERE area.data_source='FARMWISEAI_PROVIDED' AND ST_Covers(area.geometry, observation.geom))"
+    count_sql = "COUNT(DISTINCT observation.canonical_object_id)" if verified_unique else "COUNT(*)"
     counts = {asset_type: 0 for asset_type in SUPPORTED_URBAN_ASSET_TYPES}
     with get_database_connection() as connection:
         with connection.cursor() as cursor:
             cursor.execute(
                 f"""
-                SELECT urban.asset_type, COUNT(*)
+                SELECT urban.asset_type, {count_sql}
                 {_INVENTORY_FROM_SQL}
                 WHERE {where_sql}
                 GROUP BY urban.asset_type

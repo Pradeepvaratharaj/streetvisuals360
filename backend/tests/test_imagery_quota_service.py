@@ -10,7 +10,9 @@ from services.imagery_quota_service import (
     ImageryRetrievalReleaseError,
     build_retrieval_idempotency_key,
     get_quota_status,
+    increase_authorization_quota,
     list_unresolved_retrievals,
+    mark_retrieval_consumed,
     mark_retrieval_consumed,
     mark_retrieval_uncertain,
     register_authorization_quota,
@@ -111,6 +113,31 @@ class ImageryQuotaServiceIntegrationTests(unittest.TestCase):
         self.assertEqual(same.remaining_capacity, 3)
         with self.assertRaises(ImageryQuotaConflictError):
             self._register(maximum=4, expires_at=expiry)
+
+    def test_quota_can_increase_without_changing_accounted_requests(self):
+        expiry = datetime.now(timezone.utc) + timedelta(days=1)
+        self._register(maximum=3, expires_at=expiry)
+        retrieval, _created = self._reserve(panorama="consumed-pano")
+        mark_retrieval_consumed(
+            retrieval.retrieval_id,
+            connection_factory=scheduler_test_connection,
+        )
+        self._reserve(panorama="reserved-pano")
+        before = get_quota_status(
+            "google_street_view_static",
+            "authorization-1",
+            connection_factory=scheduler_test_connection,
+        )
+        expanded = increase_authorization_quota(
+            "google_street_view_static",
+            "authorization-1",
+            10,
+            expiry,
+            connection_factory=scheduler_test_connection,
+        )
+        self.assertEqual(expanded.consumed_requests, before.consumed_requests)
+        self.assertEqual(expanded.reserved_requests, before.reserved_requests)
+        self.assertEqual(expanded.remaining_capacity, 8)
 
     def test_concurrent_distinct_requests_never_exceed_quota(self):
         self._register(maximum=5)

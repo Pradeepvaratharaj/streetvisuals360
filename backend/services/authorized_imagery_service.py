@@ -22,7 +22,9 @@ from services.imagery_quota_service import (
     ImageryQuotaError,
     ImageryQuotaExhaustedError,
     ImageryQuotaExpiredError,
+    ImageryQuotaNotFoundError,
     ImageryRetrieval,
+    get_quota_status,
     mark_retrieval_consumed,
     mark_retrieval_uncertain,
     register_authorization_quota,
@@ -323,13 +325,32 @@ class GoogleStreetViewStaticApiAdapter(AuthorizedImageryAdapter):
         if expiry is not None and expiry.tzinfo is None:
             expiry = expiry.replace(tzinfo=timezone.utc)
         try:
-            register_authorization_quota(
-                request.source_provider,
-                authorization.reference,
-                maximum_images,
-                expiry,
-                connection_factory=self.quota_connection_factory,
-            )
+            try:
+                quota = get_quota_status(
+                    request.source_provider,
+                    authorization.reference,
+                    connection_factory=self.quota_connection_factory,
+                )
+            except ImageryQuotaNotFoundError:
+                register_authorization_quota(
+                    request.source_provider,
+                    authorization.reference,
+                    maximum_images,
+                    expiry,
+                    connection_factory=self.quota_connection_factory,
+                )
+            else:
+                if (
+                    quota.maximum_image_count > maximum_images
+                    or quota.authorization_expires_at != expiry
+                ):
+                    register_authorization_quota(
+                        request.source_provider,
+                        authorization.reference,
+                        maximum_images,
+                        expiry,
+                        connection_factory=self.quota_connection_factory,
+                    )
             retrieval, created = reserve_image_request(
                 request.source_provider,
                 authorization.reference,

@@ -382,12 +382,16 @@ class UrbanAssetInferenceService:
                     model_class = EXPECTED_CLASSES.get(class_id)
                     if model_class is None:
                         raise ModelArtifactError("Inference returned an unknown model class")
+                    confidence = round(float(raw_confidence), 6)
+                    # Apply the strict dustbin threshold to the published score too.
+                    if model_class == "dustbin" and confidence <= 0.90:
+                        continue
                     x1, y1, x2, y2 = [float(value) for value in raw_box]
                     detections.append(
                         {
                             "class_id": class_id,
                             "model_class": model_class,
-                            "confidence": round(float(raw_confidence), 6),
+                            "confidence": confidence,
                             "bbox_pixels": {
                                 "x1": round(x1, 3),
                                 "y1": round(y1, 3),

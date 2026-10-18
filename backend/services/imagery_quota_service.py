@@ -201,6 +201,70 @@ def register_authorization_quota(
             return quota, False
 
 
+def increase_authorization_quota(
+    source_provider: str,
+    authorization_reference: str,
+    maximum_image_count: int,
+    authorization_expires_at: datetime | None,
+    *,
+    connection_factory: ConnectionFactory = get_database_connection,
+) -> ImageryQuotaStatus:
+    """Increase a persisted cap to a newly documented authorization limit."""
+    provider = _provider(source_provider)
+    reference = _required(authorization_reference, "authorization_reference")
+    if (
+        isinstance(maximum_image_count, bool)
+        or not isinstance(maximum_image_count, int)
+        or maximum_image_count <= 0
+    ):
+        raise ValueError("maximum_image_count must be greater than zero")
+    if authorization_expires_at is not None and authorization_expires_at.tzinfo is None:
+        raise ValueError("authorization_expires_at must include a timezone")
+
+    with connection_factory() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"""
+                SELECT {QUOTA_COLUMNS}
+                FROM imagery_authorization_quotas
+                WHERE source_provider=%s AND authorization_reference=%s
+                FOR UPDATE
+                """,
+                (provider, reference),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise ImageryQuotaNotFoundError("Imagery authorization quota was not found")
+            quota = _quota_from_row(row)
+            if quota.authorization_expires_at != authorization_expires_at:
+                raise ImageryQuotaConflictError(
+                    "The persisted quota expiry does not match the authorization"
+                )
+            if maximum_image_count < quota.maximum_image_count:
+                raise ImageryQuotaConflictError(
+                    "An authorization update cannot reduce the persisted quota"
+                )
+            if maximum_image_count == quota.maximum_image_count:
+                return quota
+            if maximum_image_count < quota.reserved_requests + quota.consumed_requests:
+                raise ImageryQuotaExhaustedError(
+                    "The updated authorization cap is below already-accounted requests"
+                )
+            cursor.execute(
+                f"""
+                UPDATE imagery_authorization_quotas
+                SET maximum_image_count=%s,updated_at=NOW()
+                WHERE quota_id=%s
+                RETURNING {QUOTA_COLUMNS}
+                """,
+                (maximum_image_count, quota.quota_id),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise ImageryQuotaError("The increased quota could not be retrieved")
+            return _quota_from_row(row)
+
+
 def get_quota_status(
     source_provider: str,
     authorization_reference: str,

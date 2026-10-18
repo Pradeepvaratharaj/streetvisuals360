@@ -198,6 +198,21 @@ class UrbanAssetInferenceServiceTests(unittest.TestCase):
         self.assertEqual(model.predict_kwargs["conf"], 0.4)
         self.assertFalse(model.predict_kwargs["save"])
 
+    def test_dustbin_requires_strictly_above_ninety_percent(self):
+        service, model = self.service()
+        scores = [0.89, 0.90, 0.90000001, 0.900001, 0.95, 0.4, 0.4, 0.4, 0.4]
+        classes = [3, 3, 3, 3, 3, 0, 1, 2, 4]
+        model.predict = Mock(return_value=[SimpleNamespace(boxes=SimpleNamespace(
+            xyxy=FakeTensor([[10, 5, 60, 25] for _ in scores]),
+            conf=FakeTensor(scores),
+            cls=FakeTensor(classes),
+        ))])
+        result = service.infer(png_bytes(), "image/png", 0.25)
+        self.assertEqual(
+            [(item["class_id"], item["confidence"]) for item in result["detections"]],
+            [(3, 0.900001), (3, 0.95), (0, 0.4), (1, 0.4), (2, 0.4), (4, 0.4)],
+        )
+
     def test_rejects_mismatched_mime_and_excessive_dimensions(self):
         service, _ = self.service()
         with self.assertRaises(InferenceInputError):

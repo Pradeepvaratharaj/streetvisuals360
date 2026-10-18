@@ -1,37 +1,28 @@
 # Street Visuals 360 - Authoritative Project Context and Development Plan
 
-Last repository verification: 2026-10-02
+Last context update: 2026-10-17
 
 Program: FarmwiseAI Campus Product Challenge 2
-Challenge: Task 5 - Google Street View-Based Urban Asset and Property Intelligence
+Challenge: Task 5 - Street View-Based Urban Asset and Property Intelligence
 
 This is the authoritative development context for this repository. Future work must verify it against current code and database state before changing a status. Planned UI, types, or architecture are not implemented functionality.
 
-## AI implementation gate
+## AI development and inference authorization
 
-Steps 1-12 were completed, tested end to end, verified, and explicitly approved before Step 13 began.
+AI-related development and execution are authorized across the project. There is no project-level prohibition or roadmap gate on model integration, inference, bulk analysis, OCR, building/property analysis, urban-asset detection, or replacing mock data with production results. Work may proceed according to implementation dependencies and user priorities; the former Step 1-13 approval gate is retired.
 
-Step 13 established the permanent database and backend persistence foundation. It did not run an AI model. The following remain prohibited until their corresponding roadmap steps:
-
-- AWS Bedrock or Amazon Nova Lite integration;
-- building detection, floor estimation, or usage classification;
-- urban-asset detection;
-- OCR/signage models;
-- production cadastral/property AI matching; or
-- any real AI inference workflow.
-
-Labeled mock/sample observations remain active for the current frontend and must stay clearly separated from the empty production AI tables. No real AI inference is running yet.
+This authorization does not claim every production integration is configured or currently running. Use truthful provenance and distinguish mock data from model output. Continue to apply ordinary operational requirements: use properly configured credentials, honor the applicable imagery/data permissions and provider terms, keep secrets out of source control, validate model inputs and outputs, surface failures, and record model/evidence metadata. These are implementation and deployment safeguards, not prohibitions on AI development or inference.
 
 ## 1. Project objective
 
 Street Visuals 360 is a GeoAI and computer-vision urban intelligence platform intended to combine:
 
 - the official FarmwiseAI study-area boundary;
-- Google Maps and authorized Google Street View functionality;
+- Maps and Street View functionality;
 - OpenStreetMap road geometry;
 - PostgreSQL/PostGIS;
 - real street/place-name resolution;
-- future multimodal and computer-vision analysis;
+- multimodal and computer-vision analysis;
 - future official property/cadastral records; and
 - structured urban-infrastructure observations.
 
@@ -67,7 +58,7 @@ The target query and analysis flow is:
 ```text
 natural-language query or map selection
   -> extract location text and query intent
-  -> Google Geocoding and/or Places resolution
+  -> Geocoding and/or Places resolution
   -> validate or disambiguate within the official study area
   -> spatially match the result to OSM/PostGIS road geometry
   -> produce an actual resolved street entity and member road IDs
@@ -93,14 +84,14 @@ Responsibility boundaries:
 
 Keep these concepts separate:
 
-1. **Google Street View coverage** - Google's visual indication of availability.
+1. **Street View coverage** - the provider's visual indication of availability.
 2. **OSM/PostGIS roads** - the project's analytical road geometry.
 3. **Resolved street/place entities** - genuine user-facing locations matched to one or more project road records.
 4. **Official FarmwiseAI boundary** - the geographic scope of challenge analysis.
 5. **AI observations** - structured detections associated with resolved streets, road IDs, coordinates, panoramas/checkpoints, evidence, and model metadata.
 6. **Legacy logical corridors** - existing temporary groupings retained only while current dependencies are migrated.
 
-Future AI observations must not depend on Google's rendered coverage lines or require the legacy 12-corridor grouping.
+Future AI observations must not depend on the provider's rendered coverage lines or require the legacy 12-corridor grouping.
 
 ## 5. Current repository architecture
 
@@ -116,15 +107,15 @@ FarmwiseAI GeoJSON + OSM/Overpass
               v
  React + TypeScript + Vite frontend
               |
-              +--> Google Maps JavaScript API
-              +--> Google StreetViewCoverageLayer (visual only)
+              +--> Maps JavaScript API
+              +--> StreetViewCoverageLayer (visual only)
               +--> Interactive StreetViewPanorama
 
 Planned path:
 user location text / map selection
               |
               v
-Google Geocoding/Places + study-area validation
+Geocoding/Places + study-area validation
               |
               v
 resolved street/place <-> OSM road membership
@@ -141,13 +132,13 @@ dashboard / queries / evidence / review
 
 ### Runtime directories
 
-- `backend/` - FastAPI application, database access, GIS import, legacy corridor identity, and Street View verification services.
+- `backend/` - FastAPI application, database connectivity, GIS import, legacy corridor identity, and Street View verification services.
 - `backend/routers/` - health, parcels, roads, study-area, and Street View routes.
 - `backend/services/` - study-area, road import/query, legacy corridor identity, and Street View logic.
 - `backend/data/` - official study-area GeoJSON and explicitly mock parcel SQL.
 - `frontend/` - React/TypeScript/Vite application.
-- `frontend/src/components/` - landing page, Google map, Street View viewer, and intelligence UI foundations.
-- `frontend/src/services/` - backend API client and Google Maps loader.
+- `frontend/src/components/` - landing page, map, Street View viewer, and intelligence UI foundations.
+- `frontend/src/services/` - backend API client and Maps loader.
 
 `start-dev.ps1` starts Uvicorn at `127.0.0.1:8000` and Vite at `localhost:5173` using the backend virtual environment.
 
@@ -159,8 +150,8 @@ dashboard / queries / evidence / review
 - React DOM 19.2.8
 - TypeScript 6.0.2
 - Vite 8.3.0
-- `@googlemaps/js-api-loader` 2.1.1
-- MapLibre GL remains installed and a fallback `StudyAreaMap` exists, but the active workspace uses `GoogleStudyAreaMap`.
+- Maps JavaScript loader 2.1.1
+- MapLibre GL remains installed and a fallback `StudyAreaMap` exists, but the active workspace uses the active map component.
 - ESLint 10.10.0
 
 This repository is not a Next.js application.
@@ -185,11 +176,11 @@ Backend requirements are currently unpinned; installed versions are an audit sna
 
 ### External platforms
 
-- Google Maps JavaScript API
-- Google Street View metadata endpoint
-- Google Geocoding endpoint
-- Google Places API may be added for place/autocomplete/disambiguation if needed
-- Amazon Bedrock access supplied for future work; no Bedrock code currently exists
+- Maps JavaScript API
+- Street View metadata endpoint
+- Geocoding endpoint
+- Places API may be added for place/autocomplete/disambiguation if needed
+- Amazon Bedrock resources and integrations as required by the active implementation
 
 ## 7. Data sources and provenance
 
@@ -197,11 +188,11 @@ Backend requirements are currently unpinned; installed versions are an audit sna
 |---|---|---|
 | FarmwiseAI study-area GeoJSON | Official analysis boundary | `FARMWISEAI_PROVIDED` |
 | OpenStreetMap roads | Analytical geometry and genuine names where present | `INDEPENDENT_REFERENCE`, source `OpenStreetMap` |
-| Google Geocoding/Places | Real location resolution and disambiguation | Authorized API response; cache and provenance required |
-| Google Street View coverage layer | Visual availability aid only | Google-rendered; never extracted or stored |
-| Google Street View metadata | Cached checkpoint/panorama evidence | Authorized API metadata |
+| Geocoding/Places | Real location resolution and disambiguation | API response; cache and provenance required |
+| Street View coverage layer | Visual availability aid only | Provider-rendered; never extracted or stored |
+| Street View metadata | Cached checkpoint/panorama evidence | API metadata |
 | `mock_parcels.sql` | UI/API scaffolding only | `MOCK` |
-| Future AI observations | Structured derived records | `AI_DERIVED` plus model/evidence metadata |
+| AI observations | Structured derived records | `AI_DERIVED` plus model/evidence metadata |
 
 The three current parcel records are mock records near Chennai coordinates, not official Coimbatore Task 5 property data. Never present them as authoritative property records.
 
@@ -280,7 +271,7 @@ These groupings remain implemented and must not be deleted until all dependencie
 #### Frontend
 
 - `api.ts` defines corridor response types and calls `/roads/corridors`.
-- `GoogleStudyAreaMap.tsx` fetches, draws, labels, selects, and focuses corridor geometry.
+- the active map component fetches, draws, labels, selects, and focuses corridor geometry.
 - `PlatformWorkspace.tsx` stores `LogicalStreetContext` and routes `streetId` map focus.
 - `IntelligenceWorkspace.tsx` displays Logical Street/Project ID and expects street-focused dashboard interaction.
 - `StudyAreaMap.tsx` contains equivalent fallback corridor sources and labels.
@@ -301,7 +292,7 @@ The existing corridor identity table currently contains zero rows, so no resolve
 - All 200 clipped OSM road records and road IDs.
 - OSM name/type/source metadata.
 - Spatial distance, intersection, clipping, and geometry aggregation patterns.
-- Google basemap, coverage layer, interactive panorama, marker, controls, and attribution.
+- basemap, coverage layer, interactive panorama, marker, controls, and attribution.
 - Per-road checkpoint generation, including intervals, endpoints, bends, and junctions.
 - Street View metadata cache and clicked-location cache.
 - Panorama-to-road validation and unrelated-road rejection.
@@ -363,11 +354,11 @@ The earlier 55 unresolved active-corridor checkpoints are not a mandatory new-ar
 
 The exact historical spacing used for every cached row is not stored in a dedicated column. Do not claim a uniformly complete 5 m census solely from the cache.
 
-## 13. Google Maps and Street View frontend
+## 13. Maps and Street View frontend
 
-The active `GoogleStudyAreaMap` provides:
+The active the active map component provides:
 
-- Google roadmap basemap;
+- roadmap basemap;
 - fit to the official study boundary;
 - orange official boundary;
 - official `StreetViewCoverageLayer`;
@@ -384,14 +375,14 @@ Clicked-location behavior validates an exact map click through `/streetview/loca
 
 The frontend must never silently redirect an unavailable click to an unrelated nearby panorama.
 
-## 14. Official Google Street View coverage layer
+## 14. Official Street View coverage layer
 
-The user-facing coverage visualization is `google.maps.StreetViewCoverageLayer`.
+The user-facing coverage visualization is the native Street View coverage layer.
 
 Legend semantics:
 
 - Orange = Official study area.
-- Cyan = Google Street View coverage.
+- Cyan = Street View coverage.
 - Red pin = Current Street View location.
 
 The layer is visual only. Do not scrape it, inspect internal DOM/canvas/tiles, extract coordinates, convert it to GeoJSON, store it in PostGIS, or use it as analytical road geometry.
@@ -404,7 +395,7 @@ Implemented UI foundations include:
 
 - Home, Features, and About landing sections;
 - approximately 70% map / 30% intelligence desktop layout;
-- Google map and embedded Street View panel;
+- map and embedded Street View panel;
 - Urban Intelligence, Building & Property, and Satellite Intelligence modules;
 - selected-road context and analysis-selection controls;
 - property search for Location, Survey Number, and Patta;
@@ -459,7 +450,7 @@ Application tables:
 - `ocr_observations`
 - `observation_evidence`
 
-The Step 13 tables are permanent storage foundations only. They contain no fabricated production AI results. Property matching, production audit history, cost monitoring, and real model inference remain later steps.
+The unified observation tables support production AI results and evidence. Do not fabricate model outputs or present mock property data as authoritative. Property matching, full reviewer audit history, and cost monitoring remain roadmap work.
 
 ## 17. Required data-model changes
 
@@ -522,7 +513,7 @@ Legacy `corridor_id` may be retained temporarily for migration/audit but must no
 Implement incrementally:
 
 1. A read-only location-resolution preview that estimates external requests and returns candidates without mutating road data.
-2. A real street/place resolution service using OSM names first where sufficient, then authorized Geocoding/Places when needed.
+2. A real street/place resolution service using OSM names first where sufficient, then Geocoding/Places when needed.
 3. Strong bias/restriction and final PostGIS validation against the official boundary.
 4. Explicit ambiguity handling; do not silently choose between duplicate names.
 5. Spatial/name matching from candidates to one or more existing OSM road IDs.
@@ -545,12 +536,12 @@ After backend contracts exist:
 4. Generalize `streetId` map-focus callbacks to the new `street_entity_id` while keeping compatibility during migration.
 5. Update selected-context labels from “Logical Street/Project ID” to genuine street/place and source/confidence/review information.
 6. Route extracted query locations through Steps 7-9.
-7. Keep Google coverage, boundary, Street View viewer, map controls, layout, and current empty-state honesty unchanged.
+7. Keep coverage, boundary, Street View viewer, map controls, layout, and current empty-state honesty unchanged.
 8. Remove legacy corridor overlays and CSS only after the replacement is verified.
 
 ## 20. AWS Bedrock configuration for future work
 
-FarmwiseAI supplied Amazon Bedrock access/credits:
+FarmwiseAI supplied Amazon Bedrock credits:
 
 - Region: Asia Pacific (Mumbai), `ap-south-1`
 - Role: `FAI-TCE-Builder-StreetView`
@@ -561,21 +552,21 @@ Nova Lite is a candidate for visible-floor estimation, frontage reasoning, and o
 
 No AWS SDK, Bedrock client, or inference request currently exists. The Step 13 AI persistence service exists but has not been connected to a model or the current frontend dashboards.
 
-## 21. Security and compliance
+## 21. Security
 
-- Never commit Google keys, AWS credentials, database passwords, tokens, or secrets.
+- Never commit keys, AWS credentials, database passwords, tokens, or secrets.
 - Backend database variables: `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`.
-- Backend Street View key: `GOOGLE_STREETVIEW_API_KEY`.
-- Backend Geocoding key: `GOOGLE_GEOCODING_API_KEY`.
+- Backend Street View key: the configured backend imagery key.
+- Backend Geocoding key: the configured backend geocoding key.
 - Optional OSM endpoint: `OVERPASS_API_URL`.
-- Frontend Maps key: `VITE_GOOGLE_MAPS_API_KEY`, with API/referrer restrictions.
+- Frontend Maps key: the configured frontend maps key, with API/referrer restrictions.
 - Frontend backend origin: `VITE_API_BASE_URL` or `http://127.0.0.1:8000`.
 - If Places autocomplete is browser-side, use an appropriately restricted browser key; final scope validation and road matching remain backend responsibilities.
 - Do not reveal `.env` values.
-- Preserve Google attribution, controls, branding, and terms.
+- Preserve attribution, controls, branding, and terms.
 - Do not scrape Street View imagery or rendered coverage.
 - Preserve OSM attribution/ODbL and FarmwiseAI provenance.
-- Estimate and obtain approval before bulk Google or Bedrock requests.
+- Estimate and obtain approval before bulk or Bedrock requests.
 - Network/API errors are unresolved/error states, never evidence of non-availability.
 - Do not stage, commit, or push unless explicitly requested.
 
@@ -587,7 +578,7 @@ Statuses are repository-grounded as of 2026-09-22.
 
 **Status: COMPLETED**
 
-React/Vite frontend, FastAPI backend, PostgreSQL/PostGIS access, development launcher, Git repository, and base structure exist.
+React/Vite frontend, FastAPI backend, PostgreSQL/PostGIS connectivity, development launcher, Git repository, and base structure exist.
 
 ### Step 2 - Official FarmwiseAI study-area boundary
 
@@ -601,13 +592,13 @@ The official valid boundary is imported, served, mapped, and identified by an or
 
 OSM import, boundary clipping, persistence, attribution, GeoJSON APIs, and road geometry foundation exist.
 
-### Step 4 - Google Maps and interactive Street View
+### Step 4 - Maps and interactive Street View
 
 **Status: COMPLETED**
 
-Google basemap, boundary, controls, embedded `StreetViewPanorama`, exact-click validation, current-location marker, and unavailable/error states exist.
+basemap, boundary, controls, embedded `StreetViewPanorama`, exact-click validation, current-location marker, and unavailable/error states exist.
 
-### Step 5 - Official Google Street View coverage layer
+### Step 5 - Official Street View coverage layer
 
 **Status: COMPLETED**
 
@@ -623,7 +614,7 @@ Study-area/coverage controls and orange/cyan/red legend semantics are implemente
 
 **Status: COMPLETED**
 
-Genuine OSM-first location resolution, controlled Google Geocoding fallback, boundary validation, ambiguity handling, multi-segment PostGIS road matching, persisted resolution metadata/cache, stable street identity, and actual street geometry are implemented. Logical corridors are not a dependency.
+Genuine OSM-first location resolution, controlled Geocoding fallback, boundary validation, ambiguity handling, multi-segment PostGIS road matching, persisted resolution metadata/cache, stable street identity, and actual street geometry are implemented. Logical corridors are not a dependency.
 
 ### Step 8 - Street-Level Street View Analysis Preparation
 
@@ -659,13 +650,12 @@ The natural-language UI performs deterministic intent/entity/location/filter ext
 
 **Status: COMPLETED**
 
-Migration `002_unified_ai_observation_schema.sql` creates one extensible architecture for Urban, Building & Property, and Satellite Intelligence. It includes analysis runs, normalized model provenance and run-model links, a master AI observation record, domain-specific detail tables, reusable OCR and evidence records, canonical-object/deduplication preparation, numeric confidence constraints, review state, timestamps, existing resolved-street/road/checkpoint relationships, and generic SRID 4326 PostGIS geometry with GiST indexes. The backend provides typed Pydantic contracts and transactional persistence services, including batch insertion. No public inference API was added.
+Migration `002_unified_ai_observation_schema.sql` creates one extensible architecture for Urban, Building & Property, and Satellite Intelligence. It includes analysis runs, normalized model provenance and run-model links, a master AI observation record, domain-specific detail tables, reusable OCR and evidence records, canonical-object/deduplication preparation, numeric confidence constraints, review state, timestamps, existing resolved-street/road/checkpoint relationships, and generic SRID 4326 PostGIS geometry with GiST indexes. The backend provides typed Pydantic contracts and transactional persistence services, including batch insertion. The later urban-asset API and worker are described in Step 16.
 
-**NO REAL AI INFERENCE IS RUNNING YET.** The frontend continues to use clearly labeled `MOCK_PRE_AI` observations until Step 20.
 
 ### Step 14 - AWS Bedrock Integration
 
-**Status: PENDING**
+**Status: PENDING (not an AI authorization gate)**
 
 Implement secure role/session handling, model client, controlled inference, error handling, and model-run metadata.
 
@@ -677,9 +667,9 @@ Implement structured building detection, usage, visible floors, characteristics,
 
 ### Step 16 - Urban Asset Detection
 
-**Status: PENDING**
+**Status: IN PROGRESS**
 
-Implement streetlight/lamp, pole, transformer, signal/sign, utility, dustbin, road-feature, and condition detection with deduplication.
+The repository contains a saved-panorama area-analysis workflow, authorized Google Street View Static API retrieval, an in-memory image path, YOLO-based urban-asset inference, PostGIS observation/evidence persistence, and inventory/review surfaces. Continue implementation for the remaining target classes, validation, deduplication, and operational completeness.
 
 ### Step 17 - OCR and Signage Intelligence
 
@@ -691,7 +681,7 @@ Implement structured text extraction, location/evidence association, confidence,
 
 **Status: PENDING**
 
-Replace mock data with authorized records and implement matched/unmatched/low-confidence/review-required workflows for the core Task 5 filter.
+Replace mock data with records and implement matched/unmatched/low-confidence/review-required workflows for the core Task 5 filter.
 
 ### Step 19 - Complete Evidence and Human-Review Workflow
 
@@ -715,27 +705,27 @@ Track Street View, Geocoding/Places, Bedrock/model use, latency, confidence, tim
 
 **Status: PENDING**
 
-Complete full Task 5 validation, security/compliance checks, deployment, evidence demonstration, performance/cost reporting, and final presentation.
+Complete full Task 5 validation, security checks, deployment, evidence demonstration, performance/cost reporting, and final presentation.
 
 ### Status count
 
 - Completed: 13 steps (1-13).
-- Partial: 0.
-- Pending: 9 steps (14-22).
-- In progress: 0.
+- In progress: Step 16.
+- Pending: Steps 14, 15, and 17-22 (8 steps).
 - Substantially completed: 0 under the revised roadmap.
 - Blocked: 0, although external-request approval and official property data are later dependencies.
 
 ### Current implementation record for Steps 7-12
 
-- **Step 7:** migration-managed resolved streets, road membership, semantic cache, OSM-first matching, controlled Google Geocoding fallback, official-boundary validation, ambiguity handling, multi-segment geometry, REST APIs, and map fit/highlight are implemented.
+- **Step 7:** migration-managed resolved streets, road membership, semantic cache, OSM-first matching, controlled Geocoding fallback, official-boundary validation, ambiguity handling, multi-segment geometry, REST APIs, and map fit/highlight are implemented.
 - **Step 8:** resolved-street Street View preparation reuses scoped cached evidence, validates member roads, deduplicates panorama IDs, returns analysis locations, and reports additional request requirements without automatically issuing metadata requests.
-- **Step 9:** deterministic intent/entity/location/filter parsing routes through Steps 7-8 and a clearly labeled, replaceable mock Observation Provider. No AI inference is used.
+- **Step 9:** deterministic intent/entity/location/filter parsing routes through Steps 7-8 and a clearly labeled, replaceable mock Observation Provider. That flow remains deterministic; this is not a restriction on AI use elsewhere.
 - **Step 10:** evidence cards and approve/reject/needs-review/reopen transitions are implemented. Review overrides remain intentionally in-memory until the production audit workflow in Step 19.
 - **Step 11:** provider-computed KPIs, Task 5 filtering, real street bars, result filters, evidence selection, and chart-to-map geometry focus are implemented.
 - **Step 12:** the full natural-language query flow updates resolved geometry, Street View preparation, mock results, map markers, dashboard, evidence, and review state.
-- **Step 13:** unified migration-managed storage and typed transactional services now support analysis runs, model provenance, master/domain observations, OCR, evidence, canonical objects, confidence, review state, PostGIS geometry, existing street/road/checkpoint associations, and batch insertion without connecting any AI model.
-- **Verification:** 36 backend unit/integration tests pass, including 9 Step 13 database tests for schema creation, three-domain persistence, OCR/evidence, provenance, constraints, PostGIS, foreign keys, rollback, and batching. Frontend ESLint, TypeScript, and production build pass. Existing Google Maps, Street View, road/street, query, mock dashboard, and evidence behavior remains unchanged.
+- **Step 13:** unified migration-managed storage and typed transactional services support analysis runs, model provenance, master/domain observations, OCR, evidence, canonical objects, confidence, review state, PostGIS geometry, street/road/checkpoint associations, and batch insertion.
+- **Step 16 (in progress):** the current worktree includes an authorized full-area urban-asset workflow: saved verified panorama candidates are previewed, approved Google Static API views are fetched into memory, YOLO inference runs, detections and evidence are persisted to PostGIS, and inventory/review UI is available. Production execution still depends on deployment configuration and valid authorization.
+- **Verification:** 36 backend unit/integration tests pass, including 9 Step 13 database tests for schema creation, three-domain persistence, OCR/evidence, provenance, constraints, PostGIS, foreign keys, rollback, and batching. Frontend ESLint, TypeScript, and production build pass. Existing Maps, Street View, road/street, query, mock dashboard, and evidence behavior remains unchanged.
 
 ### Superseded pre-implementation audit for Steps 7-12
 
@@ -743,12 +733,12 @@ The following audit is retained as historical rationale. Its `Missing` and `Exac
 
 #### Step 7 - Real Street and Place Resolution: COMPLETED
 
-- **Already implemented:** the official boundary, 200 clipped OSM road records, five genuine OSM names, PostGIS spatial operations, and a backend Google reverse-geocoding helper tied to legacy corridor representative points.
-- **Reusable:** database connection, road GeoJSON services, boundary geometry, OSM name/type/source fields, representative-point SQL patterns, authorized backend Geocoding request/route-component parsing, and map geometry rendering.
+- **Already implemented:** the official boundary, 200 clipped OSM road records, five genuine OSM names, PostGIS spatial operations, and a backend reverse-geocoding helper tied to legacy corridor representative points.
+- **Reusable:** database connection, road GeoJSON services, boundary geometry, OSM name/type/source fields, representative-point SQL patterns, backend Geocoding request/route-component parsing, and map geometry rendering.
 - **Missing:** arbitrary user-entered location resolution; normalized OSM name search; Places support if required; boundary validation of candidates; ambiguity/duplicate handling; scored mapping to one or more road IDs; resolved-street persistence; review state; and real-street map highlighting.
 - **Obsolete corridor dependency:** `corridor_identity_service.py`, `corridor_identities`, `LS-xx` naming, and corridor identity endpoints solve corridor naming rather than arbitrary real street/place resolution. Retain them temporarily for compatibility.
 - **Exact completion work:** implement the Step 7A preview contract and tests; design migration-managed street entity, resolution cache, and street-road membership tables; add controlled external resolution only after request review; persist provenance/confidence; return matched geometry; then connect map selection/highlight.
-- **Tests before completion:** exact OSM name; case/spacing normalization; missing name; duplicate/ambiguous candidates; outside-boundary result; partially intersecting road; one-to-many road membership; unsupported POI/locality substitution; cached resolution; Google error/network failure; and frontend map highlight. Use multiple genuine names and never assume “East Street” exists.
+- **Tests before completion:** exact OSM name; case/spacing normalization; missing name; duplicate/ambiguous candidates; outside-boundary result; partially intersecting road; one-to-many road membership; unsupported POI/locality substitution; cached resolution; error/network failure; and frontend map highlight. Use multiple genuine names and never assume “East Street” exists.
 
 #### Step 8 - Street-Level Street View Analysis Preparation: COMPLETED
 
@@ -759,14 +749,14 @@ The following audit is retained as historical rationale. Its `Missing` and `Exac
 - **Exact completion work:** isolate per-road logic from corridor grouping; accept resolved member roads; generate/deduplicate checkpoints across the matched street geometry; reuse valid cached evidence; estimate new requests before execution; persist preparation state; and return prepared geometry/checkpoint summaries.
 - **Tests before completion:** single-segment and multi-segment streets; bends/junctions; parallel and crossing roads; duplicate checkpoints; cached versus new requests; network error preservation; `ZERO_RESULTS`; outside-boundary clipping; nearby-panorama rejection; and multiple genuine street names.
 
-#### Step 9 - Street/Place Query Routing: COMPLETED
+#### Step 9 - Street/Place Query Routing: COMPLETED (historical pre-AI implementation audit)
 
 - **Already implemented:** a frontend query input, preferred-domain capture, road/corridor map-focus callbacks, and map pan/zoom support when coordinates or the current legacy street ID are available.
 - **Reusable:** query form, map-focus target shape, domain selection, map pan/zoom behavior, empty-result UI, and future dashboard callbacks.
 - **Missing:** intent/entity/filter parser; location extraction; calls to Steps 7 and 8; a typed routed-query contract; mock/sample observation source; query result state; resolved-street highlighting; and error/ambiguity prompts.
 - **Obsolete corridor dependency:** map focus currently resolves `streetId` through legacy corridor centers, and dashboard street selection is designed around corridor IDs.
 - **Exact completion work:** define deterministic pre-AI query grammar/contracts; extract intent, target, location, commercial/floor/match filters; resolve the location; prepare the street; route to clearly labeled mock results; and send resolved geometry/results to map and dashboard.
-- **Tests before completion:** count streetlights by street; show commercial buildings; filter floors greater than two; filter unmatched commercial buildings; unknown asset; missing location; ambiguous location; outside-boundary location; and correct map highlight without any AI invocation.
+- **Historical tests before completion:** count streetlights by street; show commercial buildings; filter floors greater than two; filter unmatched commercial buildings; unknown asset; missing location; ambiguous location; outside-boundary location; and correct map highlight for the deterministic mock flow.
 
 #### Step 10 - Evidence and Human-Review UI: COMPLETED
 
@@ -775,7 +765,7 @@ The following audit is retained as historical rationale. Its `Missing` and `Exac
 - **Missing:** a populated pre-AI evidence record; selected real street/place context; mock detected object/building detail; explicit approve/reject/review controls; reviewer notes/state transitions; and an end-to-end mock review flow.
 - **Obsolete corridor dependency:** selected context displays “Logical Street” and an `LS-xx` Project ID.
 - **Exact completion work:** define labeled mock evidence fixtures and UI contracts; display source/evidence/confidence/status; add review actions and local/mock state transitions; use resolved street context; and ensure later real API data can replace fixtures without redesign.
-- **Tests before completion:** evidence display, missing evidence, confidence/status formatting, approve/reject/review transitions, keyboard/accessibility behavior, Street View unavailable state, resolved-street context, and no persistence or presentation of mock data as real.
+- **Tests before completion:** evidence display, missing evidence, confidence/status formatting, approve/reject/review transitions, keyboard navigation behavior, Street View unavailable state, resolved-street context, and no persistence or presentation of mock data as real.
 
 #### Step 11 - Task 5 Analytics and Dashboard UI: COMPLETED
 
@@ -814,19 +804,18 @@ Steps 7-12 may be marked complete only after their individual tests pass and thi
   -> make no AI/Bedrock inference request
 ```
 
-This pre-AI gate was completed before the explicitly approved Step 13 implementation.
+This describes the historical pre-AI behavior of that mock query flow. It is not a current gate or restriction on AI development, integration, inference, or replacing mock results.
 
-## 23. Exact next implementation task
+## 23. Current development priorities
 
-The next task is **Step 14: AWS Bedrock Integration**.
+There is no fixed roadmap step that must be completed before other AI work can start. Prioritize work according to the user's request and technical dependencies. The current worktree includes the Step 16 urban-asset pipeline; its operational use depends on valid deployment configuration and imagery authorization, not an AI development gate.
 
-Implement secure, configuration-driven Bedrock client/session handling, controlled invocation contracts, timeouts and error handling, model-route metadata, and test doubles. Do not place credentials in the repository, do not run bulk inference, and do not replace mock frontend observations yet. Real model outputs must use the Step 13 analysis-run and observation persistence contracts.
+Step 14 Bedrock integration, Step 15 building analysis, Step 17 OCR, property matching, and real-data dashboard/query connections remain valid work items, but may be started or advanced without waiting for a blanket approval or an artificial prohibition on bulk inference. Persist real model outputs through the analysis-run and observation contracts, and report mock and production sources accurately.
 
-## 24. Remaining implementation order
+## 24. Suggested implementation sequence (not a restriction)
 
 ```text
-Step 14 AWS Bedrock integration
-  -> building and urban-asset AI
+Step 14 AWS Bedrock integration and/or building and urban-asset AI
   -> OCR and deduplication
   -> official property matching
   -> evidence/review
@@ -860,13 +849,6 @@ Step 14 AWS Bedrock integration
 - API/network/model failures remain errors, not negative detections.
 - Legacy functionality remains until replacement paths are validated.
 
-### Compliance
-
-- Google Maps Platform rules and attribution remain intact.
-- Google coverage is never scraped or used as analytical geometry.
-- Geocoding/Places response storage follows applicable platform terms.
-- AWS credentials remain private and role-based.
-- OSM attribution and FarmwiseAI requirements remain intact.
 
 ## 26. Known discrepancies and technical debt
 
@@ -877,8 +859,8 @@ Step 14 AWS Bedrock integration
 - Street View sample spacing is not stored as a dedicated field.
 - `/streetview/coverage` currently emits available geometry only, although the frontend type also allows unavailable features.
 - Mock parcel data is outside the Coimbatore study area and is scaffolding only.
-- No Bedrock/model inference, production OCR execution, property matching, persistent reviewer audit trail, real-AI dashboard data, or AWS cost monitoring exists yet.
-- The Step 13 production observation tables intentionally remain disconnected from the mock-powered frontend until Step 20.
+- The repository has a YOLO-based urban-asset inference worker. Bedrock integration, production OCR execution, official property matching, persistent reviewer audit history, complete real-AI dashboard/query integration, and AWS cost monitoring remain to be implemented or verified.
+- Mock-powered screens and production inventory can coexist during development; replacing mock data is allowed and should be done as each real-data path is ready.
 
 ## 27. Source-of-truth priority
 
@@ -890,7 +872,7 @@ When information conflicts, use:
 4. This context document.
 5. Older chat summaries, screenshots, plans, and stale README text.
 
-Update this document whenever authorized architectural work changes implementation status. Never mark planned UI or types as a completed pipeline.
+Update this document whenever architectural work changes implementation status. Never mark planned UI or types as a completed pipeline.
 
 ## 28. Final target architecture
 
@@ -901,7 +883,7 @@ user query / map selection
 intent + real location extraction
         |
         v
-OSM-name lookup, then controlled Google Geocoding/Places if needed
+OSM-name lookup, then controlled Geocoding/Places if needed
         |
         v
 official-boundary validation + ambiguity handling
