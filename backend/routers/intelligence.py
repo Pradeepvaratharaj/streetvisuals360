@@ -13,6 +13,8 @@ from schemas.urban_asset_inference import (
 )
 from schemas.urban_asset_analysis import AuthorizedImageRequest
 from schemas.street_batch_analysis import (
+    BuildingStreetBatchProgress,
+    BuildingStreetBatchScheduleResponse,
     StreetBatchProgress,
     StreetBatchRetryRequest,
     StreetBatchRetryResponse,
@@ -30,6 +32,7 @@ from schemas.ai_observations import (
 from services.ai_observation_service import (
     count_urban_asset_observations,
     get_urban_asset_observation,
+    list_building_observations,
     list_urban_asset_observations,
 )
 from services.observation_service import (
@@ -53,6 +56,10 @@ from services.urban_asset_inference_service import (
     inference_is_enabled,
 )
 from services.nova_lite_inference_service import get_nova_lite_inference_service
+from services.urban_asset_query_service import (
+    UrbanAssetQueryStreetNotFound,
+    query_urban_asset_inventory,
+)
 from services.authorized_imagery_service import (
     AuthorizedImageryError,
     GoogleStreetViewStaticApiAdapter,
@@ -68,6 +75,7 @@ from services.street_batch_analysis_service import (
     StreetBatchNotFoundError,
     StreetBatchQuotaError,
     get_street_batch_progress,
+    get_building_street_batch_progress,
     load_configured_google_authorization,
     retry_failed_street_batch_jobs,
     schedule_street_batch,
@@ -84,6 +92,173 @@ from services.analysis_session_service import (
 from services.asset_identity_review_service import review_queue, confirm_asset_identity
 
 router = APIRouter(prefix="/intelligence", tags=["pre-ai-intelligence"])
+
+
+@router.post(
+    "/buildings/street-batches",
+    response_model=BuildingStreetBatchScheduleResponse,
+    tags=["building-intelligence"],
+)
+def create_building_street_batch(payload: StreetBatchScheduleRequest, request: Request):
+    session = require_analysis_session(request)
+    require_csrf(request, session)
+    settings = AnalysisSessionSettings.from_environment()
+    imagery_settings = GoogleStreetViewAdapterSettings.from_environment()
+    if not imagery_settings.enabled or not imagery_settings.allow_image_retrieval:
+        raise HTTPException(
+            status_code=503,
+            detail="Live Street View imagery retrieval is disabled",
+        )
+    try:
+        get_nova_lite_inference_service().validate_configuration()
+        with MUTATION_LIMITER.acquire(session, settings):
+            authorization = load_configured_google_authorization()
+            model = StreetBatchModel.building_from_environment()
+            configuration = StaticViewConfiguration(
+                configuration_version="gsv-building-cardinal-v1",
+                heading_mode="cardinal",
+                max_views_per_panorama=payload.max_views_per_panorama
+            )
+            result = schedule_street_batch(
+                payload.street_id,
+                authorization,
+                model,
+                confidence_threshold=payload.confidence_threshold,
+                configuration=configuration,
+                requested_query=payload.requested_query,
+                intelligence_type="building",
+            )
+            claim_analysis_run_access(result["run_id"], session)
+        audit_analysis_event(
+            "building_batch_started",
+            session,
+            run_id=result["run_id"],
+            street_id=payload.street_id,
+        )
+        return result
+    except StreetBatchNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except StreetBatchQuotaError as error:
+        audit_analysis_event(
+            "building_batch_rejected",
+            session,
+            reason="quota",
+            street_id=payload.street_id,
+        )
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except StreetBatchConflictError as error:
+        audit_analysis_event(
+            "building_batch_rejected",
+            session,
+            reason="conflict",
+            street_id=payload.street_id,
+        )
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except (StreetBatchConfigurationError, InferenceConfigurationError) as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except (psycopg.Error, OSError, ValueError) as error:
+        raise HTTPException(
+            status_code=503, detail="Building batch scheduling is unavailable"
+        ) from error
+
+
+@router.get(
+    "/buildings/street-batches/{run_id}",
+    response_model=BuildingStreetBatchProgress,
+    tags=["building-intelligence"],
+)
+def building_street_batch_progress(request: Request, run_id: int = Path(ge=1)):
+    session = require_analysis_session(request)
+    require_analysis_run_access(run_id, session)
+    try:
+        return get_building_street_batch_progress(run_id)
+    except StreetBatchNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except (psycopg.Error, OSError, ValueError) as error:
+        raise HTTPException(
+            status_code=503, detail="Building batch progress is unavailable"
+        ) from error
+
+
+@router.post(
+    "/buildings/street-batches/{run_id}/retry",
+    response_model=StreetBatchRetryResponse,
+    tags=["building-intelligence"],
+)
+def retry_building_street_batch(
+    payload: StreetBatchRetryRequest,
+    request: Request,
+    run_id: int = Path(ge=1),
+):
+    session = require_analysis_session(request)
+    require_csrf(request, session)
+    require_analysis_run_access(run_id, session)
+    settings = AnalysisSessionSettings.from_environment()
+    try:
+        with MUTATION_LIMITER.acquire(session, settings):
+            result = retry_failed_street_batch_jobs(
+                run_id,
+                approved_by=session.user_id,
+                reason=payload.reason,
+                intelligence_type="building",
+            )
+        audit_analysis_event(
+            "building_batch_retried",
+            session,
+            run_id=run_id,
+            retried_jobs=result["retried_jobs"],
+        )
+        return result
+    except StreetBatchNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except (psycopg.Error, OSError, ValueError) as error:
+        raise HTTPException(
+            status_code=503, detail="Building batch retry is unavailable"
+        ) from error
+
+
+@router.get("/buildings/observations", tags=["building-intelligence"])
+def building_observations(
+    street_id: str = Query(min_length=1, max_length=120),
+    run_id: int | None = Query(default=None, ge=1),
+    limit: int = Query(default=500, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+):
+    try:
+        return list_building_observations(
+            street_id, run_id=run_id, limit=limit, offset=offset
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except (psycopg.Error, OSError) as error:
+        raise HTTPException(
+            status_code=503, detail="Building observations are unavailable"
+        ) from error
+
+
+@router.get(
+    "/buildings/area-runs/{run_id}/observations",
+    tags=["building-intelligence"],
+)
+def building_area_observations(
+    request: Request,
+    run_id: int = Path(ge=1),
+    limit: int = Query(default=500, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+):
+    session = require_analysis_session(request)
+    require_analysis_run_access(run_id, session)
+    try:
+        return list_building_observations(
+            area_run_id=run_id, limit=limit, offset=offset
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except (psycopg.Error, OSError) as error:
+        raise HTTPException(
+            status_code=503, detail="Building area observations are unavailable"
+        ) from error
+
 
 class AssetIdentityReview(BaseModel):
     observation_ids: list[int] = Field(min_length=1, max_length=200)
@@ -126,6 +301,12 @@ class QueryRequest(BaseModel):
     query: str = Field(min_length=3, max_length=500)
     allow_google: bool = True
     context_street_id: str | None = Field(default=None, max_length=80)
+
+
+class UrbanAssetQueryRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=500)
+    street_id: str = Field(min_length=1, max_length=120)
+    model_provider: Literal["ultralytics", "amazon-bedrock"] | None = None
 
 
 class ReviewUpdate(BaseModel):
@@ -373,6 +554,7 @@ def urban_asset_observations(
     model_provider: Literal["ultralytics", "amazon-bedrock"] | None = Query(default=None),
     street_id: str | None = Query(default=None, max_length=120),
     road_id: int | None = Query(default=None, ge=1),
+    road_ids: list[int] | None = Query(default=None),
     west: float | None = Query(default=None, ge=-180, le=180),
     south: float | None = Query(default=None, ge=-90, le=90),
     east: float | None = Query(default=None, ge=-180, le=180),
@@ -388,6 +570,7 @@ def urban_asset_observations(
             model_provider=model_provider,
             street_id=street_id,
             road_id=road_id,
+            road_ids=road_ids,
             west=west,
             south=south,
             east=east,
@@ -414,6 +597,7 @@ def urban_asset_counts(
     model_provider: Literal["ultralytics", "amazon-bedrock"] | None = Query(default=None),
     street_id: str | None = Query(default=None, max_length=120),
     road_id: int | None = Query(default=None, ge=1),
+    road_ids: list[int] | None = Query(default=None),
     west: float | None = Query(default=None, ge=-180, le=180),
     south: float | None = Query(default=None, ge=-90, le=90),
     east: float | None = Query(default=None, ge=-180, le=180),
@@ -426,6 +610,7 @@ def urban_asset_counts(
             model_provider=model_provider,
             street_id=street_id,
             road_id=road_id,
+            road_ids=road_ids,
             west=west,
             south=south,
             east=east,
@@ -474,6 +659,46 @@ def route_pre_ai_query(payload: QueryRequest):
         )
     except (psycopg.Error, OSError, ValueError) as error:
         raise HTTPException(status_code=503, detail="Query routing is unavailable") from error
+
+
+@router.post("/queries/urban-assets")
+def query_saved_urban_assets(payload: UrbanAssetQueryRequest, request: Request):
+    session = require_analysis_session(request)
+    require_csrf(request, session)
+    settings = AnalysisSessionSettings.from_environment()
+    try:
+        with MUTATION_LIMITER.acquire(session, settings):
+            result = query_urban_asset_inventory(
+                payload.query,
+                payload.street_id,
+                payload.model_provider,
+            )
+        audit_analysis_event(
+            "urban_asset_query_completed",
+            session,
+            street_id=payload.street_id,
+            result_count=result["result_count"],
+            status=result["status"],
+        )
+        return result
+    except UrbanAssetQueryStreetNotFound as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except InferenceInputError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except InferenceConfigurationError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except UrbanAssetInferenceError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Nova Lite query interpretation is unavailable",
+        ) from error
+    except (psycopg.Error, OSError) as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Saved urban asset observations are unavailable",
+        ) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @router.get("/observations/mock/{street_id}")

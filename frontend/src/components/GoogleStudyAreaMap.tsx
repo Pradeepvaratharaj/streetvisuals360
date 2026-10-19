@@ -6,16 +6,25 @@ import {
   fetchStreetViewCoverage,
   fetchStudyArea,
   type CorridorCollection,
+  type BuildingObservation,
   type PreAiObservation,
   type ResolvedStreet,
   type RoadFeature,
   type RoadSummary,
   type StudyAreaProperties,
-  type UrbanAssetModelProvider,
+  type UrbanAssetModelView,
   type UrbanAssetInventoryItem,
 } from '../services/api'
 import { loadGoogleMapLibraries } from '../services/googleMaps'
 import type { MapFocusTarget } from '../types/intelligence'
+import {
+  buildingFloorMarkerColor,
+  buildingPanoramaFloorCount,
+  buildingPanoramaKey,
+  buildingUseCode,
+  buildingUseColor,
+  buildingUseLabel,
+} from '../utils/buildingSightings'
 
 export type RoadClickLocation = {
   lat: number
@@ -45,10 +54,15 @@ type GoogleStudyAreaMapProps = {
   resolvedStreet?: ResolvedStreet | null
   resultObservations?: PreAiObservation[]
   inventoryObservations?: UrbanAssetInventoryItem[]
-  inventoryModelProvider: UrbanAssetModelProvider
-  onInventoryModelProviderChange: (provider: UrbanAssetModelProvider) => void
+  buildingObservations?: BuildingObservation[]
+  inventoryModelProvider: UrbanAssetModelView
+  onInventoryModelProviderChange: (provider: UrbanAssetModelView) => void
   selectedInventoryObservationId?: number | null
   onInventoryObservationSelect?: (observationId: number) => void
+  selectedBuildingObservationId?: number | null
+  selectedBuildingPanoramaKey?: string | null
+  buildingFloorColorMode?: boolean
+  onBuildingObservationSelect?: (observationId: number, panoramaKey: string) => void
   toolbarActions?: ReactNode
 }
 
@@ -178,6 +192,11 @@ function GoogleStudyAreaMap({
   onInventoryModelProviderChange,
   selectedInventoryObservationId,
   onInventoryObservationSelect,
+  buildingObservations = [],
+  selectedBuildingObservationId,
+  selectedBuildingPanoramaKey,
+  buildingFloorColorMode = false,
+  onBuildingObservationSelect,
   toolbarActions,
 }: GoogleStudyAreaMapProps) {
   const mapContainer = useRef<HTMLDivElement>(null)
@@ -191,6 +210,7 @@ function GoogleStudyAreaMap({
   const resolvedStreetLayerRef = useRef<google.maps.Data | null>(null)
   const resultMarkersRef = useRef<google.maps.Marker[]>([])
   const inventoryMarkersRef = useRef<google.maps.Marker[]>([])
+  const buildingMarkersRef = useRef<google.maps.Marker[]>([])
   const corridorFeaturesRef = useRef<CorridorCollection['features']>([])
   const activeCorridorIdRef = useRef<string | null>(null)
   const selectedMarkerRef = useRef<google.maps.Marker | null>(null)
@@ -336,7 +356,7 @@ function GoogleStudyAreaMap({
     if (!map || mapState !== 'ready') return
 
     inventoryObservations.forEach((observation) => {
-      if (observation.model.provider !== inventoryModelProvider) return
+      if (inventoryModelProvider !== 'all' && observation.model.provider !== inventoryModelProvider) return
       const assetPosition = pointLocation(observation.asset_location)
       const observationPosition = assetPosition ?? pointLocation(observation.observation_location)
       if (!observationPosition) return
@@ -348,17 +368,19 @@ function GoogleStudyAreaMap({
         zIndex: selected ? 15 : 12,
         icon: {
           path: google.maps.SymbolPath.CIRCLE,
-          fillColor: selected ? '#f59e0b' : assetPosition ? '#7c3aed' : '#0f766e',
-          fillOpacity: 0.95,
-          strokeColor: '#ffffff',
+          fillColor: '#0f766e',
+          fillOpacity: 0.92,
+          strokeColor: selected ? '#f59e0b' : '#ffffff',
           strokeOpacity: 1,
-          strokeWeight: 1.5,
-          scale: selected ? 7 : 5,
+          strokeWeight: selected ? 3 : 1,
+          scale: resolvedStreet ? (selected ? 6 : 4.5) : (selected ? 5 : 3),
         },
       })
       observationMarker.addListener('click', () => {
         onInventoryObservationSelect?.(observation.observation_id)
+        map.panTo(observationPosition)
       })
+      if (selected) map.panTo(observationPosition)
       inventoryMarkersRef.current.push(observationMarker)
 
     })
@@ -367,7 +389,88 @@ function GoogleStudyAreaMap({
     inventoryModelProvider,
     mapState,
     onInventoryObservationSelect,
+    resolvedStreet,
     selectedInventoryObservationId,
+  ])
+
+  useEffect(() => {
+    buildingMarkersRef.current.forEach((marker) => {
+      google.maps.event.clearInstanceListeners(marker)
+      marker.setMap(null)
+    })
+    buildingMarkersRef.current = []
+    const map = mapRef.current
+    if (!map || mapState !== 'ready') return
+
+    const observationsByPanorama = new Map<string, {
+      position: google.maps.LatLngLiteral
+      panoramaId: string | null
+      observations: BuildingObservation[]
+    }>()
+    buildingObservations.forEach((observation) => {
+      const position = pointLocation(observation.panorama?.camera_location ?? null)
+        ?? pointLocation(observation.observation_location)
+      if (!position) return
+      const key = buildingPanoramaKey(observation)
+      const panoramaId = observation.panorama?.panorama_id ?? null
+      const group = observationsByPanorama.get(key)
+      if (group) group.observations.push(observation)
+      else observationsByPanorama.set(key, { position, panoramaId, observations: [observation] })
+    })
+
+    observationsByPanorama.forEach(({ position, panoramaId, observations: panoramaObservations }) => {
+      const selectedIndex = panoramaObservations.findIndex(
+        (observation) => observation.observation_id === selectedBuildingObservationId,
+      )
+      const panoramaKey = buildingPanoramaKey(panoramaObservations[0])
+      const selected = selectedBuildingPanoramaKey === panoramaKey
+      const representative = selectedIndex >= 0
+        ? panoramaObservations[selectedIndex]
+        : panoramaObservations[0]
+      const visibleFloors = buildingPanoramaFloorCount(panoramaObservations)
+      const floorColor = buildingFloorMarkerColor(
+        buildingFloorColorMode ? visibleFloors : null,
+      )
+      const floorLabel = visibleFloors == null
+        ? 'floor count unavailable'
+        : `${visibleFloors} visible floor${visibleFloors === 1 ? '' : 's'}`
+      const useSummary = Object.entries(
+        panoramaObservations.reduce<Record<string, number>>((counts, observation) => {
+          counts[observation.building_use] = (counts[observation.building_use] ?? 0) + 1
+          return counts
+        }, {}),
+      ).map(([use, count]) => `${count} ${buildingUseLabel(use)}`).join(', ')
+      const marker = new google.maps.Marker({
+        map,
+        position,
+        title: `Panorama ${panoramaId ?? 'without a saved panorama ID'} — ${panoramaObservations.length} building sightings: ${useSummary}${buildingFloorColorMode ? `. ${floorLabel}` : ''}. Click to view this panorama's inferences.`,
+        zIndex: selected ? 16 : 13,
+        icon: {
+          path: google.maps.SymbolPath.CIRCLE,
+          fillColor: floorColor ?? '#0f766e',
+          fillOpacity: 0.94,
+          strokeColor: selected ? (floorColor ?? '#f59e0b') : '#ffffff',
+          strokeOpacity: 1,
+          strokeWeight: selected ? 3 : 1.5,
+          scale: selected ? 8 : 5,
+        },
+      })
+      marker.addListener('click', () => {
+        onBuildingObservationSelect?.(
+          representative.observation_id,
+          panoramaKey,
+        )
+        map.panTo(position)
+      })
+      buildingMarkersRef.current.push(marker)
+    })
+  }, [
+    buildingObservations,
+    mapState,
+    onBuildingObservationSelect,
+    selectedBuildingPanoramaKey,
+    selectedBuildingObservationId,
+    buildingFloorColorMode,
   ])
 
   useEffect(() => {
@@ -399,6 +502,7 @@ function GoogleStudyAreaMap({
           loadGoogleMapLibraries(),
           fetchStudyArea(abortController.signal),
         ])
+
         if (!active || !mapContainer.current) return
         if (studyArea.features.length === 0) {
           setMapState('empty')
@@ -692,6 +796,15 @@ function GoogleStudyAreaMap({
           <strong>Inventory model</strong>
           <label>
             <input
+              checked={inventoryModelProvider === 'all'}
+              name="urban-asset-inventory-model"
+              onChange={() => onInventoryModelProviderChange('all')}
+              type="radio"
+            />
+            Both
+          </label>
+          <label>
+            <input
               checked={inventoryModelProvider === 'ultralytics'}
               name="urban-asset-inventory-model"
               onChange={() => onInventoryModelProviderChange('ultralytics')}
@@ -769,8 +882,25 @@ function GoogleStudyAreaMap({
           <span><i className="legend-current-location" aria-hidden="true" /> Current Street View location</span>
           {inventoryObservations.length > 0 && (
             <>
-              <span><i className="legend-inventory-observation" aria-hidden="true" /> Teal symbols: camera sightings</span>
-              <span><i className="legend-inventory-asset" aria-hidden="true" /> Purple symbols: verified asset positions</span>
+              <span><i className="legend-inventory-observation" aria-hidden="true" /> Teal dots: saved asset observations</span>
+              <span><i className="legend-selected-observation" aria-hidden="true" /> Amber border: selected observation</span>
+            </>
+          )}
+          {buildingObservations.length > 0 && (
+            <>
+              <span><i className="legend-building-observation" aria-hidden="true" /> Teal dot: one saved Street View panorama; select to view its building inferences</span>
+              {Array.from(new Set(buildingObservations.map((observation) => observation.building_use)))
+                .sort()
+                .map((buildingUse) => (
+                  <span key={buildingUse}>
+                    <i
+                      aria-hidden="true"
+                      className="legend-building-use"
+                      style={{ backgroundColor: buildingUseColor(buildingUse) }}
+                    />
+                    {buildingUseCode(buildingUse)}: {buildingUseLabel(buildingUse)}
+                  </span>
+                ))}
             </>
           )}
         </div>

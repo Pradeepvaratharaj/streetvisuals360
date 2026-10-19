@@ -1,9 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
-import type { ClickedStreetViewResult, RoadFeature, UrbanAssetInventoryDetail } from '../services/api'
+import type {
+  BuildingObservation,
+  ClickedStreetViewResult,
+  RoadFeature,
+  UrbanAssetInventoryDetail,
+} from '../services/api'
 import StreetViewDetectionOverlay from './StreetViewDetectionOverlay'
-import { detectionView } from '../services/detectionProjection'
+import { detectionFocusPov, detectionView } from '../services/detectionProjection'
 import { loadGoogleMapLibraries } from '../services/googleMaps'
 import type { RoadClickLocation } from './GoogleStudyAreaMap'
+import {
+  buildingSightingIdentifier,
+  buildingUseCode,
+  buildingUseLabel,
+} from '../utils/buildingSightings'
 
 type ViewerState = 'idle' | 'loading' | 'available' | 'unavailable' | 'error'
 
@@ -20,6 +30,8 @@ type StreetViewPanelProps = {
   initialHeading?: number | null
   initialPitch?: number | null
   detection?: UrbanAssetInventoryDetail | null
+  buildingObservations?: BuildingObservation[]
+  selectedBuildingObservationId?: number | null
   onPositionChange?: (location: RoadClickLocation) => void
   onLocationDescriptionChange?: (
     description: string,
@@ -36,6 +48,8 @@ function StreetViewPanel({
   initialHeading,
   initialPitch,
   detection,
+  buildingObservations = [],
+  selectedBuildingObservationId,
   onPositionChange,
   onLocationDescriptionChange,
   onPanoramaLoadFailure,
@@ -48,6 +62,15 @@ function StreetViewPanel({
   const collapsed = Boolean(
     result?.panorama_id && collapsedPanoramaId === result.panorama_id,
   )
+  const buildingObservation = buildingObservations.find(
+    (observation) => observation.observation_id === selectedBuildingObservationId,
+  ) ?? null
+  const overlayDetail = detection ?? buildingObservation ?? null
+  const panoramaBuildingObservations = result?.panorama_id
+    ? buildingObservations.filter(
+      (observation) => observation.panorama?.panorama_id === result.panorama_id,
+    )
+    : []
 
   useEffect(() => {
     if (!location || !panoramaContainer.current) {
@@ -148,7 +171,7 @@ function StreetViewPanel({
           pitch: initialPitch ?? 0,
         })
         panoramaRef.current.setVisible(true)
-        const detectionSource = detection ? detectionView(detection) : null
+        const detectionSource = overlayDetail ? detectionView(overlayDetail) : null
         if (detectionSource) panoramaRef.current.setZoom(Math.log2(180 / detectionSource.fov))
       } catch (error) {
         if (!active) return
@@ -175,7 +198,7 @@ function StreetViewPanel({
     onPanoramaLoadFailure,
     onPositionChange,
     result,
-    detection,
+    overlayDetail,
   ])
 
   const displayState: ViewerState = !location
@@ -220,15 +243,19 @@ function StreetViewPanel({
           )}
         </div>
       </div>
-      {detection && (
+      {overlayDetail && (
         <div className="streetview-detection-toolbar">
-          <span>{detection.asset_type.replaceAll('_', ' ')} · {Math.round(detection.confidence * 100)}% · AI detection</span>
-          {detectionView(detection) ? <button type="button" onClick={() => {
-            const view = detectionView(detection)
+          <span>{detection
+            ? `${detection.asset_type.replaceAll('_', ' ')} · ${Math.round(detection.confidence * 100)}% · AI detection`
+            : `${buildingSightingIdentifier(buildingObservation!.observation_id)} · ${buildingUseCode(buildingObservation!.building_use)} ${buildingUseLabel(buildingObservation!.building_use)} · ${Math.round(buildingObservation!.confidence * 100)}% · camera sighting`}
+          </span>
+          {detectionView(overlayDetail) ? <button type="button" onClick={() => {
+            const view = detectionView(overlayDetail)
             if (!view || !panoramaRef.current) return
+            const focus = detectionFocusPov(view)
             setCollapsedPanoramaId(null)
             panoramaRef.current.setPano(view.panoramaId)
-            panoramaRef.current.setPov({ heading: view.heading, pitch: view.pitch })
+            panoramaRef.current.setPov(focus)
             panoramaRef.current.setZoom(Math.log2(180 / view.fov))
             panoramaRef.current.setVisible(true)
           }}>Return to detection view</button> : <span>Box unavailable: incomplete saved viewpoint</span>}
@@ -236,7 +263,16 @@ function StreetViewPanel({
       )}
       <div className="streetview-viewport">
         <div className="streetview-panorama" ref={panoramaContainer} />
-        {detection && <StreetViewDetectionOverlay panorama={overlayPanorama} detail={detection} />}
+        {detection
+          ? <StreetViewDetectionOverlay panorama={overlayPanorama} detail={detection} selected />
+          : panoramaBuildingObservations.map((observation) => (
+            <StreetViewDetectionOverlay
+              detail={observation}
+              key={observation.observation_id}
+              panorama={overlayPanorama}
+              selected={observation.observation_id === selectedBuildingObservationId}
+            />
+          ))}
       </div>
       {displayState !== 'available' && (
         <div className={`streetview-panel__state streetview-panel__state--${displayState}`}>

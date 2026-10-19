@@ -134,6 +134,19 @@ class StreetViewStaticViewPreparationTests(unittest.TestCase):
         self.assertEqual([view.heading for view in report.views], [90, 270])
         self.assertEqual(len({view.view_identifier for view in report.views}), 2)
 
+    def test_cardinal_mode_uses_four_unique_absolute_headings(self):
+        report = self.dry_run(
+            [candidate(candidate_heading=37)],
+            configuration_version="gsv-building-cardinal-v1",
+            heading_mode="cardinal",
+            max_views_per_panorama=4,
+        )
+        self.assertEqual(
+            [view.heading for view in report.views],
+            [0, 90, 180, 270],
+        )
+        self.assertEqual(len({view.view_identifier for view in report.views}), 4)
+
     def test_stable_road_and_street_association_is_preserved(self):
         view = self.dry_run([candidate()]).views[0]
         self.assertEqual(view.road_id, 17)

@@ -130,6 +130,7 @@ class UrbanAssetJobClaim(AnalysisContract):
     lease_token: str
     lease_generation: int
     lease_expires_at: datetime
+    intelligence_type: Literal["urban", "building", "satellite"] = "urban"
 
 
 class BatchWorkerResult(AnalysisContract):

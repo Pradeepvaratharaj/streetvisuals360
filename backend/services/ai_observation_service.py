@@ -290,6 +290,8 @@ def _inventory_filter_sql(
     model_provider: str | None = None,
     street_id: str | None = None,
     road_id: int | None = None,
+    road_ids: list[int] | None = None,
+    search_terms: list[str] | None = None,
     west: float | None = None,
     south: float | None = None,
     east: float | None = None,
@@ -312,6 +314,20 @@ def _inventory_filter_sql(
         "amazon-bedrock",
     }:
         raise ValueError("Unsupported urban asset model provider")
+    if road_ids is not None and any(
+        not isinstance(value, int) or isinstance(value, bool) or value < 1
+        for value in road_ids
+    ):
+        raise ValueError("Road IDs must be positive integers")
+    if search_terms is not None and (
+        not isinstance(search_terms, list)
+        or len(search_terms) > 5
+        or any(
+            not isinstance(term, str) or not term.strip() or len(term) > 60
+            for term in search_terms
+        )
+    ):
+        raise ValueError("Search terms must contain at most five non-empty terms")
 
     clauses = [
         "observation.intelligence_type = 'urban'",
@@ -325,12 +341,40 @@ def _inventory_filter_sql(
     if model_provider is not None:
         clauses.append("model.provider = %s")
         parameters.append(model_provider)
-    if street_id is not None:
+    if street_id is not None and road_ids:
+        clauses.append(
+            "(observation.street_id = %s OR observation.road_id = ANY(%s))"
+        )
+        parameters.extend([street_id, road_ids])
+    elif street_id is not None:
         clauses.append("observation.street_id = %s")
         parameters.append(street_id)
+    elif road_ids:
+        clauses.append("observation.road_id = ANY(%s)")
+        parameters.append(road_ids)
     if road_id is not None:
         clauses.append("observation.road_id = %s")
         parameters.append(road_id)
+    for term in search_terms or []:
+        clauses.append(
+            """
+            (
+                POSITION(LOWER(%s) IN LOWER(CONCAT_WS(
+                    ' ', urban.asset_subtype, urban.condition,
+                    urban.attributes::text, observation.metadata::text
+                ))) > 0
+                OR EXISTS (
+                    SELECT 1
+                    FROM ocr_observations AS ocr
+                    WHERE ocr.observation_id = observation.observation_id
+                      AND POSITION(LOWER(%s) IN LOWER(CONCAT_WS(
+                          ' ', ocr.text, ocr.normalized_text
+                      ))) > 0
+                )
+            )
+            """
+        )
+        parameters.extend([term.strip(), term.strip()])
     if supplied_bounds == 4:
         clauses.append(
             "ST_Intersects(observation.geom, ST_MakeEnvelope(%s, %s, %s, %s, 4326))"
@@ -399,6 +443,8 @@ def list_urban_asset_observations(
     model_provider: str | None = None,
     street_id: str | None = None,
     road_id: int | None = None,
+    road_ids: list[int] | None = None,
+    search_terms: list[str] | None = None,
     west: float | None = None,
     south: float | None = None,
     east: float | None = None,
@@ -413,6 +459,8 @@ def list_urban_asset_observations(
         model_provider=model_provider,
         street_id=street_id,
         road_id=road_id,
+        road_ids=road_ids,
+        search_terms=search_terms,
         west=west,
         south=south,
         east=east,
@@ -501,6 +549,7 @@ def count_urban_asset_observations(
     model_provider: str | None = None,
     street_id: str | None = None,
     road_id: int | None = None,
+    road_ids: list[int] | None = None,
     west: float | None = None,
     south: float | None = None,
     east: float | None = None,
@@ -512,6 +561,7 @@ def count_urban_asset_observations(
         model_provider=model_provider,
         street_id=street_id,
         road_id=road_id,
+        road_ids=road_ids,
         west=west,
         south=south,
         east=east,
@@ -654,6 +704,166 @@ def get_urban_asset_observation(observation_id: int) -> dict | None:
                 (observation_id, list(SUPPORTED_URBAN_ASSET_TYPES)),
             )
             return _row_dict(cursor, cursor.fetchone())
+
+
+def list_building_observations(
+    street_id: str | None = None,
+    *,
+    run_id: int | None = None,
+    area_run_id: int | None = None,
+    limit: int = 500,
+    offset: int = 0,
+) -> dict:
+    if area_run_id is not None and (street_id is not None or run_id is not None):
+        raise ValueError("area_run_id cannot be combined with street_id or run_id")
+    if street_id is None and area_run_id is None:
+        raise ValueError("street_id or area_run_id is required")
+    if street_id is not None and not street_id.strip():
+        raise ValueError("street_id cannot be empty")
+    if not 1 <= limit <= 1000 or offset < 0:
+        raise ValueError("limit or offset is invalid")
+    clauses = ["observation.intelligence_type = 'building'"]
+    parameters: list = []
+    if area_run_id is not None:
+        if area_run_id < 1:
+            raise ValueError("area_run_id must be a positive integer")
+        clauses.append(
+            """EXISTS (
+                   SELECT 1 FROM analysis_runs AS area_run
+                   WHERE area_run.run_id = %s
+                     AND area_run.target_type = 'study_area'
+                     AND area_run.intelligence_type = 'building'
+               )"""
+        )
+        parameters.append(area_run_id)
+        clauses.append(
+            """(
+                   observation.run_id = %s
+                   OR observation.metadata->>'analysis_job_id' = ANY (
+                       SELECT jsonb_array_elements_text(
+                           processing_metadata->'area_job_ids'
+                       )
+                       FROM analysis_runs
+                       WHERE run_id = %s
+                         AND target_type = 'study_area'
+                         AND intelligence_type = 'building'
+                   )
+               )"""
+        )
+        parameters.extend((area_run_id, area_run_id))
+    else:
+        clauses.append("observation.street_id = %s")
+        parameters.append(street_id)
+    clauses.append(
+        "NOT COALESCE(observation.metadata @> '{\"retired\": true}'::jsonb, FALSE)"
+    )
+    if run_id is not None:
+        if run_id < 1:
+            raise ValueError("run_id must be a positive integer")
+        clauses.append("observation.run_id = %s")
+        parameters.append(run_id)
+    where_sql = " AND ".join(clauses)
+    with get_database_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                f"""
+                SELECT COUNT(*)::int
+                FROM ai_observations AS observation
+                WHERE {where_sql}
+                """,
+                parameters,
+            )
+            total = int(cursor.fetchone()[0])
+            cursor.execute(
+                f"""
+                SELECT observation.observation_id, observation.run_id,
+                       observation.street_id, observation.road_id,
+                       observation.object_subtype AS building_use,
+                       observation.confidence, observation.review_status,
+                       COALESCE(observation.observed_at, observation.created_at)
+                           AS analysis_timestamp,
+                       COALESCE(
+                           panorama.camera_location,
+                           ST_AsGeoJSON(observation.geom)::jsonb
+                       ) AS observation_location,
+                       building.visible_floors, building.commercial_activity,
+                       building.building_condition, building.frontage_type,
+                       building.use_confidence, building.floor_confidence,
+                       building.condition_confidence, building.attributes,
+                       observation.metadata AS observation_metadata,
+                       jsonb_build_object(
+                           'model_id', model.model_id,
+                           'model_name', model.model_name,
+                           'model_version', model.model_version,
+                           'provider', model.provider,
+                           'model_type', model.model_type
+                       ) AS model,
+                       CASE WHEN panorama.evidence_id IS NULL THEN NULL
+                            ELSE jsonb_build_object(
+                                'evidence_id', panorama.evidence_id,
+                                'panorama_id', panorama.panorama_id,
+                                'checkpoint_sample_id', panorama.checkpoint_sample_id,
+                                'camera_location', panorama.camera_location,
+                                'heading', panorama.heading,
+                                'pitch', panorama.pitch,
+                                'field_of_view', panorama.field_of_view,
+                                'bounding_region', panorama.bounding_region
+                            ) END AS panorama,
+                       run.status AS run_status,
+                       run.target_reference AS run_target_reference
+                FROM ai_observations AS observation
+                JOIN building_observations AS building
+                  ON building.observation_id = observation.observation_id
+                JOIN ai_models AS model ON model.model_id = observation.model_id
+                JOIN analysis_runs AS run ON run.run_id = observation.run_id
+                LEFT JOIN LATERAL (
+                    SELECT evidence.evidence_id,
+                           COALESCE(
+                               evidence.panorama_id,
+                               checkpoint.panorama_id,
+                               location_cache.panorama_id
+                           ) AS panorama_id,
+                           evidence.checkpoint_sample_id,
+                           CASE
+                               WHEN COALESCE(
+                                   checkpoint.panorama_geometry,
+                                   location_cache.panorama_geometry
+                               ) IS NULL THEN NULL
+                               ELSE ST_AsGeoJSON(COALESCE(
+                                   checkpoint.panorama_geometry,
+                                   location_cache.panorama_geometry
+                               ))::jsonb
+                           END AS camera_location,
+                           evidence.heading, evidence.pitch,
+                           evidence.field_of_view, evidence.bounding_region
+                    FROM observation_evidence AS evidence
+                    LEFT JOIN streetview_samples AS checkpoint
+                      ON checkpoint.id = evidence.checkpoint_sample_id
+                    LEFT JOIN streetview_location_cache AS location_cache
+                      ON location_cache.id = evidence.streetview_location_cache_id
+                    WHERE evidence.observation_id = observation.observation_id
+                      AND evidence.source_type = 'streetview'
+                    ORDER BY evidence.evidence_id
+                    LIMIT 1
+                ) AS panorama ON TRUE
+                WHERE {where_sql}
+                ORDER BY observation.observation_id
+                LIMIT %s OFFSET %s
+                """,
+                [*parameters, limit, offset],
+            )
+            observations = [
+                _row_dict(cursor, row) for row in cursor.fetchall()
+            ]
+    return {
+        "data_source": "SAVED_AI_OBSERVATIONS",
+        "is_mock": False,
+        "inference_triggered": False,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+        "observations": observations,
+    }
 
 
 def create_ai_observations_batch(payloads: list[AIObservationCreate]) -> list[dict]:

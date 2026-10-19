@@ -12,6 +12,7 @@ from schemas.ai_observations import (
     AIObservationCreate,
     AnalysisRunCreate,
     CanonicalObjectCreate,
+    OCRObservationCreate,
     ObservationEvidenceCreate,
     UrbanObservationCreate,
 )
@@ -20,6 +21,7 @@ from services.ai_observation_service import (
     count_urban_asset_observations,
     create_analysis_run,
     create_canonical_object,
+    create_ocr_observation,
     create_urban_observation,
     ensure_ai_observation_schema,
     get_urban_asset_observation,
@@ -49,6 +51,17 @@ class UrbanAssetInventoryTests(unittest.TestCase):
 
     def setUp(self):
         self.token = uuid4().hex
+        alternate_street_id = f"alternate-{self.token}"
+        self.street_counts_before = count_urban_asset_observations(
+            street_id=self.street["street_id"]
+        )
+        self.road_street_lights_before = list_urban_asset_observations(
+            road_id=self.street["road_ids"][0], asset_type="street_light"
+        )["total"]
+        self.resolved_street_before = count_urban_asset_observations(
+            street_id=alternate_street_id,
+            road_ids=self.street["road_ids"],
+        )["total"]
         self.model = register_ai_model(
             AIModelCreate(
                 model_name=f"TEST_INVENTORY_{self.token}",
@@ -93,7 +106,7 @@ class UrbanAssetInventoryTests(unittest.TestCase):
                         street_id=self.street["street_id"],
                         road_id=self.street["road_ids"][0],
                         geometry={"type": "Point", "coordinates": coordinates},
-                        confidence=0.9 - index * 0.05,
+                        confidence=0.95 if asset_type == "dustbin" else 0.9 - index * 0.05,
                         model_id=self.model["model_id"],
                         canonical_object_id=(
                             canonical["canonical_object_id"] if index == 0 else None
@@ -149,6 +162,17 @@ class UrbanAssetInventoryTests(unittest.TestCase):
                 source_metadata={"test_token": self.token},
             )
         )
+        create_ocr_observation(
+            OCRObservationCreate(
+                observation_id=self.observation_ids[0],
+                text=f"Speed limit {self.token}",
+                normalized_text=f"speed limit {self.token}",
+                language="en",
+                ocr_confidence=0.98,
+                model_id=self.model["model_id"],
+                metadata={"test_token": self.token},
+            )
+        )
         attach_observation_evidence(
             ObservationEvidenceCreate(
                 observation_id=self.observation_ids[0],
@@ -182,7 +206,7 @@ class UrbanAssetInventoryTests(unittest.TestCase):
         result = list_urban_asset_observations(
             street_id=self.street["street_id"], limit=2, offset=1
         )
-        self.assertEqual(result["total"], 5)
+        self.assertEqual(result["total"], self.street_counts_before["total"] + 5)
         self.assertEqual(len(result["observations"]), 2)
         self.assertFalse(result["is_mock"])
         self.assertFalse(result["inference_triggered"])
@@ -190,8 +214,22 @@ class UrbanAssetInventoryTests(unittest.TestCase):
         road_result = list_urban_asset_observations(
             road_id=self.street["road_ids"][0], asset_type="street_light"
         )
-        self.assertEqual(road_result["total"], 1)
+        self.assertEqual(road_result["total"], self.road_street_lights_before + 1)
         self.assertEqual(road_result["observations"][0]["asset_type"], "street_light")
+
+        resolved_street_result = list_urban_asset_observations(
+            street_id=f"alternate-{self.token}",
+            road_ids=self.street["road_ids"],
+            limit=1000,
+        )
+        result_ids = {
+            item["observation_id"] for item in resolved_street_result["observations"]
+        }
+        self.assertTrue(set(self.observation_ids).issubset(result_ids))
+        self.assertEqual(
+            resolved_street_result["total"],
+            self.resolved_street_before + 5,
+        )
 
         empty = list_urban_asset_observations(street_id=f"missing-{self.token}")
         self.assertEqual(empty["total"], 0)
@@ -199,8 +237,23 @@ class UrbanAssetInventoryTests(unittest.TestCase):
 
     def test_counts_always_include_all_five_categories(self):
         result = count_urban_asset_observations(street_id=self.street["street_id"])
-        self.assertEqual(result["total"], 5)
-        self.assertEqual(result["counts"], {asset_type: 1 for asset_type in ASSET_TYPES})
+        self.assertEqual(result["total"], self.street_counts_before["total"] + 5)
+        for asset_type in ASSET_TYPES:
+            self.assertEqual(
+                result["counts"][asset_type],
+                self.street_counts_before["counts"][asset_type] + 1,
+            )
+
+    def test_search_terms_match_saved_ocr_for_street_observations(self):
+        result = list_urban_asset_observations(
+            street_id=self.street["street_id"],
+            road_ids=self.street["road_ids"],
+            asset_type="road_sign",
+            search_terms=["speed limit"],
+            limit=1000,
+        )
+        observation_ids = {item["observation_id"] for item in result["observations"]}
+        self.assertIn(self.observation_ids[0], observation_ids)
 
     def test_bounds_filtering_and_validation(self):
         center = self.street["center"]
@@ -260,13 +313,19 @@ class UrbanAssetInventoryTests(unittest.TestCase):
             )
             valid = self.client.get(
                 "/intelligence/urban-assets/counts",
-                params={"street_id": self.street["street_id"]},
+                params=[
+                    ("street_id", f"alternate-{self.token}"),
+                    *[("road_ids", str(road_id)) for road_id in self.street["road_ids"]],
+                ],
             )
         self.assertEqual(invalid_category.status_code, 422)
         self.assertEqual(partial_bounds.status_code, 422)
         self.assertEqual(unknown.status_code, 404)
         self.assertEqual(valid.status_code, 200)
-        self.assertEqual(valid.json()["total"], 5)
+        self.assertEqual(
+            valid.json()["total"],
+            self.resolved_street_before + 5,
+        )
 
     def test_inventory_reads_do_not_write_database_rows(self):
         def counts():

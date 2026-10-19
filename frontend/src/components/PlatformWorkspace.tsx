@@ -8,6 +8,7 @@ import IntelligenceWorkspace from './IntelligenceWorkspace'
 import DownloadReportDialog from './DownloadReportDialog'
 import StreetViewPanel, { type StreetViewDisplayResult } from './StreetViewPanel'
 import { reverseGeocodeLocation } from '../services/googleMaps'
+import { detectionFocusPov, detectionView } from '../services/detectionProjection'
 import {
   checkClickedStreetView,
   fetchRoad,
@@ -15,12 +16,20 @@ import {
   fetchUrbanAssetObservation,
   fetchUrbanAssetObservations,
   fetchUrbanAssetStreetBatch,
+  fetchBuildingObservations,
+  fetchBuildingAreaObservations,
+  fetchBuildingStreetBatch,
   prepareResolvedStreet,
   resolveStreetPlace,
   retryUrbanAssetStreetBatch,
+  retryBuildingStreetBatch,
   startUrbanAssetStreetBatch,
+  startBuildingStreetBatch,
   BatchAnalysisApiError,
   type CurrentLocationContext,
+  type BuildingObservation,
+  type BuildingAreaProgress,
+  type BuildingStreetBatchProgress,
   type LocationAddress,
   type PreAiObservation,
   type ResolvedStreet,
@@ -29,6 +38,7 @@ import {
   type UrbanAssetInventoryDetail,
   type UrbanAssetInventoryItem,
   type UrbanAssetModelProvider,
+  type UrbanAssetModelView,
   type UrbanAssetBatchProgress,
   type UrbanAssetType,
   updateRoadSelection,
@@ -41,6 +51,18 @@ import {
   downloadStreetVisualsReport,
   type ReportSection,
 } from '../services/reportPdf'
+import {
+  observationIsVisibleForModule,
+  shouldShowUrbanInventory,
+  type IntelligenceMapModule,
+} from '../utils/mapObservationVisibility'
+import {
+  buildingPanoramaKey,
+  deduplicateBuildingSightings,
+  filterBuildingObservations,
+  matchesBuildingCharacteristic,
+  scopeBuildingObservationsToStreet,
+} from '../utils/buildingSightings'
 
 type PlatformWorkspaceProps = {
   onExit: () => void
@@ -62,6 +84,14 @@ const EMPTY_URBAN_ASSET_COUNTS: UrbanAssetCategoryCounts = {
   street_light: 0,
   dustbin: 0,
   street_board: 0,
+}
+
+const EMPTY_URBAN_ASSET_COUNTS_BY_MODEL: Record<
+  UrbanAssetModelProvider,
+  UrbanAssetCategoryCounts
+> = {
+  ultralytics: EMPTY_URBAN_ASSET_COUNTS,
+  'amazon-bedrock': EMPTY_URBAN_ASSET_COUNTS,
 }
 
 function inventoryPointLocation(
@@ -95,9 +125,11 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [interactiveStreetName, setInteractiveStreetName] = useState<string | null>(null)
   const [resultObservations, setResultObservations] = useState<PreAiObservation[]>([])
   const [inventoryCategory, setInventoryCategory] = useState<UrbanAssetType | null>(null)
-  const [inventoryModelProvider, setInventoryModelProvider] = useState<UrbanAssetModelProvider>('ultralytics')
+  const [inventoryModelProvider, setInventoryModelProvider] = useState<UrbanAssetModelView>('all')
   const [inventoryObservations, setInventoryObservations] = useState<UrbanAssetInventoryItem[]>([])
+  const [urbanQueryObservations, setUrbanQueryObservations] = useState<UrbanAssetInventoryItem[] | null>(null)
   const [inventoryCounts, setInventoryCounts] = useState<UrbanAssetCategoryCounts>(EMPTY_URBAN_ASSET_COUNTS)
+  const [inventoryCountsByModel, setInventoryCountsByModel] = useState(EMPTY_URBAN_ASSET_COUNTS_BY_MODEL)
   const [inventoryObservationTotal, setInventoryObservationTotal] = useState(0)
   const [areaInventoryScope, setAreaInventoryScope] = useState<{ streetId: string | null; label: string } | null>(null)
   const [inventoryState, setInventoryState] = useState<InventoryLoadState>('idle')
@@ -110,7 +142,25 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [assetBatch, setAssetBatch] = useState<UrbanAssetBatchProgress | null>(null)
   const [assetBatchState, setAssetBatchState] = useState<AssetBatchLoadState>('not_analyzed')
   const [assetBatchError, setAssetBatchError] = useState('')
+  const [buildingBatch, setBuildingBatch] = useState<BuildingStreetBatchProgress | null>(null)
+  const [buildingBatchState, setBuildingBatchState] = useState<AssetBatchLoadState>('not_analyzed')
+  const [buildingBatchError, setBuildingBatchError] = useState('')
+  const [buildingObservations, setBuildingObservations] = useState<BuildingObservation[]>([])
+  const [buildingObservationState, setBuildingObservationState] = useState<InventoryLoadState>('idle')
+  const [buildingAreaRun, setBuildingAreaRun] = useState<{
+    runId: number | null
+    status: BuildingAreaProgress['status'] | null
+  }>({ runId: null, status: null })
+  const [buildingAreaObservations, setBuildingAreaObservations] = useState<BuildingObservation[]>([])
+  const [buildingAreaObservationState, setBuildingAreaObservationState] =
+    useState<InventoryLoadState>('idle')
+  const buildingAreaRunStatusRef = useRef<BuildingAreaProgress['status'] | null>(null)
+  const [selectedBuildingObservationId, setSelectedBuildingObservationId] = useState<number | null>(null)
+  const [selectedBuildingPanoramaKey, setSelectedBuildingPanoramaKey] = useState<string | null>(null)
+  const [selectedBuildingCharacteristic, setSelectedBuildingCharacteristic] = useState('')
+  const [buildingRefreshRevision, setBuildingRefreshRevision] = useState(0)
   const [inventoryRefreshRevision, setInventoryRefreshRevision] = useState(0)
+  const [activeIntelligenceModule, setActiveIntelligenceModule] = useState<IntelligenceMapModule>('urban')
   const [reportDialogOpen, setReportDialogOpen] = useState(false)
   const [reportDownloading, setReportDownloading] = useState(false)
   const [reportError, setReportError] = useState('')
@@ -119,11 +169,68 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const attemptedPanoramaRefreshes = useRef(new Set<string>())
   const selectedRoadId = selectedRoad?.properties.id
   const selectedRoadStreetName = selectedRoad?.properties.street_name
+  const buildingAreaRunId = buildingAreaRun.runId
+  const allBuildingObservations = useMemo(() => {
+    const observationsById = new Map<number, BuildingObservation>()
+    for (const observation of [...buildingAreaObservations, ...buildingObservations]) {
+      observationsById.set(observation.observation_id, observation)
+    }
+    return [...observationsById.values()]
+  }, [buildingAreaObservations, buildingObservations])
+  const displayedBuildingObservations = useMemo(
+    () => deduplicateBuildingSightings(
+      scopeBuildingObservationsToStreet(
+        allBuildingObservations,
+        resolvedStreet?.street_id ?? null,
+      ),
+    ),
+    [allBuildingObservations, resolvedStreet?.street_id],
+  )
+  const mapBuildingObservations = useMemo(
+    () => filterBuildingObservations(
+      displayedBuildingObservations,
+      selectedBuildingCharacteristic,
+    ),
+    [displayedBuildingObservations, selectedBuildingCharacteristic],
+  )
+
+  const handleBuildingAreaRunChange = useCallback((
+    runId: number | null,
+    status: BuildingAreaProgress['status'] | null,
+  ) => {
+    if (buildingAreaRun.runId !== runId) {
+      setSelectedBuildingObservationId(null)
+      setSelectedBuildingPanoramaKey(null)
+    }
+    setBuildingAreaRun((current) => (
+      current.runId === runId && current.status === status
+        ? current
+        : { runId, status }
+    ))
+    if (runId == null) {
+      setBuildingAreaObservations([])
+      setBuildingAreaObservationState('idle')
+    } else if (buildingAreaRun.runId !== runId) {
+      setBuildingAreaObservations([])
+      setBuildingAreaObservationState('loading')
+    }
+  }, [buildingAreaRun.runId])
 
   const handleRoadSelect = useCallback((
     road: RoadFeature | null,
     location: RoadClickLocation | null,
   ) => {
+    setSelectedBuildingObservationId(null)
+    setSelectedBuildingPanoramaKey(null)
+    setResolvedStreet(null)
+    setAnalysisPreparation(null)
+    setAnalysisAddress(null)
+    setAnalysisStreetViewLocation(null)
+    setBuildingBatch(null)
+    setBuildingBatchState('not_analyzed')
+    setBuildingBatchError('')
+    setBuildingObservations([])
+    setBuildingObservationState('idle')
     setSelectedInventoryObservationId(null)
     setInventoryDetail(null)
     setInventoryDetailState('idle')
@@ -135,6 +242,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       setSelectedRoad(null)
       setRoadClickLocation(null)
       setStreetViewPosition(null)
+      setCurrentLocation(null)
       setClickedStreetView(null)
       setStreetViewCheckPending(false)
       setStreetViewVisible(false)
@@ -145,6 +253,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     setSelectedRoad(road)
     setRoadClickLocation(location)
     setStreetViewPosition(null)
+    setCurrentLocation(null)
     setCurrentLogicalStreet(null)
     setClickedStreetView(null)
     setStreetViewCheckPending(true)
@@ -153,6 +262,73 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     setInteractiveStreetName(null)
     setSelectionNotice('')
     setStreetViewCheckNotice('')
+  }, [])
+
+  const handleBuildingObservationSelect = useCallback((
+    observationId: number,
+    panoramaKey?: string,
+  ) => {
+    setSelectedBuildingObservationId(observationId)
+    const observation = displayedBuildingObservations.find(
+      (item) => item.observation_id === observationId,
+    )
+    setSelectedBuildingPanoramaKey(
+      panoramaKey ?? (observation ? buildingPanoramaKey(observation) : null),
+    )
+    setSelectedInventoryObservationId(null)
+    setInventoryDetail(null)
+    setInventoryStreetViewEvidence(null)
+    if (streetViewSelectionSource === 'inventory') {
+      setStreetViewVisible(false)
+      setStreetViewSelectionSource(null)
+    }
+    const position = inventoryPointLocation(
+      observation?.observation_location ?? null,
+    )
+    const panorama = observation?.panorama
+    const detection = detectionView(observation ?? null)
+    const focus = detection ? detectionFocusPov(detection) : null
+    const evidencePosition = inventoryPointLocation(
+      panorama?.camera_location ?? null,
+    ) ?? position
+    if (position) {
+      setMapFocusTarget({
+        domain: 'property',
+        recordId: String(observationId),
+        latitude: position.lat,
+        longitude: position.lng,
+        zoom: 19,
+      })
+    }
+    if (panorama?.panorama_id && evidencePosition) {
+      setSelectedInventoryObservationId(null)
+      setInventoryDetail(null)
+      setInventoryStreetViewEvidence({
+        result: {
+          availability: 'available',
+          panorama_id: panorama.panorama_id,
+          imagery_date: null,
+        },
+        location: evidencePosition,
+        heading: focus?.heading ?? panorama.heading,
+        pitch: focus?.pitch ?? panorama.pitch,
+      })
+      setStreetViewSelectionSource('inventory')
+      setStreetViewPosition(evidencePosition)
+      setStreetViewCheckPending(false)
+      setStreetViewVisible(true)
+    }
+  }, [displayedBuildingObservations, streetViewSelectionSource])
+
+  const handleClearBuildingPanoramaSelection = useCallback(() => {
+    setSelectedBuildingPanoramaKey(null)
+    setSelectedBuildingObservationId(null)
+  }, [])
+
+  const handleBuildingCharacteristicChange = useCallback((characteristic: string) => {
+    setSelectedBuildingCharacteristic(characteristic)
+    setSelectedBuildingPanoramaKey(null)
+    setSelectedBuildingObservationId(null)
   }, [])
 
   const handleSummaryLoad = useCallback((summary: RoadSummary | null) => {
@@ -292,6 +468,14 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     setAssetBatch(null)
     setAssetBatchState('not_analyzed')
     setAssetBatchError('')
+    setBuildingBatch(null)
+    setBuildingBatchState('not_analyzed')
+    setBuildingBatchError('')
+    setBuildingObservations([])
+    setBuildingObservationState('idle')
+    setSelectedBuildingObservationId(null)
+    setSelectedBuildingPanoramaKey(null)
+    setUrbanQueryObservations(null)
     setResolvedStreet(street)
     setAnalysisPreparation(preparation ?? null)
     setAnalysisStreetViewLocation(null)
@@ -390,6 +574,9 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   useEffect(() => {
     const abortController = new AbortController()
     const streetId = areaInventoryScope ? areaInventoryScope.streetId ?? undefined : resolvedStreet?.street_id
+    const roadIds = resolvedStreet && resolvedStreet.street_id === streetId
+      ? resolvedStreet.road_ids
+      : undefined
     const loadInventory = async () => {
       setInventoryState('loading')
       setInventoryError('')
@@ -401,30 +588,53 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       setInventoryEvidenceNotice('')
       setInventoryStreetViewEvidence(null)
       try {
-        const [counts, observations] = await Promise.all([
-          fetchUrbanAssetCounts({ streetId, modelProvider: inventoryModelProvider }, abortController.signal),
-          inventoryCategory
+        const [yoloCounts, novaCounts, observations] = await Promise.all([
+          fetchUrbanAssetCounts({ streetId, roadIds, modelProvider: 'ultralytics' }, abortController.signal),
+          fetchUrbanAssetCounts({ streetId, roadIds, modelProvider: 'amazon-bedrock' }, abortController.signal),
+          (streetId || inventoryCategory)
             ? fetchUrbanAssetObservations(
-                { assetType: inventoryCategory, streetId, modelProvider: inventoryModelProvider, limit: 1000, offset: 0 },
+                { ...(inventoryCategory ? { assetType: inventoryCategory } : {}), ...(inventoryModelProvider === 'all' ? {} : { modelProvider: inventoryModelProvider }), streetId, roadIds, limit: 1000, offset: 0 },
                 abortController.signal,
               )
             : Promise.resolve(null),
         ])
         const allObservations = [...(observations?.observations ?? [])]
-        while (inventoryCategory && observations && allObservations.length < observations.total) {
+        while (observations && allObservations.length < observations.total) {
           if (abortController.signal.aborted) return
-          const page = await fetchUrbanAssetObservations({ assetType: inventoryCategory, streetId, modelProvider: inventoryModelProvider, limit: 1000, offset: allObservations.length }, abortController.signal)
+          const page = await fetchUrbanAssetObservations({ ...(inventoryCategory ? { assetType: inventoryCategory } : {}), ...(inventoryModelProvider === 'all' ? {} : { modelProvider: inventoryModelProvider }), streetId, roadIds, limit: 1000, offset: allObservations.length }, abortController.signal)
           if (!page.observations.length) break
           allObservations.push(...page.observations)
         }
         if (abortController.signal.aborted) return
-        setInventoryCounts(counts.counts)
+        setInventoryCountsByModel({
+          ultralytics: yoloCounts.counts,
+          'amazon-bedrock': novaCounts.counts,
+        })
+        setInventoryCounts(inventoryModelProvider === 'all'
+          ? {
+              road_sign: yoloCounts.counts.road_sign + novaCounts.counts.road_sign,
+              electric_pole: yoloCounts.counts.electric_pole + novaCounts.counts.electric_pole,
+              street_light: yoloCounts.counts.street_light + novaCounts.counts.street_light,
+              dustbin: yoloCounts.counts.dustbin + novaCounts.counts.dustbin,
+              street_board: yoloCounts.counts.street_board + novaCounts.counts.street_board,
+            }
+          : inventoryModelProvider === 'ultralytics'
+            ? yoloCounts.counts
+            : novaCounts.counts)
         setInventoryObservations(allObservations)
-        setInventoryObservationTotal(observations?.total ?? counts.total)
+        setInventoryObservationTotal(
+          observations?.total
+            ?? (inventoryModelProvider === 'all'
+              ? yoloCounts.total + novaCounts.total
+              : inventoryModelProvider === 'ultralytics'
+                ? yoloCounts.total
+                : novaCounts.total),
+        )
         setInventoryState('ready')
       } catch (error) {
         if (error instanceof DOMException && error.name === 'AbortError') return
         setInventoryCounts(EMPTY_URBAN_ASSET_COUNTS)
+        setInventoryCountsByModel(EMPTY_URBAN_ASSET_COUNTS_BY_MODEL)
         setInventoryObservations([])
         setInventoryObservationTotal(0)
         setInventoryError('Urban asset inventory could not be loaded.')
@@ -434,6 +644,112 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     void loadInventory()
     return () => abortController.abort()
   }, [inventoryCategory, inventoryModelProvider, inventoryRefreshRevision, resolvedStreet?.street_id, areaInventoryScope])
+
+  useEffect(() => {
+    const streetId = resolvedStreet?.street_id
+    if (!streetId) {
+      const timer = setTimeout(() => {
+        setBuildingObservations([])
+        setBuildingObservationState('idle')
+      }, 0)
+      return () => clearTimeout(timer)
+    }
+    const abortController = new AbortController()
+    const loadBuildingObservations = async () => {
+      setBuildingObservationState('loading')
+      try {
+        const firstPage = await fetchBuildingObservations(
+          streetId,
+          abortController.signal,
+        )
+        const observations = [...firstPage.observations]
+        while (observations.length < firstPage.total) {
+          if (abortController.signal.aborted) return
+          const page = await fetchBuildingObservations(
+            streetId,
+            abortController.signal,
+            observations.length,
+          )
+          if (page.observations.length === 0) break
+          observations.push(...page.observations)
+        }
+        if (abortController.signal.aborted) return
+        setBuildingObservations(observations)
+        setBuildingObservationState('ready')
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        setBuildingObservations([])
+        setBuildingObservationState('error')
+      }
+    }
+    void loadBuildingObservations()
+    return () => abortController.abort()
+  }, [buildingRefreshRevision, resolvedStreet])
+
+  useEffect(() => {
+    buildingAreaRunStatusRef.current = buildingAreaRun.status
+  }, [buildingAreaRun.status])
+
+  useEffect(() => {
+    if (buildingAreaRunId == null) return
+    const runId = buildingAreaRunId
+    const abortController = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let loading = false
+    let loadedCount = 0
+    const refreshAreaObservations = async () => {
+      if (loading || abortController.signal.aborted) return
+      loading = true
+      try {
+        let page = await fetchBuildingAreaObservations(
+          runId,
+          abortController.signal,
+          loadedCount,
+        )
+        if (loadedCount === 0) setBuildingAreaObservationState('loading')
+        let total = page.total
+        while (page.observations.length > 0) {
+          if (abortController.signal.aborted) return
+          const observationsToAppend = page.observations
+          setBuildingAreaObservations((current) => {
+            const observationsById = new Map(
+              current.map((observation) => [observation.observation_id, observation]),
+            )
+            observationsToAppend.forEach((observation) => {
+              observationsById.set(observation.observation_id, observation)
+            })
+            return [...observationsById.values()]
+          })
+          loadedCount += observationsToAppend.length
+          total = page.total
+          if (loadedCount >= total) break
+          page = await fetchBuildingAreaObservations(
+            runId,
+            abortController.signal,
+            loadedCount,
+          )
+        }
+        if (abortController.signal.aborted) return
+        setBuildingAreaObservationState('ready')
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        setBuildingAreaObservationState('error')
+      } finally {
+        loading = false
+        if (
+          !abortController.signal.aborted
+          && ['pending', 'running'].includes(buildingAreaRunStatusRef.current ?? '')
+        ) {
+          timer = setTimeout(refreshAreaObservations, 5000)
+        }
+      }
+    }
+    timer = setTimeout(refreshAreaObservations, 0)
+    return () => {
+      abortController.abort()
+      if (timer) clearTimeout(timer)
+    }
+  }, [buildingAreaRunId])
 
   useEffect(() => {
     if (!assetBatch || !['pending', 'running'].includes(assetBatch.status)) return
@@ -469,6 +785,42 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   }, [assetBatch])
 
   useEffect(() => {
+    if (!buildingBatch || !['pending', 'running'].includes(buildingBatch.status)) return
+    const abortController = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const poll = async () => {
+      try {
+        const progress = await fetchBuildingStreetBatch(
+          buildingBatch.run_id,
+          abortController.signal,
+        )
+        if (abortController.signal.aborted) return
+        setBuildingBatch(progress)
+        setBuildingRefreshRevision((revision) => revision + 1)
+        if (progress.status === 'pending' || progress.status === 'running') {
+          timer = setTimeout(poll, 2000)
+        } else {
+          setBuildingBatchState('ready')
+          setBuildingRefreshRevision((revision) => revision + 1)
+        }
+      } catch (error) {
+        if (error instanceof DOMException && error.name === 'AbortError') return
+        setBuildingBatchState('error')
+        setBuildingBatchError(
+          error instanceof Error
+            ? error.message
+            : 'Building batch progress could not be loaded.',
+        )
+      }
+    }
+    timer = setTimeout(poll, 2000)
+    return () => {
+      abortController.abort()
+      if (timer) clearTimeout(timer)
+    }
+  }, [buildingBatch])
+
+  useEffect(() => {
     if (selectedInventoryObservationId == null) return
     const abortController = new AbortController()
 
@@ -485,6 +837,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
         setInventoryDetail(detail)
         setInventoryDetailState('ready')
         const panorama = detail.panorama
+        const detection = detectionView(detail)
+        const focus = detection ? detectionFocusPov(detection) : null
         const location = inventoryPointLocation(panorama?.camera_location ?? null)
           ?? inventoryPointLocation(detail.observation_location)
         if (!panorama?.panorama_id || !location) {
@@ -501,8 +855,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
             imagery_date: null,
           },
           location,
-          heading: panorama.heading,
-          pitch: panorama.pitch,
+          heading: focus?.heading ?? panorama.heading,
+          pitch: focus?.pitch ?? panorama.pitch,
         })
         setStreetViewSelectionSource('inventory')
         setStreetViewPosition(location)
@@ -522,6 +876,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
 
   const handleInventoryCategoryChange = useCallback((category: UrbanAssetType | null) => {
     setInventoryCategory(category)
+    setUrbanQueryObservations(null)
     setResultObservations([])
     if (streetViewSelectionSource === 'inventory') {
       setStreetViewVisible(false)
@@ -563,6 +918,12 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           setAssetBatch(null)
           setAssetBatchState('not_analyzed')
           setAssetBatchError('')
+          setBuildingBatch(null)
+          setBuildingBatchState('not_analyzed')
+          setBuildingBatchError('')
+          setBuildingObservations([])
+          setBuildingObservationState('idle')
+          setSelectedBuildingObservationId(null)
           setResolvedStreet(null)
           setAnalysisPreparation(null)
           setAnalysisAddress(null)
@@ -647,15 +1008,29 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     setAssetBatch(null)
     setAssetBatchState('not_analyzed')
     setAssetBatchError('')
+    setBuildingBatch(null)
+    setBuildingBatchState('not_analyzed')
+    setBuildingBatchError('')
+    setBuildingObservations([])
+    setBuildingObservationState('idle')
+    setSelectedBuildingObservationId(null)
+    setUrbanQueryObservations(null)
     setResolvedStreet(resolution.street)
     setAnalysisPreparation(preparation)
     setAnalysisAddress(currentLocation.address)
     setAnalysisStreetViewLocation(currentLocation.position)
+    setAreaInventoryScope(null)
+    setInventoryCategory(null)
+    setInventoryModelProvider('all')
+    setSelectedInventoryObservationId(null)
+    setInventoryDetail(null)
+    setInventoryDetailState('idle')
     setCurrentLocation(null)
     setStreetViewSelectionSource('analysis')
     setStreetViewPosition(currentLocation.position)
     setStreetViewVisible(true)
     setResultObservations([])
+    return resolution.street
   }, [currentLocation, interactiveStreetName])
 
   const toggleRoadSelection = async () => {
@@ -702,6 +1077,52 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       )
     }
   }, [resolvedStreet])
+
+  const handleStartBuildingBatch = useCallback(async (streetId: string) => {
+    setBuildingBatchState('starting')
+    setBuildingBatchError('')
+    try {
+      const progress = await startBuildingStreetBatch(streetId)
+      setBuildingBatch(progress)
+      setBuildingBatchState(
+        progress.status === 'pending' || progress.status === 'running'
+          ? 'tracking'
+          : 'ready',
+      )
+      setBuildingRefreshRevision((revision) => revision + 1)
+    } catch (error) {
+      setBuildingBatchState('error')
+      const message = error instanceof Error
+        ? error.message
+        : 'Building analysis could not be started.'
+      setBuildingBatchError(message)
+      throw new Error(message, { cause: error })
+    }
+  }, [])
+
+  const handleRetryBuildingBatch = useCallback(async () => {
+    if (!buildingBatch) return
+    setBuildingBatchState('starting')
+    setBuildingBatchError('')
+    try {
+      await retryBuildingStreetBatch(
+        buildingBatch.run_id,
+        'Explicit retry requested from the Building Intelligence dashboard',
+      )
+      const progress = await fetchBuildingStreetBatch(buildingBatch.run_id)
+      setBuildingBatch(progress)
+      setBuildingBatchState(
+        progress.status === 'pending' || progress.status === 'running'
+          ? 'tracking'
+          : 'ready',
+      )
+    } catch (error) {
+      setBuildingBatchState('error')
+      setBuildingBatchError(
+        error instanceof Error ? error.message : 'Building analysis retry failed.',
+      )
+    }
+  }, [buildingBatch])
 
   const handleRetryAssetBatch = useCallback(async () => {
     if (!assetBatch) return
@@ -789,23 +1210,43 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           currentStreetViewPosition={streetViewPosition}
           dataRevision={selectionRevision}
           focusTarget={mapFocusTarget}
-          inventoryObservations={inventoryObservations}
+          inventoryObservations={shouldShowUrbanInventory(
+            activeIntelligenceModule,
+            inventoryCategory !== null,
+            urbanQueryObservations !== null,
+          ) ? (urbanQueryObservations ?? inventoryObservations) : []}
+          buildingObservations={activeIntelligenceModule === 'property'
+            ? displayedBuildingObservations.filter((observation) => (
+              matchesBuildingCharacteristic(observation, selectedBuildingCharacteristic)
+            ))
+            : []}
+          buildingFloorColorMode={
+            activeIntelligenceModule === 'property'
+            && selectedBuildingCharacteristic === 'floors'
+          }
           inventoryModelProvider={inventoryModelProvider}
           onInventoryModelProviderChange={(provider) => {
             setInventoryModelProvider(provider)
+            setUrbanQueryObservations(null)
             setSelectedInventoryObservationId(null)
             setInventoryDetail(null)
             setInventoryDetailState('idle')
           }}
           onInventoryObservationSelect={handleInventoryObservationSelect}
+          selectedBuildingObservationId={selectedBuildingObservationId}
+          selectedBuildingPanoramaKey={selectedBuildingPanoramaKey}
+          onBuildingObservationSelect={handleBuildingObservationSelect}
           onLogicalStreetChange={setCurrentLogicalStreet}
           onRoadSelect={handleRoadSelect}
           onSummaryLoad={handleSummaryLoad}
           resolvedStreet={resolvedStreet}
-          resultObservations={resultObservations}
+          resultObservations={resultObservations.filter((observation) => (
+            observationIsVisibleForModule(activeIntelligenceModule, observation.category)
+          ))}
           selectedInventoryObservationId={selectedInventoryObservationId}
           streetViewPanel={streetViewVisible ? (
             <StreetViewPanel
+              buildingObservations={mapBuildingObservations}
               detection={inventoryStreetViewEvidence ? inventoryDetail : null}
               initialHeading={inventoryStreetViewEvidence?.heading}
               initialPitch={inventoryStreetViewEvidence?.pitch}
@@ -818,6 +1259,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
               onPositionChange={handleStreetViewPositionChange}
               result={inventoryStreetViewEvidence?.result ?? clickedStreetView}
               road={selectedRoad}
+              selectedBuildingObservationId={selectedBuildingObservationId}
             />
           ) : null}
           toolbarActions={(
@@ -845,10 +1287,21 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           assetBatch={assetBatch}
           assetBatchError={assetBatchError}
           assetBatchState={assetBatchState}
+          buildingBatch={buildingBatch}
+          buildingBatchState={buildingBatchState}
+          buildingBatchError={buildingBatchError}
+          buildingObservations={displayedBuildingObservations}
+          buildingObservationState={buildingObservationState}
+          buildingAreaRunId={buildingAreaRun.runId}
+          buildingAreaObservationState={buildingAreaObservationState}
+          selectedBuildingObservationId={selectedBuildingObservationId}
+          selectedBuildingPanoramaKey={selectedBuildingPanoramaKey}
+          selectedBuildingCharacteristic={selectedBuildingCharacteristic}
           currentLocation={currentLocation}
           inventoryCategory={inventoryCategory}
           inventoryModelProvider={inventoryModelProvider}
           inventoryCounts={inventoryCounts}
+          inventoryCountsByModel={inventoryCountsByModel}
           inventoryDetail={inventoryDetail}
           inventoryDetailState={inventoryDetailState}
           inventoryError={inventoryError}
@@ -859,9 +1312,17 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           logicalStreet={currentLogicalStreet}
           mapCallbacks={mapCallbacks}
           onObservationsChange={setResultObservations}
+          onUrbanQueryResults={setUrbanQueryObservations}
+          onPrimaryModuleChange={setActiveIntelligenceModule}
           onAnalyzeCurrentLocation={handleAnalyzeCurrentLocation}
           onRetryAssetBatch={handleRetryAssetBatch}
           onStartAssetBatch={handleStartAssetBatch}
+          onStartBuildingBatch={handleStartBuildingBatch}
+          onRetryBuildingBatch={handleRetryBuildingBatch}
+          onBuildingObservationSelect={handleBuildingObservationSelect}
+          onBuildingCharacteristicChange={handleBuildingCharacteristicChange}
+          onClearBuildingPanoramaSelection={handleClearBuildingPanoramaSelection}
+          onBuildingAreaRunChange={handleBuildingAreaRunChange}
           onReviewEvidence={handleInventoryObservationSelect}
           onAreaInventoryScope={setAreaInventoryScope}
           inventoryScopeLabel={areaInventoryScope?.label}

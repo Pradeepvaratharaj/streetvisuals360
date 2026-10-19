@@ -81,7 +81,16 @@ export type FieldVerificationRecord = {
   reviewer_notes: string | null
 }
 
-export type BuildingUsage = 'residential' | 'commercial' | 'mixed_use' | 'unknown'
+export type BuildingUsage =
+  | 'residential'
+  | 'commercial'
+  | 'mixed_use'
+  | 'industrial'
+  | 'educational'
+  | 'government'
+  | 'institutional'
+  | 'religious'
+  | 'unknown'
 export type PropertyMatchStatus = 'matched' | 'unmatched' | 'review_needed'
 
 export type BuildingObservation = {

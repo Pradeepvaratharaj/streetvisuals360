@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import {
   type CurrentLocationContext,
   fetchMockAnalytics,
@@ -12,6 +12,9 @@ import {
   type PreAiObservation,
   type ResolvedStreet,
   type StreetPreparation,
+  querySavedUrbanAssets,
+  type UrbanAssetInventoryItem,
+  type UrbanAssetModelView,
 } from '../services/api'
 import type { RoadClickLocation } from './GoogleStudyAreaMap'
 
@@ -21,12 +24,17 @@ type PreAiWorkspaceProps = {
   analysisStreet: ResolvedStreet | null
   analysisStreetViewLocation: RoadClickLocation | null
   currentLocation: CurrentLocationContext | null
-  onAnalyzeCurrentLocation: () => Promise<void>
+  buildingAnalysisActive: boolean
+  onAnalyzeCurrentLocation: () => Promise<ResolvedStreet>
+  onDoAnalysisCurrentLocation: () => Promise<ResolvedStreet>
   onResolvedStreetChange: (
     street: ResolvedStreet | null,
     preparation?: StreetPreparation | null,
   ) => void
   onObservationsChange: (observations: PreAiObservation[]) => void
+  onUrbanQueryResults: (observations: UrbanAssetInventoryItem[] | null) => void
+  onReviewEvidence: (observationId: number) => void
+  inventoryModelProvider: UrbanAssetModelView
   onDomainChange: (
     domain: 'location' | 'urban_intelligence' | 'building_property' | 'satellite_intelligence'
   ) => void
@@ -45,9 +53,14 @@ function PreAiWorkspace({
   analysisStreet,
   analysisStreetViewLocation,
   currentLocation,
+  buildingAnalysisActive,
   onAnalyzeCurrentLocation,
+  onDoAnalysisCurrentLocation,
   onResolvedStreetChange,
   onObservationsChange,
+  onUrbanQueryResults,
+  onReviewEvidence,
+  inventoryModelProvider,
   onDomainChange,
 }: PreAiWorkspaceProps) {
   const [query, setQuery] = useState('')
@@ -62,15 +75,71 @@ function PreAiWorkspace({
   const [selectedObservation, setSelectedObservation] = useState<PreAiObservation | null>(null)
   const [dashboardFilter, setDashboardFilter] = useState<DashboardFilter>('all')
   const [currentAnalysisPending, setCurrentAnalysisPending] = useState(false)
+  const [urbanQuery, setUrbanQuery] = useState<Awaited<ReturnType<typeof querySavedUrbanAssets>> | null>(null)
+
+  useEffect(() => {
+    setUrbanQuery(null)
+  }, [analysisStreet?.street_id])
 
   const runQuery = async (event: FormEvent) => {
     event.preventDefault()
     const value = query.trim()
     if (!value) return
     setLoadState('loading')
-    setNotice('Analyzing your query...')
+    const hasStreetContext = Boolean(analysisStreet || currentLocation)
+    setNotice(analysisStreet
+      ? 'Asking Nova Lite about saved urban asset observations...'
+      : currentLocation
+        ? 'Resolving the selected street before asking Nova Lite...'
+        : 'Analyzing your query...')
+    setUrbanQuery(null)
+    onUrbanQueryResults(hasStreetContext ? [] : null)
+    let queryStreet = analysisStreet
+    if (!queryStreet && currentLocation) {
+      try {
+        queryStreet = await onAnalyzeCurrentLocation()
+      } catch (error) {
+        onUrbanQueryResults(null)
+        setLoadState('error')
+        setNotice(error instanceof Error
+          ? error.message
+          : 'The selected street could not be prepared for an urban asset query.')
+        return
+      }
+    }
+    if (queryStreet) {
+      try {
+        const routed = await querySavedUrbanAssets(
+          value,
+          queryStreet.street_id,
+          inventoryModelProvider === 'all' ? undefined : inventoryModelProvider,
+        )
+        setUrbanQuery(routed)
+        onUrbanQueryResults(routed.observations)
+        setObservations([])
+        setSelectedObservation(null)
+        onObservationsChange([])
+        setAnalytics(null)
+        setAnalyticsStreetId(null)
+        if (routed.domain === 'urban') {
+          setActiveDomain('urban_intelligence')
+          onDomainChange('urban_intelligence')
+        }
+        setNotice(routed.message)
+        setLoadState(routed.status === 'success' || routed.status === 'no_observations'
+          ? 'ready'
+          : 'error')
+      } catch (error) {
+        onUrbanQueryResults(null)
+        setLoadState('error')
+        setNotice(error instanceof Error
+          ? error.message
+          : 'Nova Lite could not search saved urban asset observations.')
+      }
+      return
+    }
     try {
-      const routed = await routePreAiQuery(value, analysisStreet?.street_id)
+      const routed = await routePreAiQuery(value)
       onDomainChange(routed.structured_query.domain)
       if (routed.resolution) {
         setResolution(routed.resolution)
@@ -105,7 +174,10 @@ function PreAiWorkspace({
         && routed.structured_query.domain === 'location'
         && Boolean(street)
           ? ''
-          : routed.message,
+          : routed.status === 'validation_error'
+            && /supported asset or building target/i.test(routed.message)
+              ? 'Click a road on the map to select a street, then ask Nova Lite about its saved urban asset observations.'
+              : routed.message,
       )
       setLoadState(routed.status === 'success' || routed.status === 'no_observations' ? 'ready' : 'error')
     } catch {
@@ -152,8 +224,10 @@ function PreAiWorkspace({
     setLoadState('loading')
     setNotice('Preparing the current street for analysis...')
     try {
-      await onAnalyzeCurrentLocation()
-      setNotice('')
+      await onDoAnalysisCurrentLocation()
+      setNotice(buildingAnalysisActive
+        ? 'Building analysis started for this street. Saved observations will appear as views finish.'
+        : '')
       setLoadState('ready')
     } catch (error) {
       setNotice(error instanceof Error ? error.message : 'The current street could not be analyzed.')
@@ -198,12 +272,18 @@ function PreAiWorkspace({
   return (
     <section className="pre-ai-workspace" aria-label="Street intelligence query">
       <form className="workspace-query simplified-workspace-query" onSubmit={runQuery}>
-        <label htmlFor="workspace-query">Ask Street Visuals 360</label>
+        <label htmlFor="workspace-query">
+          {analysisStreet || currentLocation
+            ? 'Ask Nova Lite about urban assets'
+            : 'Ask Street Visuals 360'}
+        </label>
         <div>
           <input
             id="workspace-query"
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="Ask about a street, building, property or urban asset..."
+            placeholder={analysisStreet || currentLocation
+              ? 'Ask about road signs, poles, street lights, dustbins...'
+              : 'Search a location or click a road to query its saved urban assets...'}
             value={query}
           />
           <button disabled={loadState === 'loading'} type="submit">Ask</button>
@@ -212,6 +292,32 @@ function PreAiWorkspace({
 
       {notice && (
         <p className={`pre-ai-notice pre-ai-notice--${loadState}`} aria-live="polite">{notice}</p>
+      )}
+
+      {urbanQuery && urbanQuery.domain === 'urban' && (
+        <section className="mock-results urban-query-results">
+          <header>
+            <strong>Saved urban asset matches</strong>
+            <span>{urbanQuery.result_count} found</span>
+          </header>
+          {urbanQuery.observations.length > 0 && (
+            <div>
+              {urbanQuery.observations.slice(0, 8).map((observation) => (
+                <button
+                  key={observation.observation_id}
+                  onClick={() => onReviewEvidence(observation.observation_id)}
+                  type="button"
+                >
+                  <strong>{titleCase(observation.asset_type)}</strong>
+                  <small>
+                    {Math.round(observation.confidence * 100)}% confidence ·{' '}
+                    {observation.model.provider === 'ultralytics' ? 'YOLO' : 'Nova Lite'}
+                  </small>
+                </button>
+              ))}
+            </div>
+          )}
+        </section>
       )}
 
       {resolution?.status === 'ambiguous' && resolution.candidates.length > 0 && (

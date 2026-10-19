@@ -3,13 +3,18 @@ import unittest
 from unittest.mock import Mock
 
 from PIL import Image
+from botocore.exceptions import UnauthorizedSSOTokenError
 
 from services.nova_lite_inference_service import (
     NOVA_LITE_MODEL_ID_DEFAULT,
     NovaLiteInferenceService,
     NovaLiteSettings,
 )
-from services.urban_asset_inference_service import InferenceInputError, UrbanAssetInferenceError
+from services.urban_asset_inference_service import (
+    InferenceConfigurationError,
+    InferenceInputError,
+    UrbanAssetInferenceError,
+)
 
 
 def image_bytes():
@@ -38,6 +43,39 @@ def response(detections=None):
             },
         },
         "usage": {"inputTokens": 230, "outputTokens": 42},
+    }
+
+
+def building_response(buildings=None):
+    return {
+        "stopReason": "tool_use",
+        "output": {
+            "message": {
+                "content": [{
+                    "toolUse": {
+                        "name": "report_building_observations",
+                        "input": {
+                            "buildings": buildings if buildings is not None else [{
+                                "bbox_1000": {
+                                    "x1": 100, "y1": 50, "x2": 900, "y2": 950,
+                                },
+                                "confidence": 0.94,
+                                "building_use": "commercial",
+                                "use_confidence": 0.83,
+                                "visible_floors": 3,
+                                "floor_confidence": 0.91,
+                                "commercial_activity": "shopfront",
+                                "building_condition": "normal",
+                                "frontage_type": "ground_floor_shop",
+                                "signage_text": "Textile Shop",
+                                "visible_indicators": ["shop signage", "open storefront"],
+                            }],
+                        },
+                    },
+                }],
+            },
+        },
+        "usage": {"inputTokens": 320, "outputTokens": 80},
     }
 
 
@@ -111,6 +149,208 @@ class NovaLiteInferenceTests(unittest.TestCase):
         malformed, _ = self.service({"stopReason": "end_turn", "output": {"message": {"content": []}}})
         with self.assertRaisesRegex(UrbanAssetInferenceError, "no valid structured detections"):
             malformed.infer(image_bytes(), "image/jpeg")
+
+    def test_interprets_urban_queries_as_validated_structured_filters(self):
+        result = {
+            "stopReason": "tool_use",
+            "output": {
+                "message": {
+                    "content": [{
+                        "toolUse": {
+                            "name": "classify_urban_asset_query",
+                            "input": {
+                                "domain": "urban",
+                                "asset_type": "road_sign",
+                                "intent": "show",
+                                "search_terms": ["speed limit"],
+                            },
+                        },
+                    }],
+                },
+            },
+        }
+        service, client = self.service(result)
+
+        parsed = service.interpret_urban_asset_query(
+            "Show speed limit signs on this road"
+        )
+
+        self.assertEqual(parsed["asset_type"], "road_sign")
+        self.assertEqual(parsed["search_terms"], ["speed limit"])
+        request = client.converse.call_args.kwargs
+        self.assertEqual(request["inferenceConfig"]["maxTokens"], 256)
+        self.assertEqual(
+            request["toolConfig"]["toolChoice"]["tool"]["name"],
+            "classify_urban_asset_query",
+        )
+
+    def test_rejects_invalid_structured_query_payload(self):
+        malformed = {
+            "stopReason": "tool_use",
+            "output": {
+                "message": {
+                    "content": [{
+                        "toolUse": {
+                            "name": "classify_urban_asset_query",
+                            "input": {
+                                "domain": "urban",
+                                "asset_type": ["road_sign"],
+                                "intent": "show",
+                                "search_terms": [],
+                            },
+                        },
+                    }],
+                },
+            },
+        }
+        service, _ = self.service(malformed)
+        with self.assertRaisesRegex(UrbanAssetInferenceError, "invalid query payload"):
+            service.interpret_urban_asset_query("Show signs")
+
+    def test_reports_expired_aws_sso_session_for_query_interpretation(self):
+        service, client = self.service()
+        client.converse.side_effect = UnauthorizedSSOTokenError(
+            error_msg="The SSO session has expired"
+        )
+
+        with self.assertRaisesRegex(
+            InferenceConfigurationError,
+            "AWS SSO session for Nova Lite has expired",
+        ):
+            service.interpret_urban_asset_query("Show dustbins")
+
+    def test_analyzes_building_image_with_bounded_structured_output(self):
+        service, client = self.service(building_response())
+
+        result = service.analyze_building_image(image_bytes(), "image/jpeg")
+
+        self.assertEqual(len(result["buildings"]), 1)
+        building = result["buildings"][0]
+        self.assertEqual(building["building_use"], "commercial")
+        self.assertEqual(building["visible_floors"], 3)
+        self.assertEqual(
+            building["bbox_pixels"],
+            {"x1": 20.0, "y1": 5.0, "x2": 180.0, "y2": 95.0},
+        )
+        request = client.converse.call_args.kwargs
+        self.assertEqual(request["inferenceConfig"]["maxTokens"], 3000)
+        self.assertEqual(request["inferenceConfig"]["temperature"], 0)
+        self.assertEqual(
+            request["additionalModelRequestFields"],
+            {"inferenceConfig": {"topK": 1}},
+        )
+        self.assertEqual(
+            request["toolConfig"]["toolChoice"]["tool"]["name"],
+            "report_building_observations",
+        )
+        self.assertIn("Never infer ownership", request["system"][0]["text"])
+        self.assertIn(
+            "Use mixed_use when the same facade visibly combines a residence "
+            "with a ground-floor shopfront",
+            request["system"][0]["text"],
+        )
+
+    def test_building_analysis_filters_low_confidence_and_rejects_invalid_floor_count(self):
+        low_confidence = building_response()
+        low_confidence["output"]["message"]["content"][0]["toolUse"]["input"][
+            "buildings"
+        ][0]["confidence"] = 0.1
+        service, _ = self.service(low_confidence)
+        self.assertEqual(
+            service.analyze_building_image(image_bytes(), "image/jpeg")["buildings"],
+            [],
+        )
+
+        invalid = building_response()
+        invalid["output"]["message"]["content"][0]["toolUse"]["input"][
+            "buildings"
+        ][0]["visible_floors"] = -1
+        service, _ = self.service(invalid)
+        with self.assertRaisesRegex(UrbanAssetInferenceError, "floor count is invalid"):
+            service.analyze_building_image(image_bytes(), "image/jpeg")
+
+    def test_building_analysis_defaults_missing_attributes_and_ignores_unsupported_fields(self):
+        payload = building_response()
+        item = payload["output"]["message"]["content"][0]["toolUse"]["input"][
+            "buildings"
+        ][0]
+        item.clear()
+        item.update({
+            "bbox_1000": {"x1": 100, "y1": 50, "x2": 900, "y2": 950},
+            "confidence": 0.94,
+            "model_explanation": "unstructured provider field",
+        })
+        service, client = self.service(payload)
+
+        result = service.analyze_building_image(image_bytes(), "image/jpeg")
+
+        building = result["buildings"][0]
+        self.assertEqual(building["building_use"], "unknown")
+        self.assertEqual(building["use_confidence"], 0)
+        self.assertEqual(building["visible_floors"], 0)
+        self.assertEqual(building["floor_confidence"], 0)
+        self.assertEqual(building["commercial_activity"], "unknown")
+        self.assertEqual(building["building_condition"], "unknown")
+        self.assertEqual(building["frontage_type"], "unknown")
+        self.assertEqual(building["signage_text"], "")
+        self.assertEqual(building["visible_indicators"], [])
+        self.assertNotIn("model_explanation", building)
+        required = client.converse.call_args.kwargs["toolConfig"]["tools"][0][
+            "toolSpec"
+        ]["inputSchema"]["json"]["properties"]["buildings"]["items"]["required"]
+        self.assertEqual(required, ["bbox_1000", "confidence"])
+
+    def test_building_analysis_rejects_missing_evidence_critical_fields(self):
+        payload = building_response()
+        item = payload["output"]["message"]["content"][0]["toolUse"]["input"][
+            "buildings"
+        ][0]
+        item.pop("bbox_1000")
+        service, _ = self.service(payload)
+
+        with self.assertRaisesRegex(
+            UrbanAssetInferenceError, "missing required fields"
+        ):
+            service.analyze_building_image(image_bytes(), "image/jpeg")
+
+    def test_building_analysis_accepts_visible_special_use_categories(self):
+        cases = {
+            "educational": ("SCHOOL", "education signage"),
+            "government": ("PUBLIC OFFICE", "government signage"),
+            "religious": ("PLACE OF WORSHIP", "religious signage"),
+        }
+        for building_use, (signage, indicator) in cases.items():
+            with self.subTest(building_use=building_use):
+                payload = building_response()
+                building = payload["output"]["message"]["content"][0][
+                    "toolUse"
+                ]["input"]["buildings"][0]
+                building.update({
+                    "building_use": building_use,
+                    "commercial_activity": "none",
+                    "frontage_type": "not_visible",
+                    "signage_text": signage,
+                    "visible_indicators": [indicator],
+                })
+                service, client = self.service(payload)
+
+                result = service.analyze_building_image(
+                    image_bytes(), "image/jpeg"
+                )
+
+                self.assertEqual(
+                    result["buildings"][0]["building_use"], building_use
+                )
+                request = client.converse.call_args.kwargs
+                allowed_uses = request["toolConfig"]["tools"][0]["toolSpec"][
+                    "inputSchema"
+                ]["json"]["properties"]["buildings"]["items"]["properties"][
+                    "building_use"
+                ]["enum"]
+                self.assertIn(building_use, allowed_uses)
+                self.assertIn(
+                    "never infer denomination", request["system"][0]["text"]
+                )
 
 
 if __name__ == "__main__":

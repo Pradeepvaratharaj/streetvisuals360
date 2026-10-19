@@ -1,6 +1,6 @@
 # Street Visuals 360 - Authoritative Project Context and Development Plan
 
-Last context update: 2026-10-17
+Last context update: 2026-10-19
 
 Program: FarmwiseAI Campus Product Challenge 2
 Challenge: Task 5 - Street View-Based Urban Asset and Property Intelligence
@@ -26,15 +26,17 @@ Street Visuals 360 is a GeoAI and computer-vision urban intelligence platform in
 - future official property/cadastral records; and
 - structured urban-infrastructure observations.
 
-Target building/property outputs include building presence, visible floor count, residential/commercial/mixed usage, building characteristics, commercial activity, signage and OCR, property-record matching, and unmatched buildings.
+Target building/property outputs include building presence, visible floor count, residential/commercial/mixed/industrial/educational/government/institutional/religious apparent usage, building characteristics, commercial activity, signage and OCR, property-record matching, and unmatched buildings.
 
 Target urban-asset outputs include streetlights, electric poles, transformers, traffic signs and signals, utilities, road features, dustbins, signboards, infrastructure condition, and infrastructure gaps.
+
+Building Intelligence is being delivered in phases. The first implemented phase analyzes authorized imagery for a selected street and stores evidence-backed visual building sightings. These are camera sightings, not verified unique buildings or properties. Ownership, address, parcel identity, legal use, and property-record matching must not be inferred from imagery. Official property matching remains a later phase requiring authoritative records.
 
 The primary location architecture is now based on genuine street/place resolution plus matched OSM/PostGIS road geometry. Manually grouped logical corridors are no longer a core requirement.
 
 ## 2. Primary Task 5 output
 
-The primary Task 5 workflow is:
+The eventual Task 5 workflow is:
 
 ```text
 street-level observation
@@ -48,6 +50,8 @@ street-level observation
 ```
 
 The final system should support unmatched-building counts by genuine street/place, a per-street bar chart, chart-to-map navigation, evidence, confidence, and review status. No fake final AI results may be used.
+
+The currently implemented building phase stops at visible-image analysis and saved observations; it does not yet establish parcel/property matches or unmatched-property counts.
 
 ## 3. Primary architectural decision
 
@@ -427,6 +431,7 @@ Implemented routes:
 - `GET /streetview/roads/{road_id}/preview`
 - `POST /streetview/roads/{road_id}/check`
 - `GET /streetview/roads/{road_id}`
+- Authenticated Building Intelligence street-batch scheduling, progress, retry, and saved-observation endpoints under `/intelligence/buildings` (see FastAPI router/OpenAPI for exact methods and parameters).
 
 Application tables:
 
@@ -450,7 +455,83 @@ Application tables:
 - `ocr_observations`
 - `observation_evidence`
 
-The unified observation tables support production AI results and evidence. Do not fabricate model outputs or present mock property data as authoritative. Property matching, full reviewer audit history, and cost monitoring remain roadmap work.
+The unified observation tables support production AI results and evidence. Do not fabricate model outputs or present mock property data as authoritative. Official property matching, full reviewer audit history, and cost monitoring remain roadmap work.
+
+### Current Building Intelligence implementation status (2026-10-18)
+
+- The selected-street building workflow is connected in code: authenticated batch scheduling/progress/retry APIs, the resumable shared job worker, saved-observation retrieval, and frontend status/results/map display.
+- Building jobs invoke Nova Lite's constrained visual-building analysis path only; they do not invoke the urban YOLO detector. Urban processing retains its existing behavior.
+- Validated building sightings and their `building_observations` details and `observation_evidence` are persisted atomically with the unified `ai_observations` record.
+- The analysis prompt is limited to visible evidence (facade boxes, visible floors, apparent use/activity, condition, frontage, signage/indicators). It must not assert owner, street address, parcel identity, legal use, or property-record match.
+- Apparent building-use categories include `residential`, `commercial`, `mixed_use`, `industrial`, `educational`, `government`, `institutional`, `religious`, and `unknown`. Religious, educational, and government categories require visible signage or purpose-specific evidence; they must not be used to infer denomination, personal beliefs, ownership, or legal use. Building configuration `nova-lite-building-intelligence-v3` provides distinct categories for the Education, Government Building, Religious Places, and Industry filters. The Review Confidence card was removed from this selector; confidence remains attached to each saved observation.
+- Building markers are camera/panorama sightings. Repeated views can refer to the same physical building; do not label the count as unique buildings.
+- Batch scheduling is separate from execution. After scheduling, run the UI-provided command in `backend` with the backend virtual environment active. For a controlled one-image pilot, use:
+
+  ```powershell
+  python run_asset_worker.py --run-id <RUN_ID> --intelligence-type building --max-jobs 1 --execute
+  ```
+
+- The worker performs authorized image retrieval and Nova Lite inference only when explicitly executed; this may incur provider/model costs. Do not start a live batch without the user's explicit intent to run it.
+- Focused unit coverage passed: 22 analysis tests and the isolated PostGIS street-batch integration suite. A separately authorized one-image live pilot has also completed; see the verification record below.
+- Persisted records, evidence, and the live API response are verified. Direct visual map inspection remains outstanding before any batch expansion.
+
+### Building Intelligence verification update (2026-10-18)
+
+- The scheduler integration harness loads `backend/.env` for connection parameters but requires the separate opt-in `STREET_VISUALS_SCHEDULER_TEST_DATABASE=streetvisuals360_scheduler_test`. It refuses a target equal to `DB_NAME`, requires the `_test` suffix, and verifies `current_database()` before applying schema or truncating test data.
+- The harness creates its minimal PostGIS base schema and applies migrations `001_pre_ai_street_resolution.sql`, `002_unified_ai_observation_schema.sql`, and `003_urban_asset_analysis_jobs.sql`. The street-batch integration class then applies `004_imagery_retrieval_quota.sql`. Its setup and cleanup use synthetic imagery and truncate only the explicitly validated test database.
+- A pre-existing `streetvisuals360_scheduler_test` target was audited before use. It is distinct from the application database, has PostGIS enabled, contained only the expected scheduler-test tables plus PostGIS's `spatial_ref_sys`, and all test-owned tables were empty. The scheduler-test opt-in was set only for the test process; the application database was not queried or modified.
+- To enable the tests, an operator must create or designate a separate database named exactly `streetvisuals360_scheduler_test`, enable PostGIS there (or allow the configured test role to create the extension), grant that role schema/data privileges on the isolated database, and set the explicit scheduler-test variable for the test process. Do not reuse the application database or guess credentials. The test harness will apply the required schemas/migrations after the safety checks pass.
+- Current verification passed: 50 focused backend analysis/query/inventory tests, including all 22 tests in `test_urban_asset_analysis.py` and the building batch identity test, plus all eight PostGIS street-batch integration tests. After the scheduler regressions described below, the full street-batch module reports 12 passed with no skips. Frontend ESLint and the TypeScript/Vite production build also pass.
+- The integration suite applied migrations `001` through `004`, completed in 2.722 seconds, and cleaned all 20 test-owned tables back to zero rows.
+- Redacted local prerequisite checks confirm complete backend database settings, a running PostgreSQL service, the backend and AI Python environments, frontend dependencies, enabled imagery adapter/retrieval gates, a configured dedicated imagery key, a readable and valid authorization record with all required processing permissions, valid Nova Lite region/model/token settings, and a locally available configured AWS profile. Credential validity against Google or AWS was not tested, and no secret values were printed. The authorization record has no expiry value, which the current validation contract permits.
+- No external imagery request, scheduler job, worker execution, Nova Lite call, or live inference was made during this verification. A pilot remains explicitly user-authorized only and must begin with `--intelligence-type building --max-jobs 1 --execute`, followed by database/API/evidence/map verification before any expansion.
+
+### Study-area Building Intelligence preview update (2026-10-18)
+
+- Added authenticated `/intelligence/buildings/area-batches` preview, schedule, progress, and pause/resume endpoints and exposed the workflow in Building & Property.
+- Preview is read-only and reports eligible saved panoramas, four 640×640 cardinal views per panorama, new retrieval count, reused views, authorization quota, blocked ledger entries, geographic exclusions, unresolved street associations, and the coverage limitation.
+- Scheduling requires a fresh matching preview, sufficient approved image budget, valid imagery authorization, an explicit billable-work confirmation, and configured Nova Lite. Building runs use a separate view identity and register Nova Lite as the sole primary model; urban area runs retain their YOLO-primary/Nova-comparison behavior.
+- Building area runs now use bounded parallel workers (default concurrency 2, configurable with `SV360_BUILDING_AREA_WORKER_CONCURRENCY` from 1 to 4). Urban area runs remain sequential. Workers use independent adapters and the existing transactional `FOR UPDATE SKIP LOCKED` job claims; critical authorization/inference/unexpected failures pause further claims while already claimed work may finish.
+- Actual duration cannot be responsibly fixed before previewing the eligible view count and measuring representative retrieval/inference latency; the old 1,334 cached-panorama count is only a theoretical maximum of 5,336 headings, not the scheduled workload.
+- Validation: isolated `test_area_batch_analysis` covers building/urban run separation, auth/CSRF and two-worker overlap; frontend lint/build and Python syntax checks pass. No live imagery retrieval or inference was started.
+
+### Full-area Building Intelligence run update (2026-10-19)
+
+- The imagery authorization was updated to `maximum_images=29999`. A fresh authenticated preview found 1,291 eligible saved panoramas, 5,164 cardinal viewpoints, 1,380 existing reusable jobs, 3,784 new image requests, zero blocked retrievals, and sufficient authorized quota. The preview itself did not retrieve imagery.
+- At the user's explicit approval of the full-area run and 3,784 new retrievals, run `534` was scheduled at concurrency 2. After a later one-view smoke test and explicit approval to resume all remaining views, the authorization quota was raised to 15,510 (below its 29,999 ceiling). Following another stop-on-error pause, the user explicitly approved continuing past per-view inference failures; failed views remain failed and are never retried.
+- Run `534` is terminal with status `partial`: of 5,164 viewpoints, 2,107 completed, 1,423 failed, 1,634 skipped, and zero remain pending or running. Failure reasons were 1,423 `inference_failure`; skip reasons were 1,632 `imagery_unavailable` and 2 `imagery_authorization_rejected`. The 1,380 reusable jobs in the run's area scope were owned by street runs `529`–`533`; after verifying their Building Intelligence type, shared authorization, and absence of prior retrieval ledger entries on pending jobs, only the 1,353 still-pending jobs from those runs were resumed. Those attempts yielded no additional completed analyses; previously completed, failed, skipped, and uncertain jobs were not retried. Runs `529`–`533` are now terminal.
+- The Building & Property view now loads saved observations from the current study-area run's `area_job_ids`, merges them with selected-street sightings, and displays camera-location map dots plus paginated selectable sighting cards. Area results use an authenticated, run-access-checked read endpoint; map points represent Street View camera sightings, not verified parcel/property locations.
+- AWS CloudTrail had six earlier `Converse` failures for `apac.amazon.nova-lite-v1:0` with “Model produced invalid sequence as part of ToolUse.” AWS's Nova troubleshooting guidance recommends `temperature=0`, `topK=1`, and a sufficiently large output budget (example 3,000 tokens) for this exact failure. Building inference already used temperature 0 but had a 1,200-token cap and no topK override; the code now uses `maxTokens=3000` and `additionalModelRequestFields.inferenceConfig.topK=1`. Although three jobs completed with these settings, job 13662 failed with `ModelErrorException` again, so the configuration change has not resolved all provider failures. Invocation-logging configuration access remains denied; CloudTrail metadata does not expose the request body.
+- Quota is persisted at maximum 15,511, below the authorization ceiling of 29,999. During processing, the shared quota cap was increased only as needed to cover authorized pending work; at completion it had 10,609 consumed requests and 4,901 reserved requests (the remaining reservation accounting is shared with other authorized work). The smoke-test job 13653 and unavailable views were conservatively recorded as uncertain/unavailable and skipped before inference; uncertain retrievals are never replayed.
+- An expired worker lease with a previously consumed imagery retrieval was recovered by a guarded duplicate check: the adapter correctly refused another HTTP request, and the worker now records `imagery_retrieval_already_recorded` as a terminal skipped job instead of pausing the run. Focused regression tests verify that duplicate imagery is never fetched or inferred twice.
+- The failure diagnostic persists only validated AWS error codes (never provider response text or payload). Focused inference tests (12), area-batch tests (15), and urban-asset worker tests (25) pass together (40 tests). No worker remains active for run 534; do not restart it or retry failed, skipped, or uncertain jobs without fresh authorization.
+
+### 8th Street one-image pilot update (2026-10-18)
+
+- The latest exact cached resolution for `8th Street` selects `street-49eff8d0da268c98d352`, an in-boundary street entity containing road segments 8 and 51. Two older single-segment entities with the same display name remain in the database, so future work should preserve the current cache-based disambiguation and avoid selecting by display name alone.
+- Live scheduling exposed a stale quota-cap defect: the authorization record allowed 19,999 images while the persisted quota cap remained 10,343 with 7,074 consumed and 3,269 conservatively uncertain. The scheduler now locks the quota row and increases the persisted cap only to the minimum capacity required by a new batch, never beyond the documented authorization maximum and without changing consumed or uncertain accounting.
+- The first 640-by-640 pilot run (`run_id=525`) scheduled 55 viewpoints, but its first job was safely skipped before any provider request because all 55 panorama/view identities already had retrieval-ledger records. The scheduler now excludes previously recorded panorama/view identities unless it is reusing the exact existing analysis job. This prevents new-model batches from creating jobs that the no-duplicate-retrieval policy can never execute. All 54 obsolete pending jobs were subsequently reconciled to `skipped` using the schema-valid non-completed timestamp state, leaving all 55 jobs skipped; the run is cancelled and marked paused. Of the 54 reconciled views, 53 had a consumed ledger record and one had a conservatively charged uncertain record (`PROVIDER_OR_IMAGE_UNAVAILABLE`).
+- Regression coverage for quota-cap synchronization, prior-retrieval exclusion, and preventing global workers from claiming paused street-batch jobs was added to the isolated PostGIS suite. The full street-batch module now reports 12 passed with no skips.
+- A distinct 512-by-512 one-heading configuration created `run_id=526` with 55 eligible viewpoints. The explicitly authorized worker command processed exactly one job (`job_id=11911`) and then exited. That job completed after one authorized image retrieval and one Nova Lite building analysis, persisting three residential camera sightings with visible-floor counts 3, 2, and 2. Each sighting has a saved building-detail row, panorama evidence, confidence, and camera-point geometry. The run intentionally retains 54 pending jobs; no additional image was processed.
+- The live HTTP endpoint originally returned status 200 with `total=3`, three observations, `data_source=SAVED_AI_OBSERVATIONS`, `is_mock=false`, and `inference_triggered=false`. Every returned observation includes panorama evidence and point geometry. These remain camera sightings and are not unique-building, address, parcel, ownership, legal-use, or property-match claims.
+- Frontend source and production-build verification confirm that selecting the resolved street fetches saved building observations and creates purple map markers at `observation_location`, with cards and panorama selection behavior. Direct visual inspection of the running page remains incomplete: Edge was available, but Windows automation stopped because it could not determine the active browser URL with sufficient confidence. Map rendering and interactive filter behavior therefore remain the only unverified pilot acceptance items.
+- Run 526 remains paused and is now superseded by the cardinal-heading policy. Its one completed legacy job is retained for audit, its 54 pending jobs are `skipped`, and its three 251.39342-degree observations are marked `human_rejected` with `metadata.retired=true`; active-result queries do not return them.
+- A later v3 run (`run_id=528`) was scheduled at 640 by 640 with four road-relative headings per panorama, producing 110 jobs. Job 12131 completed after one imagery retrieval and Nova Lite inference and persisted one apparent commercial camera sighting (one visible floor, shopfront activity, visible signage text `SMK TOOLS`). Job 12132 consumed its imagery retrieval, failed during inference with the generic reason `inference_failure`, and was subsequently requeued from the dashboard without being rerun. Run 528 remains paused and is now superseded: its 109 pending jobs are `skipped`, while the completed job remains as audit history and its 341.39342-degree observation is marked `human_rejected` and retired from active results.
+- The four legacy non-cardinal observations and their evidence were not deleted. Active building-observation queries exclude records whose metadata contains `retired=true`, while retaining the historical rows for traceability. A focused query regression verifies that the retirement predicate is applied to both the count and result SQL.
+- Worker claiming previously honored `processing_metadata.paused=true` only for study-area runs. The guard now applies to every analysis run, including street batches, so a global worker cannot claim pending jobs from paused runs 526 or 528. A focused PostGIS regression test covers the street-batch case.
+- The frontend now assigns every saved building camera sighting a stable display identifier (`B-<observation_id>`) and an apparent-use code/color (for example, RE residential and CO commercial). Sightings sharing one camera coordinate are represented by a numbered purple group marker; repeated clicks cycle through their result cards instead of hiding coincident markers. Selecting a building result tile opens its exact saved panorama and derives a facade-centered heading and pitch from that sighting's saved image bounding box, rather than reusing the common source-image heading for every detection. The interactive panorama shows colored, labeled pins for every saved building sighting in that panorama, anchored to each projected facade region and following panorama heading and zoom; the selected pin receives an amber highlight and the evidence box remains as a faint outline. The same box-center targeting is used for saved urban-asset observations. These identifiers distinguish evidence records only; they are not property, address, parcel, or confirmed unique-building identifiers.
+- Building street batches now use the explicit `gsv-building-cardinal-v1` view configuration with four unique absolute headings per panorama: 0, 90, 180, and 270 degrees. A requested 360-degree heading is normalized to 0 and is therefore not scheduled as a duplicate. Urban/static preparation retains its existing road-relative default. Focused coverage verifies the cardinal sequence and uniqueness.
+- Explicitly authorized run 529 scheduled 220 cardinal viewpoints across 55 panoramas and executed exactly 10 imagery requests before being paused. The processed headings were 0, 90, 180, and 270 degrees in panorama order. All 10 retrieval ledger records are `consumed`; four Nova analyses completed, six ended with the generic recorded reason `inference_failure`, and 210 jobs remain pending behind `processing_metadata.paused=true`. No failures were retried.
+- Run 529 persisted eight active camera sightings: five apparent residential, one apparent commercial, and two unknown. After retiring the four non-cardinal legacy sightings, the saved-observation API returns only these eight run-529 results, with successful headings `0`, `90`, and `270` degrees, panorama evidence, `data_source=SAVED_AI_OBSERVATIONS`, `is_mock=false`, and `inference_triggered=false`. A 180-degree result is absent only because both attempted 180-degree inferences failed; 180 remains an allowed cardinal heading. The 60 percent inference-failure rate in this small test requires diagnosis before processing more imagery; current failure records do not retain a sanitized model/validation detail beyond `inference_failure`.
+- Post-retirement verification passed 49 focused unit tests and all 12 isolated PostGIS street-batch tests. No new image retrieval or Nova Lite inference was performed during retirement or verification.
+- Map marker visibility is now isolated by the active intelligence module. Saved teal urban-asset markers are passed to the map only while Urban Intelligence is active and an asset category has been explicitly selected or an urban saved-observation query has returned results. Mock/query result markers are also filtered by domain, and saved building markers are passed only while Building & Property is active. This prevents stale teal urban markers from remaining visible in the building view. Two focused visibility regressions, the existing nine Street View projection tests, focused ESLint (with the two documented pre-existing PlatformWorkspace hook rules disabled), the production TypeScript/Vite build, and `git diff --check` pass.
+- The explicit local street worker now supports bounded parallel execution through `--concurrency` (hard-capped at 16), with an opt-in `--continue-on-failure` mode. Each task uses the existing atomic database lease claim, results are persisted and emitted as each task finishes, and the total attempted work remains bounded by `--max-jobs`. `--include-paused-run` permits only the explicitly named run to be claimed while its global pause remains set; ordinary/global workers still cannot claim paused-run jobs.
+- Failed jobs now retain only a sanitized diagnostic category and exception type in `result_metadata.failure_diagnostic`; provider messages, response payloads, image contents, URLs, and credentials are not persisted. Focused unit coverage verifies the concurrency cap, continuation behavior, and diagnostic redaction, while the isolated PostGIS suite verifies that global pause protection remains effective and the explicitly scoped worker can claim only the named paused run.
+- A user-authorized four-image parallel pilot ran against paused cardinal run 529 with concurrency two. Jobs 12251–12254 started in two overlapping pairs and completed in 11.4 seconds including process startup; the database execution window was 9.21 seconds versus 17.79 seconds summed sequential job time, approximately a 48 percent elapsed-time reduction for this small sample. All four imagery ledger entries were consumed successfully. Job 12251 completed and saved four `unknown` camera sightings with panorama evidence; jobs 12252–12254 failed with the new precise category `invalid_fields`, showing that Nova returned building items that violated the strict expected field set rather than an imagery or Bedrock-access failure. Run 529 remained globally paused and now has 5 completed, 9 failed, and 206 pending jobs. No failed job was retried. The saved-observation API returns 12 active run-529 sightings with no inference triggered by retrieval.
+- The building response parser no longer requires an exact set of model-returned keys. It requires an evidence bounding box and overall confidence, applies conservative defaults (`unknown`, zero confidence/floors, empty text/lists) to omitted descriptive attributes, and drops unrecognized provider fields before persistence. The tool schema requires only the evidence-critical fields. Focused inference and worker/persistence tests pass (12 Nova Lite service tests and 23 urban-analysis tests); no paid inference was used to validate this parser change. Failed pilot jobs are not automatically retried; retrieval-ledger rules still apply.
+- After the parser fix, an explicitly authorized four-image validation batch completed successfully at 640×640 with all four headings, concurrency 2. Jobs 12256–12259 each have a consumed imagery retrieval and persisted respectively 2, 1, 4, and 3 camera sightings; all nine observations have evidence. Inference times were approximately 4.22, 3.43, 2.46, and 2.13 seconds. Run 529 now has 10 completed, 9 failed, and 201 pending jobs. This validates structured parsing on four more images; it does not establish perfect future success or deduplicate inference across headings.
+- An explicitly authorized eight-image batch then completed at 640×640 with all four headings, concurrency 4, and stop-on-failure behavior. Jobs 12260–12267 all completed; each retrieval is `consumed`, and all 26 saved sightings have evidence. Per-image Nova inference times ranged from approximately 1.43 to 6.59 seconds. Run 529 now has 18 completed, 9 failed, and 193 pending jobs. No other images were processed in this batch; successful results do not prove all subsequent model responses will be valid.
+- Building results now perform conservative display-only facade grouping. Raw observations and evidence remain unchanged, but boxes from the same panorama are represented once when they substantially overlap, form vertically stacked parts of one facade, or meet across the exact seam between adjacent cardinal views with compatible vertical extent. Sightings from different panoramas are never automatically merged because there is no building-coordinate, parcel, address, or property identity evidence. Representative selection prefers a visibly classified, higher-confidence, larger facade box. Against the current 8th Street API response, 12 raw camera observations become eight displayed facade-sighting groups. Three focused grouping regressions, all 22 frontend tests, focused ESLint, the production build, and `git diff --check` pass.
 
 ## 17. Required data-model changes
 
@@ -539,7 +620,7 @@ After backend contracts exist:
 7. Keep coverage, boundary, Street View viewer, map controls, layout, and current empty-state honesty unchanged.
 8. Remove legacy corridor overlays and CSS only after the replacement is verified.
 
-## 20. AWS Bedrock configuration for future work
+## 20. AWS Bedrock configuration and current Nova Lite use
 
 FarmwiseAI supplied Amazon Bedrock credits:
 
@@ -548,9 +629,9 @@ FarmwiseAI supplied Amazon Bedrock credits:
 - Nova Lite inference profile: `apac.amazon.nova-lite-v1:0`
 - Available options include Amazon Nova Lite, Nova Micro, Mistral 3B, and Mistral 8B.
 
-Nova Lite is a candidate for visible-floor estimation, frontage reasoning, and other multimodal tasks. Use cost-aware model routing.
+Nova Lite is integrated for constrained visual-building analysis and urban-asset inference/query paths. The building worker uses the configured inference profile and stores model/evidence provenance. Verify current environment credentials, AWS SDK configuration, IAM permissions, model access, and region before live execution; never assume local credentials are configured based only on repository code.
 
-No AWS SDK, Bedrock client, or inference request currently exists. The Step 13 AI persistence service exists but has not been connected to a model or the current frontend dashboards.
+The building analysis contract does not make authoritative property matches. Use cost-aware routing and execute live processing only on the user's explicit request.
 
 ## 21. Security
 
@@ -808,16 +889,25 @@ This describes the historical pre-AI behavior of that mock query flow. It is not
 
 ## 23. Current development priorities
 
-There is no fixed roadmap step that must be completed before other AI work can start. Prioritize work according to the user's request and technical dependencies. The current worktree includes the Step 16 urban-asset pipeline; its operational use depends on valid deployment configuration and imagery authorization, not an AI development gate.
+There is no fixed roadmap step that must be completed before other AI work can start. Prioritize work according to the user's request and technical dependencies. The current worktree includes the urban-asset pipeline and the first Building Intelligence image-analysis phase.
 
-Step 14 Bedrock integration, Step 15 building analysis, Step 17 OCR, property matching, and real-data dashboard/query connections remain valid work items, but may be started or advanced without waiting for a blanket approval or an artificial prohibition on bulk inference. Persist real model outputs through the analysis-run and observation contracts, and report mock and production sources accurately.
+Immediate Building Intelligence priorities:
+
+1. Keep the isolated PostGIS scheduler suite passing as the building workflow evolves.
+2. Complete direct browser inspection of the three saved 8th Street sightings, purple map markers, result cards, and panorama selection behavior.
+3. Reconcile or retire run 525's 54 legacy pending jobs before any global worker is used; those jobs refer to previously retrieved imagery and must not be resumed blindly.
+4. Keep run 526 limited to its completed one-image pilot unless the user separately authorizes more processing and accepts possible cost.
+5. Fix any remaining end-to-end defects before increasing the batch size.
+6. Defer authoritative property matching until official property/cadastral data is available and mapped to project geography.
+
+OCR, official property matching, full reviewer audit history, real-data dashboards/query execution, and cost monitoring remain future work. Preserve separation between urban and building jobs and accurately distinguish scheduled, executed, completed, and saved work.
 
 ## 24. Suggested implementation sequence (not a restriction)
 
 ```text
-Step 14 AWS Bedrock integration and/or building and urban-asset AI
+Building pilot and PostGIS-backed validation
   -> OCR and deduplication
-  -> official property matching
+  -> official property matching when authoritative data is available
   -> evidence/review
   -> real dashboards and query execution
   -> cost/performance monitoring
@@ -859,7 +949,7 @@ Step 14 AWS Bedrock integration and/or building and urban-asset AI
 - Street View sample spacing is not stored as a dedicated field.
 - `/streetview/coverage` currently emits available geometry only, although the frontend type also allows unavailable features.
 - Mock parcel data is outside the Coimbatore study area and is scaffolding only.
-- The repository has a YOLO-based urban-asset inference worker. Bedrock integration, production OCR execution, official property matching, persistent reviewer audit history, complete real-AI dashboard/query integration, and AWS cost monitoring remain to be implemented or verified.
+- The repository has a YOLO-based urban-asset worker and an integrated Nova Lite building street-batch path. PostGIS-backed scheduling, mocked worker persistence, retry, and progress behavior are integration-tested, and one live 8th Street image completed with three saved sightings and a verified API response. Direct map rendering remains visually unverified. Production OCR execution, authoritative property matching, persistent reviewer audit history, complete real-AI dashboard/query integration, and AWS cost monitoring remain to be implemented or verified.
 - Mock-powered screens and production inventory can coexist during development; replacing mock data is allowed and should be done as each real-data path is ready.
 
 ## 27. Source-of-truth priority

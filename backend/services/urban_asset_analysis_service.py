@@ -18,6 +18,7 @@ from schemas.urban_asset_analysis import (
 )
 from services.authorized_imagery_service import (
     AuthorizedImageryAdapter,
+    ImageryDuplicateRetrievalError,
     ImageryAuthorizationError,
     ImageryTemporaryError,
     ImageryUnavailableError,
@@ -29,10 +30,9 @@ from services.urban_asset_inference_service import (
     get_urban_asset_inference_service,
 )
 from services.nova_lite_inference_service import (
-    NOVA_LITE_CONFIG_VERSION,
+    NOVA_LITE_BUILDING_MODEL_NAME,
     NOVA_LITE_MODEL_NAME,
     NOVA_LITE_PROVIDER,
-    NovaLiteSettings,
     get_nova_lite_inference_service,
 )
 
@@ -106,7 +106,11 @@ def create_or_get_analysis_job(
                 """
                 SELECT run.intelligence_type,
                        model.model_version,
-                       model.metadata ->> 'artifact_sha256' AS artifact_sha256,
+                       CASE
+                           WHEN run.intelligence_type = 'building'
+                               THEN model.metadata ->> 'inference_identity_sha256'
+                           ELSE model.metadata ->> 'artifact_sha256'
+                       END AS model_identity_sha256,
                        EXISTS (
                            SELECT 1 FROM study_areas AS area
                            WHERE area.data_source = 'FARMWISEAI_PROVIDED'
@@ -146,8 +150,10 @@ def create_or_get_analysis_job(
                 raise AnalysisJobValidationError(
                     "Analysis run, model or road does not exist"
                 )
-            if provenance[0] != "urban":
-                raise AnalysisJobValidationError("Analysis run must be urban")
+            if provenance[0] not in {"urban", "building"}:
+                raise AnalysisJobValidationError(
+                    "Analysis run must be urban or building intelligence"
+                )
             if provenance[1] != values["model_version"]:
                 raise AnalysisJobValidationError("Registered model version mismatch")
             if provenance[2] != values["model_sha256"]:
@@ -220,11 +226,14 @@ def claim_next_analysis_job(
     lease_seconds: int = 300,
     connection_factory: ConnectionFactory = get_database_connection,
     job_ids: list[int] | None = None,
+    allow_paused_run_id: int | None = None,
 ) -> UrbanAssetJobClaim | None:
     if not worker_id.strip():
         raise ValueError("worker_id is required")
     if not 30 <= lease_seconds <= 3600:
         raise ValueError("lease_seconds must be between 30 and 3600")
+    if allow_paused_run_id is not None and allow_paused_run_id < 1:
+        raise ValueError("allow_paused_run_id must be a positive integer")
     lease_token = str(uuid4())
     with connection_factory() as connection:
         with connection.cursor() as cursor:
@@ -236,11 +245,13 @@ def claim_next_analysis_job(
                     WHERE (status = 'pending'
                        OR (status = 'running' AND lease_expires_at <= NOW()))
                       AND (%s::bigint[] IS NULL OR job_id=ANY(%s::bigint[]))
-                      AND NOT EXISTS (
-                          SELECT 1 FROM analysis_runs area_run
-                          WHERE area_run.run_id=urban_asset_analysis_jobs.analysis_run_id
-                            AND area_run.target_type='study_area'
-                            AND area_run.processing_metadata @> '{"paused": true}'::jsonb
+                      AND (
+                          analysis_run_id = %s::bigint
+                          OR NOT EXISTS (
+                              SELECT 1 FROM analysis_runs paused_run
+                              WHERE paused_run.run_id=urban_asset_analysis_jobs.analysis_run_id
+                                AND paused_run.processing_metadata @> '{"paused": true}'::jsonb
+                          )
                       )
                     ORDER BY CASE WHEN status = 'running' THEN 0 ELSE 1 END, job_id
                     FOR UPDATE SKIP LOCKED
@@ -271,9 +282,14 @@ def claim_next_analysis_job(
                     job.source_authorization_reference, job.source_metadata,
                     job.attempt_count, job.lease_owner,
                     job.lease_token::text AS lease_token,
-                    job.lease_generation, job.lease_expires_at
+                    job.lease_generation, job.lease_expires_at,
+                    (SELECT intelligence_type FROM analysis_runs
+                     WHERE run_id=job.analysis_run_id) AS intelligence_type
                 """,
-                (job_ids, job_ids, worker_id.strip(), lease_token, lease_seconds),
+                (
+                    job_ids, job_ids, allow_paused_run_id,
+                    worker_id.strip(), lease_token, lease_seconds,
+                ),
             )
             row = _row_dict(cursor, cursor.fetchone())
     if row is None:
@@ -321,6 +337,7 @@ def _finish_claimed_job(
     *,
     status: str,
     reason: str,
+    diagnostic: dict[str, str] | None = None,
     connection_factory: ConnectionFactory,
 ) -> None:
     reason_column = "skip_reason" if status == "skipped" else "failure_reason"
@@ -330,6 +347,8 @@ def _finish_claimed_job(
                 f"""
                 UPDATE urban_asset_analysis_jobs
                 SET status = %s, {reason_column} = %s,
+                    result_metadata = COALESCE(result_metadata, '{{}}'::jsonb)
+                        || %s::jsonb,
                     lease_owner = NULL, lease_token = NULL,
                     lease_expires_at = NULL, updated_at = NOW()
                 WHERE job_id = %s AND status = 'running'
@@ -338,7 +357,9 @@ def _finish_claimed_job(
                 RETURNING job_id
                 """,
                 (
-                    status, reason, claim.job_id, claim.lease_owner,
+                    status, reason,
+                    _json({"failure_diagnostic": diagnostic}) if diagnostic else "{}",
+                    claim.job_id, claim.lease_owner,
                     claim.lease_token, claim.lease_generation,
                 ),
             )
@@ -350,10 +371,11 @@ def mark_analysis_job_failed(
     claim: UrbanAssetJobClaim,
     reason_code: str,
     *,
+    diagnostic: dict[str, str] | None = None,
     connection_factory: ConnectionFactory = get_database_connection,
 ) -> None:
     _finish_claimed_job(
-        claim, status="failed", reason=reason_code,
+        claim, status="failed", reason=reason_code, diagnostic=diagnostic,
         connection_factory=connection_factory,
     )
 
@@ -368,6 +390,54 @@ def mark_analysis_job_skipped(
         claim, status="skipped", reason=reason_code,
         connection_factory=connection_factory,
     )
+
+
+def sanitized_failure_diagnostic(error: Exception) -> dict[str, str]:
+    """Return a stable, non-secret category without retaining provider payloads."""
+    message = str(error)
+    categories = {
+        "Nova Lite building analysis failed": "bedrock_request_failed",
+        "Nova Lite returned no valid structured building observations":
+            "missing_structured_tool_result",
+        "Nova Lite returned an invalid building observation payload":
+            "invalid_observation_payload",
+        "Nova Lite building observations must be a list": "invalid_buildings_list",
+        "Nova Lite building observation is missing required fields":
+            "missing_required_fields",
+        "Nova Lite building box is invalid": "invalid_bounding_box",
+        "Nova Lite building box is empty": "empty_bounding_box",
+        "Nova Lite building use is invalid": "invalid_building_use",
+        "Nova Lite commercial activity is invalid": "invalid_commercial_activity",
+        "Nova Lite building condition is invalid": "invalid_building_condition",
+        "Nova Lite frontage type is invalid": "invalid_frontage_type",
+        "Nova Lite visible floor count is invalid": "invalid_floor_count",
+        "Nova Lite building confidence is invalid": "invalid_confidence",
+        "Nova Lite signage text is invalid": "invalid_signage",
+        "Nova Lite visible indicators are invalid": "invalid_visible_indicators",
+    }
+    diagnostic = {
+        "category": categories.get(message, "inference_error"),
+        "error_type": type(error).__name__,
+    }
+    cause_response = getattr(error.__cause__, "response", None)
+    cause_error = (
+        cause_response.get("Error")
+        if isinstance(cause_response, dict)
+        else None
+    )
+    provider_code = (
+        cause_error.get("Code")
+        if isinstance(cause_error, dict)
+        else None
+    )
+    if (
+        isinstance(provider_code, str)
+        and provider_code
+        and len(provider_code) <= 80
+        and all(character.isalnum() or character in "._-" for character in provider_code)
+    ):
+        diagnostic["provider_error_code"] = provider_code
+    return diagnostic
 
 
 def retry_failed_analysis_job(
@@ -455,12 +525,26 @@ def _validate_inference_result(
         raise AnalysisJobValidationError("Inference result status is invalid")
     model = result.get("model") or {}
     if primary_model:
-        if model.get("version") != claim.model_version:
-            raise AnalysisJobValidationError("Inference model version does not match the job")
-        if model.get("artifact_sha256") != claim.model_sha256:
-            raise AnalysisJobValidationError("Inference model checksum does not match the job")
+        if claim.intelligence_type == "building":
+            if (
+                model.get("name") != NOVA_LITE_BUILDING_MODEL_NAME
+                or model.get("provider") != NOVA_LITE_PROVIDER
+                or model.get("version") != claim.model_version
+                or model.get("artifact_sha256") is not None
+            ):
+                raise AnalysisJobValidationError(
+                    "Building inference model provenance does not match the job"
+                )
+        elif (
+            model.get("version") != claim.model_version
+            or model.get("artifact_sha256") != claim.model_sha256
+        ):
+            raise AnalysisJobValidationError("Inference model provenance does not match the job")
     elif (
-        model.get("name") != NOVA_LITE_MODEL_NAME
+        model.get("name") not in {
+            NOVA_LITE_MODEL_NAME,
+            NOVA_LITE_BUILDING_MODEL_NAME,
+        }
         or model.get("provider") != NOVA_LITE_PROVIDER
         or not isinstance(model.get("version"), str)
         or not model["version"].strip()
@@ -475,6 +559,99 @@ def _validate_inference_result(
         raise AnalysisJobValidationError("Inference image hash is missing or invalid")
     if image_sha256.lower() != hashlib.sha256(image.pixels).hexdigest():
         raise AnalysisJobValidationError("Inference image hash does not match the source")
+    if model.get("name") == NOVA_LITE_BUILDING_MODEL_NAME:
+        buildings = result.get("buildings")
+        if not isinstance(buildings, list) or len(buildings) > 40:
+            raise AnalysisJobValidationError("Building inference result is invalid")
+        for building in buildings:
+            if not isinstance(building, dict):
+                raise AnalysisJobValidationError("Building inference record is invalid")
+            allowed_uses = {
+                "residential", "commercial", "mixed_use", "industrial",
+                "educational", "government", "institutional", "religious", "unknown",
+            }
+            allowed_activities = {
+                "none", "shopfront", "office", "restaurant", "other", "unknown",
+            }
+            allowed_conditions = {"normal", "needs_repair", "damaged", "unknown"}
+            allowed_frontages = {
+                "ground_floor_shop", "residential_entry", "office_entry",
+                "mixed", "not_visible", "unknown",
+            }
+            box = building.get("bbox_normalized")
+            if not isinstance(box, dict) or set(box) != {"x1", "y1", "x2", "y2"}:
+                raise AnalysisJobValidationError("Building bounding box is invalid")
+            values = [box[name] for name in ("x1", "y1", "x2", "y2")]
+            if any(
+                isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                for value in values
+            ):
+                raise AnalysisJobValidationError("Building bounding box is invalid")
+            x1, y1, x2, y2 = values
+            if not (0 <= x1 < x2 <= 1 and 0 <= y1 < y2 <= 1):
+                raise AnalysisJobValidationError("Building bounding box is invalid")
+            pixel_box = building.get("bbox_pixels")
+            if not isinstance(pixel_box, dict) or set(pixel_box) != {
+                "x1", "y1", "x2", "y2"
+            }:
+                raise AnalysisJobValidationError("Building pixel box is invalid")
+            pixel_values = [pixel_box[name] for name in ("x1", "y1", "x2", "y2")]
+            if any(
+                isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                for value in pixel_values
+            ):
+                raise AnalysisJobValidationError("Building pixel box is invalid")
+            px1, py1, px2, py2 = pixel_values
+            if not (0 <= px1 < px2 <= image.width and 0 <= py1 < py2 <= image.height):
+                raise AnalysisJobValidationError("Building pixel box is invalid")
+            for field_name in (
+                "confidence", "use_confidence", "floor_confidence"
+            ):
+                value = building.get(field_name)
+                if (
+                    isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(value) or not 0 <= value <= 1
+                ):
+                    raise AnalysisJobValidationError(
+                        "Building confidence is invalid"
+                    )
+            if (
+                isinstance(building.get("visible_floors"), bool)
+                or not isinstance(building.get("visible_floors"), int)
+                or not 0 <= building["visible_floors"] <= 100
+            ):
+                raise AnalysisJobValidationError("Building floor count is invalid")
+            building_use = building.get("building_use")
+            if not isinstance(building_use, str) or building_use not in allowed_uses:
+                raise AnalysisJobValidationError("Building use is invalid")
+            commercial_activity = building.get("commercial_activity")
+            if (
+                not isinstance(commercial_activity, str)
+                or commercial_activity not in allowed_activities
+            ):
+                raise AnalysisJobValidationError("Building activity is invalid")
+            condition = building.get("building_condition")
+            if not isinstance(condition, str) or condition not in allowed_conditions:
+                raise AnalysisJobValidationError("Building condition is invalid")
+            frontage = building.get("frontage_type")
+            if not isinstance(frontage, str) or frontage not in allowed_frontages:
+                raise AnalysisJobValidationError("Building frontage is invalid")
+            signage = building.get("signage_text")
+            if not isinstance(signage, str) or len(signage) > 120:
+                raise AnalysisJobValidationError("Building signage is invalid")
+            indicators = building.get("visible_indicators")
+            if (
+                not isinstance(indicators, list) or len(indicators) > 8
+                or any(
+                    not isinstance(value, str) or not value.strip() or len(value) > 80
+                    for value in indicators
+                )
+            ):
+                raise AnalysisJobValidationError("Building visible indicators are invalid")
+        return
+
     for detection in result.get("detections", []):
         if detection.get("model_class") not in SUPPORTED_CLASSES:
             raise AnalysisJobValidationError("Inference returned an unsupported asset class")
@@ -621,7 +798,10 @@ def ingest_completed_analysis_job(
             locked_job = cursor.fetchone()
             if locked_job is None:
                 raise AnalysisJobLeaseLost("The job lease is no longer owned by this worker")
-            if locked_job[1] != "urban" or locked_job[2] != claim.model_version:
+            if (
+                locked_job[1] != claim.intelligence_type
+                or locked_job[2] != claim.model_version
+            ):
                 raise AnalysisJobValidationError(
                     "The analysis run or registered model does not match the job"
                 )
@@ -657,65 +837,129 @@ def ingest_completed_analysis_job(
                             "Inference model is not registered on the analysis run"
                         )
                     model_id = registered[0]
-                detections = result["detections"]
+                is_building_result = "buildings" in result
+                detections = (
+                    result["buildings"] if is_building_result
+                    else result.get("detections", [])
+                )
+                expected_intelligence = "building" if is_building_result else "urban"
+                if claim.intelligence_type != expected_intelligence:
+                    raise AnalysisJobValidationError(
+                        "Inference result type does not match the analysis run"
+                    )
                 for index, detection in enumerate(detections):
-                    asset_type = detection["model_class"]
+                    if is_building_result:
+                        bbox = detection["bbox_normalized"]
+                        building_use = detection["building_use"]
+                        object_type = "building"
+                        confidence = detection["confidence"]
+                        detection_identity = hashlib.sha256(_json({
+                            "bbox_normalized": bbox,
+                            "detection_index": index,
+                            "job_key": claim.idempotency_key,
+                            "model_id": model_id,
+                        }).encode("utf-8")).hexdigest()
+                    else:
+                        asset_type = detection["model_class"]
+                        object_type = asset_type
+                        confidence = detection["confidence"]
+                        bbox = detection["bbox_normalized"]
+                        detection_identity = _detection_key(
+                            f"{claim.idempotency_key}:{model_id}",
+                            index,
+                            detection,
+                        )
                     observation_metadata = {
                         "analysis_job_id": claim.job_id,
                         "source_provider": image.source_provider,
                         "source_image_identifier": image.source_image_identifier,
                         "view_identifier": image.view_identifier,
-                        "original_model_class": asset_type,
-                        "original_class_id": detection["class_id"],
+                        "original_model_class": (
+                            asset_type if not is_building_result else None
+                        ),
+                        "original_class_id": (
+                            detection["class_id"] if not is_building_result else None
+                        ),
+                        "intelligence_type": claim.intelligence_type,
                         "location_role": "camera_observation",
                     }
                     cursor.execute(
                         """
                         INSERT INTO ai_observations (
-                            run_id, intelligence_type, object_type, street_id,
+                            run_id, intelligence_type, object_type, object_subtype, street_id,
                             road_id, geom, confidence, model_id, deduplication_key,
                             review_status, observed_at, metadata
                         ) VALUES (
-                            %s, 'urban', %s, %s, %s,
+                            %s, %s, %s, %s, %s, %s,
                             ST_SetSRID(ST_MakePoint(%s, %s), 4326),
                             %s, %s, %s, 'needs_review', %s, %s::jsonb
                         )
                         RETURNING observation_id
                         """,
                         (
-                            claim.analysis_run_id, asset_type, claim.street_id,
-                            claim.road_id, image.camera_location.longitude,
-                            image.camera_location.latitude, detection["confidence"],
-                            model_id,
-                            _detection_key(
-                                f"{claim.idempotency_key}:{model_id}",
-                                index,
-                                detection,
-                            ),
+                            claim.analysis_run_id, claim.intelligence_type, object_type,
+                            building_use if is_building_result else None,
+                            claim.street_id, claim.road_id,
+                            image.camera_location.longitude,
+                            image.camera_location.latitude, confidence,
+                            model_id, detection_identity,
                             image.captured_at, _json(observation_metadata),
                         ),
                     )
                     observation_id = cursor.fetchone()[0]
                     observation_ids.append(observation_id)
-                    cursor.execute(
-                        """
-                        INSERT INTO urban_observations (
-                            observation_id, asset_type, attributes
-                        ) VALUES (%s, %s, %s::jsonb)
-                        """,
-                        (
-                            observation_id, asset_type,
-                            _json({
-                                "source": model["name"],
-                                "model_version": model["version"],
-                                "analysis_job_id": claim.job_id,
-                            }),
-                        ),
-                    )
+                    if is_building_result:
+                        visible_floors = detection["visible_floors"]
+                        cursor.execute(
+                            """
+                            INSERT INTO building_observations (
+                                observation_id, building_use, visible_floors,
+                                commercial_activity, building_condition,
+                                frontage_type, use_confidence, floor_confidence,
+                                condition_confidence, attributes
+                            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb)
+                            """,
+                            (
+                                observation_id, building_use,
+                                visible_floors if visible_floors else None,
+                                detection["commercial_activity"],
+                                detection["building_condition"],
+                                detection["frontage_type"],
+                                detection["use_confidence"],
+                                detection["floor_confidence"],
+                                None,
+                                _json({
+                                    "signage_text": detection["signage_text"],
+                                    "visible_indicators": detection["visible_indicators"],
+                                    "bbox_pixels": detection["bbox_pixels"],
+                                    "bbox_normalized": bbox,
+                                    "image_width": image.width,
+                                    "image_height": image.height,
+                                    "model_name": model["name"],
+                                    "model_version": model["version"],
+                                }),
+                            ),
+                        )
+                    else:
+                        cursor.execute(
+                            """
+                            INSERT INTO urban_observations (
+                                observation_id, asset_type, attributes
+                            ) VALUES (%s, %s, %s::jsonb)
+                            """,
+                            (
+                                observation_id, asset_type,
+                                _json({
+                                    "source": model["name"],
+                                    "model_version": model["version"],
+                                    "analysis_job_id": claim.job_id,
+                                }),
+                            ),
+                        )
                     bounding_region = {
                         "coordinate_space": "image",
                         "pixels": detection["bbox_pixels"],
-                        "normalized": detection["bbox_normalized"],
+                        "normalized": bbox,
                         "image_width": image.width,
                         "image_height": image.height,
                     }
@@ -734,7 +978,12 @@ def ingest_completed_analysis_job(
                             _json(bounding_region), _json(evidence_source_metadata),
                         ),
                     )
-                counts = Counter(item["model_class"] for item in detections)
+                counts = Counter(
+                    item.get("building_use", "unknown")
+                    if is_building_result
+                    else item["model_class"]
+                    for item in detections
+                )
                 result_metadata["models"][model["name"]] = {
                     "model_id": model_id,
                     "provider": provider,
@@ -782,6 +1031,7 @@ class UrbanAssetBatchWorker:
         inference_service_factory=get_urban_asset_inference_service,
         nova_lite_service_factory=get_nova_lite_inference_service,
         nova_only: bool = False,
+        allow_paused_run_id: int | None = None,
         lease_seconds: int = 300,
         imagery_timeout_seconds: float = 30.0,
     ):
@@ -793,6 +1043,7 @@ class UrbanAssetBatchWorker:
         self.inference_service_factory = inference_service_factory
         self.nova_lite_service_factory = nova_lite_service_factory
         self.nova_only = nova_only
+        self.allow_paused_run_id = allow_paused_run_id
         self.lease_seconds = lease_seconds
         self.imagery_timeout_seconds = imagery_timeout_seconds
 
@@ -802,6 +1053,7 @@ class UrbanAssetBatchWorker:
             lease_seconds=self.lease_seconds,
             connection_factory=self.connection_factory,
             job_ids=job_ids,
+            allow_paused_run_id=self.allow_paused_run_id,
         )
         if claim is None:
             return BatchWorkerResult(status="idle")
@@ -837,49 +1089,73 @@ class UrbanAssetBatchWorker:
             )
             validate_authorized_image_for_job(claim, image)
             inference = None
-            if not self.nova_only:
+            additional_inference_results = []
+            if claim.intelligence_type == "building":
+                inference = self.nova_lite_service_factory().analyze_building_image(
+                    image.pixels,
+                    image.content_type,
+                    claim.confidence_threshold,
+                )
+            elif not self.nova_only:
                 inference_service = self.inference_service_factory()
                 inference = inference_service.infer(
                     image.pixels,
                     image.content_type,
                     claim.confidence_threshold,
                 )
-            nova_inference = self.nova_lite_service_factory().infer(
-                image.pixels,
-                image.content_type,
-                claim.confidence_threshold,
-            )
+            if claim.intelligence_type == "urban":
+                nova_inference = self.nova_lite_service_factory().infer(
+                    image.pixels,
+                    image.content_type,
+                    claim.confidence_threshold,
+                )
+                additional_inference_results.append(nova_inference)
             observation_ids = ingest_completed_analysis_job(
                 claim,
                 image,
                 inference,
-                additional_inference_results=[nova_inference],
+                additional_inference_results=additional_inference_results,
                 connection_factory=self.connection_factory,
+            )
+            detection_count = (
+                len(inference.get("buildings", []))
+                if claim.intelligence_type == "building"
+                else (
+                    (len(inference.get("detections", [])) if inference else 0)
+                    + sum(
+                        len(result.get("detections", []))
+                        for result in additional_inference_results
+                    )
+                )
             )
             return BatchWorkerResult(
                 status="completed",
                 job_id=claim.job_id,
                 observation_ids=observation_ids,
-                detection_count=(
-                    (len(inference.get("detections", [])) if inference else 0)
-                    + len(nova_inference.get("detections", []))
-                ),
+                detection_count=detection_count,
             )
         except (ImageryAuthorizationError, ImageryUnavailableError) as error:
-            reason = (
-                "imagery_authorization_rejected"
-                if isinstance(error, ImageryAuthorizationError)
-                else "imagery_unavailable"
-            )
+            if isinstance(error, ImageryDuplicateRetrievalError):
+                reason = "imagery_retrieval_already_recorded"
+                reason_code = "imagery_duplicate_retrieval"
+            else:
+                reason = (
+                    "imagery_authorization_rejected"
+                    if isinstance(error, ImageryAuthorizationError)
+                    else "imagery_unavailable"
+                )
+                reason_code = reason
             try:
                 mark_analysis_job_skipped(
                     claim, reason, connection_factory=self.connection_factory
                 )
             except AnalysisJobLeaseLost:
                 return BatchWorkerResult(
-                    status="lease_lost", job_id=claim.job_id, reason_code=reason
+                    status="lease_lost", job_id=claim.job_id, reason_code=reason_code
                 )
-            return BatchWorkerResult(status="skipped", job_id=claim.job_id, reason_code=reason)
+            return BatchWorkerResult(
+                status="skipped", job_id=claim.job_id, reason_code=reason_code
+            )
         except AnalysisJobLeaseLost:
             return BatchWorkerResult(status="lease_lost", job_id=claim.job_id)
         except (
@@ -898,18 +1174,24 @@ class UrbanAssetBatchWorker:
                 reason = "worker_io_failure"
             try:
                 mark_analysis_job_failed(
-                    claim, reason, connection_factory=self.connection_factory
+                    claim,
+                    reason,
+                    diagnostic=sanitized_failure_diagnostic(error),
+                    connection_factory=self.connection_factory,
                 )
             except AnalysisJobLeaseLost:
                 return BatchWorkerResult(
                     status="lease_lost", job_id=claim.job_id, reason_code=reason
                 )
             return BatchWorkerResult(status="failed", job_id=claim.job_id, reason_code=reason)
-        except Exception:
+        except Exception as error:
             reason = "worker_unexpected_failure"
             try:
                 mark_analysis_job_failed(
-                    claim, reason, connection_factory=self.connection_factory
+                    claim,
+                    reason,
+                    diagnostic=sanitized_failure_diagnostic(error),
+                    connection_factory=self.connection_factory,
                 )
             except AnalysisJobLeaseLost:
                 return BatchWorkerResult(

@@ -6,8 +6,11 @@ Run membership is saved in analysis_runs.processing_metadata; no new schema.
 """
 import hashlib
 import json
+import os
+import threading
 from collections import Counter
 from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
 
 from database import get_database_connection
 from schemas.urban_asset_analysis import CameraLocation, UrbanAssetJobCreate
@@ -23,6 +26,7 @@ from services.urban_asset_analysis_service import (
 )
 from services.nova_lite_inference_service import (
     NOVA_LITE_CONFIG_VERSION,
+    NOVA_LITE_BUILDING_CONFIG_VERSION,
     NOVA_LITE_MODEL_NAME,
     NOVA_LITE_PROVIDER,
     NovaLiteSettings,
@@ -73,8 +77,12 @@ def area_candidates(connection_factory=get_database_connection):
             return _rows(cursor)
 
 
-def plan_area_batch(authorization, model, *, connection_factory=get_database_connection,
-                    scope_validator=validate_imagery_authorization_scope):
+def plan_area_batch(authorization, model, *, intelligence_type="urban",
+                    connection_factory=get_database_connection,
+                    scope_validator=validate_imagery_authorization_scope,
+                    persist_quota_increase=False):
+    if intelligence_type not in {"urban", "building"}:
+        raise ValueError("Unsupported area batch intelligence type")
     validate_imagery_authorization(authorization, expected_provider=GOOGLE_STATIC_PROVIDER, expected_reference=authorization.reference)
     candidates = area_candidates(connection_factory)
     payloads = []
@@ -90,18 +98,28 @@ def plan_area_batch(authorization, model, *, connection_factory=get_database_con
         street_id = candidate['street_ids'][0] if len(candidate['street_ids']) == 1 else None
         unresolved += street_id is None
         for heading in HEADINGS:
+            view_configuration_version = (
+                "gsv-building-cardinal-v1"
+                if intelligence_type == "building"
+                else CONFIG_VERSION
+            )
             view_id = build_view_identifier(panorama_id=candidate['panorama_id'], heading=heading,
-                pitch=0, field_of_view=90, width=640, height=640, configuration_version=CONFIG_VERSION)
+                pitch=0, field_of_view=90, width=640, height=640,
+                configuration_version=view_configuration_version)
             payloads.append(UrbanAssetJobCreate(
                 analysis_run_id=1, model_id=1, checkpoint_sample_id=candidate['sample_id'],
                 source_provider=GOOGLE_STATIC_PROVIDER, source_image_identifier=candidate['panorama_id'],
                 view_identifier=view_id, camera_location=location, heading=heading, pitch=0, field_of_view=90,
                 model_version=model.version, model_sha256=model.artifact_sha256,
-                inference_config_version=CONFIG_VERSION, confidence_threshold=.25,
+                inference_config_version=(
+                    f"gsv-building-cardinal-v1:{NOVA_LITE_BUILDING_CONFIG_VERSION}"
+                    if intelligence_type == "building"
+                    else CONFIG_VERSION
+                ), confidence_threshold=.25,
                 road_id=candidate['road_id'], street_id=street_id,
                 source_authorization_reference=authorization.reference,
                 source_metadata={'requested_size': {'width': 640, 'height': 640},
-                    'view_configuration_version': CONFIG_VERSION,
+                'view_configuration_version': view_configuration_version,
                     'streetview_location_cache_id': candidate['cache_id'],
                     'street_association': 'stable' if street_id else 'unresolved_or_ambiguous'},
             ))
@@ -110,7 +128,6 @@ def plan_area_batch(authorization, model, *, connection_factory=get_database_con
         with connection.cursor() as cursor:
             cursor.execute('SELECT idempotency_key,job_id,status FROM urban_asset_analysis_jobs WHERE idempotency_key=ANY(%s)', (keys,))
             existing = {row[0]: {'job_id': row[1], 'status': row[2]} for row in cursor.fetchall()}
-            remaining = _remaining_quota(cursor, authorization)
             cursor.execute("""
                 SELECT ledger.source_image_identifier, ledger.view_identifier, ledger.retrieval_status
                 FROM imagery_retrieval_ledger ledger JOIN imagery_authorization_quotas quota USING(quota_id)
@@ -121,10 +138,20 @@ def plan_area_batch(authorization, model, *, connection_factory=get_database_con
     blocked = sum(key not in existing and (payload.source_image_identifier,payload.view_identifier) in held
                   for key, payload in zip(keys, payloads))
     new = len(keys) - len(existing)
+    with connection_factory() as connection:
+        with connection.cursor() as cursor:
+            remaining = _remaining_quota(
+                cursor,
+                authorization,
+                max(0, new - blocked),
+                persist_increase=persist_quota_increase,
+            )
     identity = {'keys': keys, 'authorization': authorization.reference,
+                'intelligence_type': intelligence_type,
                 'locations': [payload.camera_location.model_dump() for payload in payloads]}
     digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-    return {'plan_id': digest, 'known_eligible_panoramas': len(payloads)//4,
+    return {'plan_id': digest, 'intelligence_type': intelligence_type,
+            'known_eligible_panoramas': len(payloads)//4,
             'excluded_by_geographic_authorization': excluded, 'unresolved_street_panoramas': unresolved,
             'total_viewpoints': len(payloads), 'new_image_requests': new,
             'reused_viewpoints': len(existing), 'blocked_retrievals': blocked,
@@ -138,18 +165,22 @@ def public_plan(plan):
 
 
 def schedule_area_batch(authorization, model, owner, expected_plan_id, approved_image_budget,
-                        *, connection_factory=get_database_connection, scope_validator=validate_imagery_authorization_scope):
+                        *, intelligence_type="urban",
+                        connection_factory=get_database_connection, scope_validator=validate_imagery_authorization_scope):
     with connection_factory() as connection:
         @contextmanager
         def shared_connection():
             yield connection
         with connection.cursor() as cursor:
-            cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended('sv360-area-schedule',0))")
-            plan = plan_area_batch(authorization, model, connection_factory=shared_connection, scope_validator=scope_validator)
+            schedule_lock = f"sv360-{intelligence_type}-area-schedule"
+            cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (schedule_lock,))
+            plan = plan_area_batch(authorization, model, intelligence_type=intelligence_type,
+                connection_factory=shared_connection, scope_validator=scope_validator,
+                persist_quota_increase=True)
             if plan['plan_id'] != expected_plan_id:
                 raise AreaBatchError('Coverage changed. Preview the full-area request count again.')
-            reference = 'urban-asset-area:' + plan['plan_id']
-            cursor.execute("SELECT run_id,processing_metadata->>'requested_by_user_id' FROM analysis_runs WHERE target_type='study_area' AND target_reference=%s ORDER BY run_id LIMIT 1", (reference,))
+            reference = f'{intelligence_type}-area:' + plan['plan_id']
+            cursor.execute("SELECT run_id,processing_metadata->>'requested_by_user_id' FROM analysis_runs WHERE intelligence_type=%s AND target_type='study_area' AND target_reference=%s ORDER BY run_id LIMIT 1", (intelligence_type, reference))
             previous = cursor.fetchone()
             if previous:
                 if previous[1] != owner:
@@ -158,8 +189,9 @@ def schedule_area_batch(authorization, model, owner, expected_plan_id, approved_
             cursor.execute("""
                 SELECT 1 FROM analysis_runs run JOIN urban_asset_analysis_jobs job
                   ON job.analysis_run_id=run.run_id
-                WHERE run.target_type='study_area' AND job.status IN ('pending','running') LIMIT 1
-            """)
+                WHERE run.target_type='study_area' AND run.intelligence_type=%s
+                  AND job.status IN ('pending','running') LIMIT 1
+            """, (intelligence_type,))
             if cursor.fetchone():
                 raise AreaBatchError('An area batch still has unfinished views. Resume or review that batch first.')
             if not plan['can_schedule'] or plan['new_image_requests'] > approved_image_budget:
@@ -169,32 +201,37 @@ def schedule_area_batch(authorization, model, owner, expected_plan_id, approved_
                 VALUES (%s,%s,%s,%s,%s::jsonb)
                 ON CONFLICT(model_name,model_version,provider) DO UPDATE SET metadata=EXCLUDED.metadata
                 RETURNING model_id
-            """, (model.name,model.version,model.provider,model.model_type,json.dumps({'artifact_sha256':model.artifact_sha256})))
+            """, (model.name,model.version,model.provider,model.model_type,json.dumps(
+                {'inference_identity_sha256':model.artifact_sha256}
+                if intelligence_type == "building"
+                else {'artifact_sha256':model.artifact_sha256}
+            )))
             model_id = cursor.fetchone()[0]
             metadata = {**public_plan(plan), 'requested_by_user_id':owner, 'paused':False,
                         'headings':list(HEADINGS), 'approved_image_budget':approved_image_budget}
             cursor.execute("""
                 INSERT INTO analysis_runs(intelligence_type,target_type,target_reference,status,processing_metadata)
-                VALUES ('urban','study_area',%s,'pending',%s::jsonb) RETURNING run_id
-            """, (reference,json.dumps(metadata)))
+                VALUES (%s,'study_area',%s,'pending',%s::jsonb) RETURNING run_id
+            """, (intelligence_type,reference,json.dumps(metadata)))
             run_id = cursor.fetchone()[0]
             cursor.execute("INSERT INTO analysis_run_models(run_id,model_id,model_role,inference_metadata) VALUES (%s,%s,'primary','{}')", (run_id,model_id))
-            nova_settings = NovaLiteSettings.from_environment()
-            register_analysis_model(
-                cursor,
-                run_id=run_id,
-                name=NOVA_LITE_MODEL_NAME,
-                version=nova_settings.model_id,
-                provider=NOVA_LITE_PROVIDER,
-                model_type="object_detection",
-                metadata={
-                    "inference_profile_id": nova_settings.model_id,
-                    "region": nova_settings.region,
-                    "max_tokens": nova_settings.max_tokens,
-                    "inference_config_version": NOVA_LITE_CONFIG_VERSION,
-                },
-                role="comparison",
-            )
+            if intelligence_type == "urban":
+                nova_settings = NovaLiteSettings.from_environment()
+                register_analysis_model(
+                    cursor,
+                    run_id=run_id,
+                    name=NOVA_LITE_MODEL_NAME,
+                    version=nova_settings.model_id,
+                    provider=NOVA_LITE_PROVIDER,
+                    model_type="object_detection",
+                    metadata={
+                        "inference_profile_id": nova_settings.model_id,
+                        "region": nova_settings.region,
+                        "max_tokens": nova_settings.max_tokens,
+                        "inference_config_version": NOVA_LITE_CONFIG_VERSION,
+                    },
+                    role="comparison",
+                )
             job_ids = []
             for payload in plan['_payloads']:
                 job, _ = create_or_get_analysis_job(payload.model_copy(update={'analysis_run_id':run_id,'model_id':model_id}), connection_factory=shared_connection)
@@ -203,10 +240,11 @@ def schedule_area_batch(authorization, model, owner, expected_plan_id, approved_
     return {'run_id':run_id,'created':True}
 
 
-def area_batch_progress(run_id, *, connection_factory=get_database_connection):
+def area_batch_progress(run_id, *, intelligence_type="urban",
+                        connection_factory=get_database_connection):
     with connection_factory() as connection:
         with connection.cursor() as cursor:
-            cursor.execute("SELECT processing_metadata FROM analysis_runs WHERE run_id=%s AND target_type='study_area' AND intelligence_type='urban'", (run_id,))
+            cursor.execute("SELECT processing_metadata FROM analysis_runs WHERE run_id=%s AND target_type='study_area' AND intelligence_type=%s", (run_id,intelligence_type))
             row = cursor.fetchone()
             if not row or 'area_job_ids' not in row[0]:
                 raise AreaBatchError('Area batch not found')
@@ -223,6 +261,7 @@ def area_batch_progress(run_id, *, connection_factory=get_database_connection):
             jobs = _rows(cursor)
             cursor.execute("""
                 SELECT observation.observation_id, observation.object_type,
+                       observation.object_subtype,
                        observation.street_id, observation.road_id,
                        observation.canonical_object_id, observation.review_status,
                        model.model_name
@@ -246,7 +285,11 @@ def area_batch_progress(run_id, *, connection_factory=get_database_connection):
     overall_assets = {}
     for observation in observations:
         key = observation['street_id'] or f"road:{observation['road_id']}"
-        kind = observation['object_type']
+        kind = (
+            observation['object_subtype'] or "unknown"
+            if intelligence_type == "building"
+            else observation['object_type']
+        )
         model_name = observation['model_name']
         overall_raw[kind] += 1
         overall_model_raw.setdefault(model_name, Counter())[kind] += 1
@@ -282,44 +325,104 @@ def area_batch_progress(run_id, *, connection_factory=get_database_connection):
             'coverage_basis':metadata['coverage_basis'], 'new_image_requests':metadata['new_image_requests']}
 
 
-def pause_area_batch(run_id, paused, *, connection_factory=get_database_connection):
+def pause_area_batch(run_id, paused, *, intelligence_type="urban",
+                     connection_factory=get_database_connection):
     with connection_factory() as connection:
-        connection.execute("UPDATE analysis_runs SET processing_metadata=jsonb_set(processing_metadata,'{paused}',%s::jsonb),updated_at=NOW() WHERE run_id=%s AND target_type='study_area'", (json.dumps(paused),run_id))
+        connection.execute("UPDATE analysis_runs SET processing_metadata=jsonb_set(processing_metadata,'{paused}',%s::jsonb),updated_at=NOW() WHERE run_id=%s AND target_type='study_area' AND intelligence_type=%s", (json.dumps(paused),run_id,intelligence_type))
 
 
-def execute_area_batch(run_id, *, connection_factory=get_database_connection, adapter_factory=GoogleStreetViewStaticApiAdapter, worker_factory=UrbanAssetBatchWorker):
+def execute_area_batch(run_id, *, intelligence_type="urban", concurrency=None,
+                       continue_on_inference_failure=False,
+                       connection_factory=get_database_connection,
+                       adapter_factory=GoogleStreetViewStaticApiAdapter,
+                       worker_factory=UrbanAssetBatchWorker):
+    if intelligence_type != "building":
+        if continue_on_inference_failure:
+            raise ValueError(
+                "Continuing after inference failures is supported only for building area runs"
+            )
+        concurrency = 1
+    elif concurrency is None:
+        try:
+            concurrency = int(os.getenv("SV360_BUILDING_AREA_WORKER_CONCURRENCY", "2"))
+        except ValueError as error:
+            raise ValueError(
+                "SV360_BUILDING_AREA_WORKER_CONCURRENCY must be an integer"
+            ) from error
+    if not 1 <= concurrency <= 4:
+        raise ValueError("Area worker concurrency must be between 1 and 4")
+
     # A session-level lock allows only one area worker across server processes.
     # Pending jobs survive restart. Resume is explicit; no automatic re-fetch.
     with connection_factory() as connection:
-        locked = connection.execute("SELECT pg_try_advisory_lock(hashtextextended('sv360-area-worker',0))").fetchone()[0]
+        worker_lock = f"sv360-{intelligence_type}-area-worker"
+        locked = connection.execute("SELECT pg_try_advisory_lock(hashtextextended(%s,0))", (worker_lock,)).fetchone()[0]
         connection.commit()
         if not locked:
             return
         try:
-            connection.execute("UPDATE analysis_runs SET status='running',started_at=COALESCE(started_at,NOW()),updated_at=NOW() WHERE run_id=%s AND target_type='study_area'",(run_id,))
+            connection.execute("UPDATE analysis_runs SET status='running',started_at=COALESCE(started_at,NOW()),updated_at=NOW() WHERE run_id=%s AND target_type='study_area' AND intelligence_type=%s",(run_id,intelligence_type))
             connection.commit()
-            worker = worker_factory(f'area-{run_id}',adapter_factory(),connection_factory=connection_factory)
-            while True:
-                row = connection.execute("SELECT processing_metadata FROM analysis_runs WHERE run_id=%s AND target_type='study_area'", (run_id,)).fetchone()
+            row = connection.execute(
+                "SELECT processing_metadata FROM analysis_runs WHERE run_id=%s AND target_type='study_area' AND intelligence_type=%s",
+                (run_id, intelligence_type),
+            ).fetchone()
+            connection.commit()
+            if row and not row[0].get('paused'):
+                owned = connection.execute(
+                    "SELECT job_id FROM urban_asset_analysis_jobs WHERE analysis_run_id=%s AND job_id=ANY(%s)",
+                    (run_id, row[0]['area_job_ids']),
+                ).fetchall()
                 connection.commit()
-                if not row or row[0].get('paused'):
-                    break
-                owned = connection.execute("SELECT job_id FROM urban_asset_analysis_jobs WHERE analysis_run_id=%s AND job_id=ANY(%s)", (run_id,row[0]['area_job_ids'])).fetchall()
-                connection.commit()
-                result = worker.run_one(job_ids=[item[0] for item in owned])
-                if result.status == 'idle':
-                    break
-                if result.reason_code in ('imagery_authorization_rejected', 'inference_failure', 'worker_unexpected_failure'):
-                    pause_area_batch(run_id, True, connection_factory=connection_factory)
-                    break
+                job_ids = [item[0] for item in owned]
+                stop_workers = threading.Event()
+
+                def run_worker(worker_index):
+                    worker = worker_factory(
+                        f'area-{run_id}-{worker_index}',
+                        adapter_factory(),
+                        connection_factory=connection_factory,
+                    )
+                    while not stop_workers.is_set():
+                        result = worker.run_one(job_ids=job_ids)
+                        if result.status == 'idle':
+                            return
+                        stop_reasons = {
+                            'imagery_authorization_rejected',
+                            'worker_unexpected_failure',
+                        }
+                        if not continue_on_inference_failure:
+                            stop_reasons.add('inference_failure')
+                        if result.reason_code in stop_reasons:
+                            stop_workers.set()
+                            pause_area_batch(
+                                run_id,
+                                True,
+                                intelligence_type=intelligence_type,
+                                connection_factory=connection_factory,
+                            )
+                            return
+
+                with ThreadPoolExecutor(
+                    max_workers=min(concurrency, max(1, len(job_ids)))
+                ) as executor:
+                    futures = [
+                        executor.submit(run_worker, worker_index)
+                        for worker_index in range(min(concurrency, len(job_ids)))
+                    ]
+                    for future in futures:
+                        future.result()
         finally:
             try:
                 connection.rollback()
-                progress = area_batch_progress(run_id, connection_factory=connection_factory)
+                progress = area_batch_progress(
+                    run_id, intelligence_type=intelligence_type,
+                    connection_factory=connection_factory,
+                )
                 status = progress['status'] if progress['status'] != 'paused' else 'running'
-                connection.execute("UPDATE analysis_runs SET status=%s,completed_at=CASE WHEN %s THEN NOW() ELSE NULL END,updated_at=NOW() WHERE run_id=%s AND target_type='study_area'", (status,status in ('completed','partial','failed'),run_id))
+                connection.execute("UPDATE analysis_runs SET status=%s,completed_at=CASE WHEN %s THEN NOW() ELSE NULL END,updated_at=NOW() WHERE run_id=%s AND target_type='study_area' AND intelligence_type=%s", (status,status in ('completed','partial','failed'),run_id,intelligence_type))
                 connection.commit()
             finally:
                 connection.rollback()
-                connection.execute("SELECT pg_advisory_unlock(hashtextextended('sv360-area-worker',0))")
+                connection.execute("SELECT pg_advisory_unlock(hashtextextended(%s,0))", (worker_lock,))
                 connection.commit()

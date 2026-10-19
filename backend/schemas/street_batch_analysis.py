@@ -65,6 +65,35 @@ class StreetBatchScheduleResponse(StreetBatchProgress):
     excluded_outside_authorized_scope: int = Field(ge=0)
 
 
+class BuildingStreetBatchProgress(StreetBatchContract):
+    run_id: int
+    street_id: str
+    street_name: str
+    status: Literal["pending", "running", "completed", "partial", "failed"]
+    total_viewpoints: int = Field(ge=0)
+    pending_viewpoints: int = Field(ge=0)
+    running_viewpoints: int = Field(ge=0)
+    completed_viewpoints: int = Field(ge=0)
+    failed_viewpoints: int = Field(ge=0)
+    skipped_viewpoints: int = Field(ge=0)
+    processed_viewpoints: int = Field(ge=0)
+    building_observation_count: int = Field(ge=0)
+    observation_counts_by_use: dict[str, int]
+    observation_counts_by_model: dict[str, dict[str, int]]
+    failures: list[StreetBatchFailure]
+    processing_metadata: dict[str, Any]
+    created_at: str
+    started_at: str | None = None
+    completed_at: str | None = None
+
+
+class BuildingStreetBatchScheduleResponse(BuildingStreetBatchProgress):
+    created: bool
+    unique_panoramas: int = Field(ge=0)
+    scheduled_viewpoints: int = Field(ge=0)
+    excluded_outside_authorized_scope: int = Field(ge=0)
+
+
 class StreetBatchRetryResponse(StreetBatchContract):
     run_id: int
     retried_jobs: int = Field(ge=0)

@@ -1,11 +1,15 @@
-import type { UrbanAssetInventoryDetail } from './api'
+import type { BuildingObservation, UrbanAssetInventoryDetail } from './api'
 
 export type DetectionView = {
   panoramaId: string; heading: number; pitch: number; fov: number
   width: number; height: number; box: number[]; label: string
 }
 
-export function detectionView(detail: UrbanAssetInventoryDetail | null): DetectionView | null {
+export type DetectionFocusPov = { heading: number; pitch: number }
+
+export function detectionView(
+  detail: UrbanAssetInventoryDetail | BuildingObservation | null,
+): DetectionView | null {
   const p = detail?.panorama
   const b = p?.bounding_region
   if (!detail || !p || !b || b.coordinate_space !== 'image') return null
@@ -18,9 +22,25 @@ export function detectionView(detail: UrbanAssetInventoryDetail | null): Detecti
   if (w <= 0 || h <= 0 || p.field_of_view! <= 0 || p.field_of_view! >= 180
     || Math.abs(p.pitch!) > 90 || coords[0] < 0 || coords[1] < 0
     || coords[2] > w || coords[3] > h || coords[2] <= coords[0] || coords[3] <= coords[1]) return null
+  const label = 'asset_type' in detail
+    ? detail.asset_type.replaceAll('_', ' ')
+    : `B-${detail.observation_id} · ${detail.building_use.replaceAll('_', ' ')}`
   return { panoramaId: p.panorama_id, heading: p.heading!, pitch: p.pitch!, fov: p.field_of_view!,
     width: w, height: h, box: coords,
-    label: `${detail.asset_type.replaceAll('_', ' ')} · ${Math.round(detail.confidence * 100)}%` }
+    label: `${label} · ${Math.round(detail.confidence * 100)}%` }
+}
+
+export function detectionFocusPov(view: DetectionView): DetectionFocusPov {
+  const [x1, y1, x2, y2] = view.box
+  const centerX = (x1 + x2) / 2
+  const centerY = (y1 + y2) / 2
+  const focal = view.width / (2 * Math.tan(radians(view.fov / 2)))
+  const headingOffset = Math.atan((centerX - view.width / 2) / focal) * 180 / Math.PI
+  const pitchOffset = Math.atan((view.height / 2 - centerY) / focal) * 180 / Math.PI
+  return {
+    heading: (view.heading + headingOffset + 360) % 360,
+    pitch: Math.max(-90, Math.min(90, view.pitch + pitchOffset)),
+  }
 }
 
 const radians = (angle: number) => angle * Math.PI / 180

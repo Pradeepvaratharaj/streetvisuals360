@@ -29,6 +29,7 @@ STATIC_API_BASE_URL = "https://maps.googleapis.com/maps/api/streetview"
 STATIC_API_KEY_ENV = "GOOGLE_STREETVIEW_API_KEY"
 SOURCE_PROVIDER = "google_street_view_static_api"
 MEANINGFUL_HEADING_OFFSETS = (0.0, 180.0, 90.0, 270.0)
+CARDINAL_HEADINGS = (0.0, 90.0, 180.0, 270.0)
 
 
 class StaticViewPreparationError(ValueError):
@@ -253,8 +254,15 @@ def prepare_static_view_dry_run(
             association = "ambiguous"
         street_states[association] += 1
         base_heading = normalize_heading(float(candidate["candidate_heading"]))
-        for offset in MEANINGFUL_HEADING_OFFSETS[: config.max_views_per_panorama]:
-            heading = normalize_heading(base_heading + offset)
+        headings = (
+            CARDINAL_HEADINGS
+            if config.heading_mode == "cardinal"
+            else tuple(
+                normalize_heading(base_heading + offset)
+                for offset in MEANINGFUL_HEADING_OFFSETS
+            )
+        )
+        for heading in headings[: config.max_views_per_panorama]:
             view_id = build_view_identifier(
                 panorama_id=candidate["panorama_id"],
                 heading=heading,

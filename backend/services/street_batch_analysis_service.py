@@ -30,6 +30,8 @@ from services.urban_asset_analysis_service import (
 )
 from services.urban_asset_inference_service import UrbanAssetInferenceSettings
 from services.nova_lite_inference_service import (
+    NOVA_LITE_BUILDING_CONFIG_VERSION,
+    NOVA_LITE_BUILDING_MODEL_NAME,
     NOVA_LITE_CONFIG_VERSION,
     NOVA_LITE_MODEL_NAME,
     NOVA_LITE_PROVIDER,
@@ -76,6 +78,22 @@ class StreetBatchModel:
             name="yolo11m-urban-assets",
             version=settings.model_version,
             artifact_sha256=settings.expected_sha256,
+        )
+
+    @classmethod
+    def building_from_environment(cls) -> "StreetBatchModel":
+        settings = NovaLiteSettings.from_environment()
+        identity = hashlib.sha256(
+            _json({
+                "model_id": settings.model_id,
+            }).encode("utf-8")
+        ).hexdigest()
+        return cls(
+            name=NOVA_LITE_BUILDING_MODEL_NAME,
+            version=settings.model_id,
+            artifact_sha256=identity,
+            provider=NOVA_LITE_PROVIDER,
+            model_type="vision_language",
         )
 
 
@@ -214,7 +232,10 @@ def _batch_identity(
     nova_settings: NovaLiteSettings,
     configuration: StaticViewConfiguration,
     confidence_threshold: float,
+    intelligence_type: str = "urban",
 ) -> tuple[str, str]:
+    if intelligence_type not in {"urban", "building"}:
+        raise ValueError("Unsupported street batch intelligence type")
     identity = {
         "confidence_threshold": confidence_threshold,
         "configuration": configuration.model_dump(),
@@ -224,26 +245,70 @@ def _batch_identity(
         "nova_lite_region": nova_settings.region,
         "street_id": street_id,
     }
+    if intelligence_type != "urban":
+        identity["intelligence_type"] = intelligence_type
+    if intelligence_type == "building":
+        identity["building_config_version"] = NOVA_LITE_BUILDING_CONFIG_VERSION
     digest = hashlib.sha256(_json(identity).encode("utf-8")).hexdigest()
-    return digest, f"urban-asset-street-batch:{digest}"
+    prefix = "building-street-batch" if intelligence_type == "building" else "urban-asset-street-batch"
+    return digest, f"{prefix}:{digest}"
 
 
-def _remaining_quota(cursor, authorization: ImageryAuthorization) -> int:
+def _remaining_quota(
+    cursor,
+    authorization: ImageryAuthorization,
+    required_requests: int = 0,
+    *,
+    persist_increase: bool = True,
+) -> int:
     maximum = authorization.restrictions.get("maximum_images")
     if isinstance(maximum, bool) or not isinstance(maximum, int) or maximum <= 0:
         raise StreetBatchConfigurationError(
             "Authorization maximum_images must be a positive integer"
         )
+    if required_requests < 0:
+        raise ValueError("required_requests cannot be negative")
     cursor.execute(
         """
-        SELECT maximum_image_count - reserved_requests - consumed_requests
+        SELECT quota_id, maximum_image_count, reserved_requests,
+               consumed_requests, authorization_expires_at
         FROM imagery_authorization_quotas
         WHERE source_provider=%s AND authorization_reference=%s
+        FOR UPDATE
         """,
         (GOOGLE_STATIC_PROVIDER, authorization.reference),
     )
     row = cursor.fetchone()
-    return int(row[0]) if row is not None else maximum
+    if row is None:
+        return maximum
+
+    quota_id, persisted_maximum, reserved, consumed, persisted_expiry = row
+    if persisted_expiry != authorization.expires_at:
+        raise StreetBatchConfigurationError(
+            "Persisted imagery quota expiry does not match the authorization"
+        )
+    accounted = int(reserved) + int(consumed)
+    required_maximum = accounted + required_requests
+    if (
+        persist_increase
+        and required_maximum > int(persisted_maximum)
+        and required_maximum <= maximum
+    ):
+        cursor.execute(
+            """
+            UPDATE imagery_authorization_quotas
+            SET maximum_image_count=%s, updated_at=NOW()
+            WHERE quota_id=%s
+            """,
+            (required_maximum, quota_id),
+        )
+        persisted_maximum = required_maximum
+    effective_maximum = (
+        min(int(persisted_maximum), maximum)
+        if persist_increase
+        else maximum
+    )
+    return max(0, effective_maximum - accounted)
 
 
 def schedule_street_batch(
@@ -254,13 +319,21 @@ def schedule_street_batch(
     confidence_threshold: float = 0.25,
     configuration: StaticViewConfiguration | None = None,
     requested_query: str | None = None,
+    intelligence_type: str = "urban",
     connection_factory: ConnectionFactory = get_database_connection,
     scope_validator: ScopeValidator = validate_imagery_authorization_scope,
 ) -> dict:
     if not 0 < confidence_threshold <= 1:
         raise ValueError("confidence_threshold must be greater than 0 and at most 1")
+    if intelligence_type not in {"urban", "building"}:
+        raise ValueError("Unsupported street batch intelligence type")
     config = configuration or StaticViewConfiguration(max_views_per_panorama=4)
-    street, candidates = list_street_panorama_candidates(
+    inference_config_version = (
+        f"{config.configuration_version}:{NOVA_LITE_BUILDING_CONFIG_VERSION}"
+        if intelligence_type == "building"
+        else config.configuration_version
+    )
+    _, candidates = list_street_panorama_candidates(
         street_id, connection_factory=connection_factory
     )
     authorized_candidates = []
@@ -292,7 +365,8 @@ def schedule_street_batch(
         )
     nova_settings = NovaLiteSettings.from_environment()
     batch_key, target_reference = _batch_identity(
-        street_id, model, nova_settings, config, confidence_threshold
+        street_id, model, nova_settings, config, confidence_threshold,
+        intelligence_type,
     )
     with connection_factory() as connection:
         with connection.cursor() as cursor:
@@ -300,38 +374,74 @@ def schedule_street_batch(
             cursor.execute(
                 """
                 SELECT run_id FROM analysis_runs
-                WHERE intelligence_type='urban' AND target_type='street'
+                WHERE intelligence_type=%s AND target_type='street'
                   AND target_street_id=%s AND target_reference=%s
                 ORDER BY run_id LIMIT 1
                 """,
-                (street_id, target_reference),
+                (intelligence_type, street_id, target_reference),
             )
             existing = cursor.fetchone()
             if existing is not None:
                 run_id = existing[0]
                 created = False
             else:
-                view_keys = []
+                planned_views = []
                 for view in views:
                     planned, _ = authorized_view_to_scheduler_payload(
                         view, authorization, analysis_run_id=1, model_id=1,
                         model_version=model.version, model_sha256=model.artifact_sha256,
-                        inference_config_version=config.configuration_version,
+                        inference_config_version=inference_config_version,
                         confidence_threshold=confidence_threshold,
                     )
-                    view_keys.append(build_job_idempotency_key(planned))
+                    planned_views.append(
+                        (view, planned, build_job_idempotency_key(planned))
+                    )
+                view_keys = [item[2] for item in planned_views]
                 cursor.execute(
                     "SELECT idempotency_key FROM urban_asset_analysis_jobs WHERE idempotency_key=ANY(%s)",
                     (view_keys,),
                 )
                 known_keys = {item[0] for item in cursor.fetchall()}
+                cursor.execute(
+                    """
+                    SELECT ledger.source_image_identifier, ledger.view_identifier
+                    FROM imagery_retrieval_ledger AS ledger
+                    JOIN imagery_authorization_quotas AS quota
+                      ON quota.quota_id=ledger.quota_id
+                    WHERE quota.source_provider=%s
+                      AND quota.authorization_reference=%s
+                    """,
+                    (GOOGLE_STATIC_PROVIDER, authorization.reference),
+                )
+                recorded_retrievals = set(cursor.fetchall())
+                eligible_plans = [
+                    item
+                    for item in planned_views
+                    if item[2] in known_keys
+                    or (
+                        item[1].source_image_identifier,
+                        item[1].view_identifier,
+                    ) not in recorded_retrievals
+                ]
+                excluded_previously_retrieved = len(planned_views) - len(eligible_plans)
+                if not eligible_plans:
+                    raise StreetBatchConfigurationError(
+                        "All prepared viewpoints already have imagery retrieval records"
+                    )
+                views = [item[0] for item in eligible_plans]
+                view_keys = [item[2] for item in eligible_plans]
                 new_requests = len(set(view_keys) - known_keys)
-                remaining = _remaining_quota(cursor, authorization)
+                remaining = _remaining_quota(cursor, authorization, new_requests)
                 if new_requests > remaining:
                     raise StreetBatchQuotaError(
                         f"Batch requires {new_requests} new image requests but only "
                         f"{remaining} authorized quota slots remain"
                     )
+                model_metadata = (
+                    {"inference_identity_sha256": model.artifact_sha256}
+                    if intelligence_type == "building"
+                    else {"artifact_sha256": model.artifact_sha256}
+                )
                 cursor.execute(
                     """
                     INSERT INTO ai_models (
@@ -344,16 +454,18 @@ def schedule_street_batch(
                     """,
                     (
                         model.name, model.version, model.provider, model.model_type,
-                        _json({"artifact_sha256": model.artifact_sha256}),
+                        _json(model_metadata),
                     ),
                 )
                 model_id = cursor.fetchone()[0]
                 metadata = {
                     "batch_key": batch_key,
                     "configuration": config.model_dump(),
+                    "inference_config_version": inference_config_version,
                     "unique_panoramas": report.unique_panorama_candidates,
                     "scheduled_viewpoints": len(views),
                     "excluded_outside_authorized_scope": excluded_scope,
+                    "excluded_previously_retrieved": excluded_previously_retrieved,
                     "duplicate_handling": "conservative_no_cross_view_assumption",
                 }
                 cursor.execute(
@@ -362,27 +474,31 @@ def schedule_street_batch(
                         intelligence_type, target_type, target_street_id,
                         target_reference, status, requested_query,
                         processing_metadata
-                    ) VALUES ('urban', 'street', %s, %s, 'pending', %s, %s::jsonb)
+                    ) VALUES (%s, 'street', %s, %s, 'pending', %s, %s::jsonb)
                     RETURNING run_id
                     """,
-                    (street_id, target_reference, requested_query, _json(metadata)),
+                    (
+                        intelligence_type, street_id, target_reference,
+                        requested_query, _json(metadata),
+                    ),
                 )
                 run_id = cursor.fetchone()[0]
-                register_analysis_model(
-                    cursor,
-                    run_id=run_id,
-                    name=NOVA_LITE_MODEL_NAME,
-                    version=nova_settings.model_id,
-                    provider=NOVA_LITE_PROVIDER,
-                    model_type="object_detection",
-                    metadata={
-                        "inference_profile_id": nova_settings.model_id,
-                        "region": nova_settings.region,
-                        "max_tokens": nova_settings.max_tokens,
-                        "inference_config_version": NOVA_LITE_CONFIG_VERSION,
-                    },
-                    role="comparison",
-                )
+                if intelligence_type == "urban":
+                    register_analysis_model(
+                        cursor,
+                        run_id=run_id,
+                        name=NOVA_LITE_MODEL_NAME,
+                        version=nova_settings.model_id,
+                        provider=NOVA_LITE_PROVIDER,
+                        model_type="object_detection",
+                        metadata={
+                            "inference_profile_id": nova_settings.model_id,
+                            "region": nova_settings.region,
+                            "max_tokens": nova_settings.max_tokens,
+                            "inference_config_version": NOVA_LITE_CONFIG_VERSION,
+                        },
+                        role="comparison",
+                    )
                 cursor.execute(
                     """
                     INSERT INTO analysis_run_models (
@@ -394,7 +510,7 @@ def schedule_street_batch(
                         model_id,
                         _json({
                             "confidence_threshold": confidence_threshold,
-                            "inference_config_version": config.configuration_version,
+                            "inference_config_version": inference_config_version,
                         }),
                     ),
                 )
@@ -407,7 +523,7 @@ def schedule_street_batch(
                         model_id=model_id,
                         model_version=model.version,
                         model_sha256=model.artifact_sha256,
-                        inference_config_version=config.configuration_version,
+                        inference_config_version=inference_config_version,
                         confidence_threshold=confidence_threshold,
                     )
                     values = payload.model_dump()
@@ -463,7 +579,15 @@ def schedule_street_batch(
                     (_json({"street_job_ids": job_ids, "new_image_requests": new_requests}), run_id),
                 )
                 created = True
-    progress = get_street_batch_progress(run_id, connection_factory=connection_factory)
+    progress = (
+        get_building_street_batch_progress(
+            run_id, connection_factory=connection_factory
+        )
+        if intelligence_type == "building"
+        else get_street_batch_progress(
+            run_id, connection_factory=connection_factory
+        )
+    )
     progress.update(
         {
             "created": created,
@@ -478,6 +602,7 @@ def schedule_street_batch(
 def get_street_batch_progress(
     run_id: int,
     *,
+    intelligence_type: str = "urban",
     connection_factory: ConnectionFactory = get_database_connection,
 ) -> dict:
     with connection_factory() as connection:
@@ -500,11 +625,11 @@ def get_street_batch_progress(
                 LEFT JOIN urban_asset_analysis_jobs AS job
                   ON job.analysis_run_id=run.run_id
                      OR run.processing_metadata->'street_job_ids' @> jsonb_build_array(job.job_id)
-                WHERE run.run_id=%s AND run.intelligence_type='urban'
+                WHERE run.run_id=%s AND run.intelligence_type=%s
                   AND run.target_type='street'
                 GROUP BY run.run_id, street.display_name
                 """,
-                (run_id,),
+                (run_id, intelligence_type),
             )
             row = _row_dict(cursor, cursor.fetchone())
             if row is None:
@@ -524,9 +649,20 @@ def get_street_batch_progress(
                 status = "partial"
             else:
                 status = "failed"
+            class_column = (
+                "COALESCE(NULLIF(object_subtype, ''), object_type)"
+                if intelligence_type == "building"
+                else "object_type"
+            )
+            model_class_column = (
+                "COALESCE(NULLIF(observation.object_subtype, ''), "
+                "observation.object_type)"
+                if intelligence_type == "building"
+                else "observation.object_type"
+            )
             cursor.execute(
-                """
-                SELECT object_type, COUNT(*)::int,
+                f"""
+                SELECT {class_column}, COUNT(*)::int,
                        COUNT(DISTINCT canonical_object_id) FILTER (
                            WHERE canonical_object_id IS NOT NULL
                              AND review_status='human_verified'
@@ -536,7 +672,8 @@ def get_street_batch_progress(
                     SELECT jsonb_array_elements_text(processing_metadata->'street_job_ids')
                     FROM analysis_runs WHERE run_id=%s
                 )
-                GROUP BY object_type ORDER BY object_type
+                GROUP BY {class_column}
+                ORDER BY {class_column}
                 """,
                 (run_id, run_id),
             )
@@ -544,16 +681,18 @@ def get_street_batch_progress(
             raw_by_class = {item[0]: item[1] for item in counts}
             unique_by_class = {item[0]: item[2] for item in counts}
             cursor.execute(
-                """
-                SELECT model.model_name, observation.object_type, COUNT(*)::int
+                f"""
+                SELECT model.model_name,
+                       {model_class_column},
+                       COUNT(*)::int
                 FROM ai_observations AS observation
                 JOIN ai_models AS model ON model.model_id=observation.model_id
                 WHERE observation.run_id=%s OR observation.metadata->>'analysis_job_id' IN (
                     SELECT jsonb_array_elements_text(processing_metadata->'street_job_ids')
                     FROM analysis_runs WHERE run_id=%s
                 )
-                GROUP BY model.model_name, observation.object_type
-                ORDER BY model.model_name, observation.object_type
+                GROUP BY model.model_name, {model_class_column}
+                ORDER BY model.model_name, {model_class_column}
                 """,
                 (run_id, run_id),
             )
@@ -628,15 +767,51 @@ def get_street_batch_progress(
     }
 
 
+def get_building_street_batch_progress(
+    run_id: int,
+    *,
+    connection_factory: ConnectionFactory = get_database_connection,
+) -> dict:
+    progress = get_street_batch_progress(
+        run_id,
+        intelligence_type="building",
+        connection_factory=connection_factory,
+    )
+    return {
+        "run_id": progress["run_id"],
+        "street_id": progress["street_id"],
+        "street_name": progress["street_name"],
+        "status": progress["status"],
+        "total_viewpoints": progress["total_viewpoints"],
+        "pending_viewpoints": progress["pending_viewpoints"],
+        "running_viewpoints": progress["running_viewpoints"],
+        "completed_viewpoints": progress["completed_viewpoints"],
+        "failed_viewpoints": progress["failed_viewpoints"],
+        "skipped_viewpoints": progress["skipped_viewpoints"],
+        "processed_viewpoints": progress["processed_viewpoints"],
+        "building_observation_count": progress["raw_detection_count"],
+        "observation_counts_by_use": progress["raw_detection_counts_by_class"],
+        "observation_counts_by_model": progress["raw_detection_counts_by_model"],
+        "failures": progress["failures"],
+        "processing_metadata": progress["processing_metadata"],
+        "created_at": progress["created_at"],
+        "started_at": progress["started_at"],
+        "completed_at": progress["completed_at"],
+    }
+
+
 def retry_failed_street_batch_jobs(
     run_id: int,
     *,
     approved_by: str,
     reason: str,
+    intelligence_type: str = "urban",
     connection_factory: ConnectionFactory = get_database_connection,
 ) -> dict:
     if not approved_by.strip() or not reason.strip():
         raise ValueError("approved_by and reason are required")
+    if intelligence_type not in {"urban", "building"}:
+        raise ValueError("Unsupported street batch intelligence type")
     with connection_factory() as connection:
         with connection.cursor() as cursor:
             cursor.execute(
@@ -658,7 +833,7 @@ def retry_failed_street_batch_jobs(
                     completed_at=CASE WHEN %s > 0 THEN NULL ELSE completed_at END,
                     processing_metadata=processing_metadata || %s::jsonb,
                     updated_at=NOW()
-                WHERE run_id=%s AND intelligence_type='urban'
+                WHERE run_id=%s AND intelligence_type=%s
                   AND target_type='street'
                 RETURNING run_id
                 """,
@@ -672,11 +847,18 @@ def retry_failed_street_batch_jobs(
                         "quota_accounting": "preserved",
                     }),
                     run_id,
+                    intelligence_type,
                 ),
             )
             if cursor.fetchone() is None:
                 raise StreetBatchNotFoundError("Street analysis batch was not found")
-    progress = get_street_batch_progress(run_id, connection_factory=connection_factory)
+    progress = (
+        get_building_street_batch_progress(
+            run_id, connection_factory=connection_factory
+        )
+        if intelligence_type == "building"
+        else get_street_batch_progress(run_id, connection_factory=connection_factory)
+    )
     return {
         "run_id": run_id,
         "retried_jobs": retried,

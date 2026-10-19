@@ -1,7 +1,9 @@
 import hashlib
 import io
 import os
+import threading
 import unittest
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from PIL import Image
 from fastapi.testclient import TestClient
@@ -14,6 +16,7 @@ from services.area_batch_analysis_service import (plan_area_batch, public_plan, 
     area_batch_progress, execute_area_batch, pause_area_batch, AreaBatchError)
 from services.asset_identity_review_service import review_queue, confirm_asset_identity
 from services.urban_asset_analysis_service import UrbanAssetBatchWorker, claim_next_analysis_job
+from services.imagery_quota_service import register_authorization_quota
 from schemas.urban_asset_analysis import AuthorizedImage
 from services.authorized_imagery_service import ImageryAuthorizationError
 
@@ -37,6 +40,68 @@ class AreaBatchIntegrationTests(unittest.TestCase):
         plan = plan or self.plan()
         return schedule_area_batch(self.authorization,self.fixture.model,'test-owner',plan['plan_id'],budget,
             connection_factory=scheduler_test_connection,scope_validator=lambda *_: None)
+
+    def test_building_area_uses_separate_views_and_only_nova_as_primary_model(self):
+        from services.street_batch_analysis_service import StreetBatchModel
+
+        model = StreetBatchModel(
+            name='nova-lite-building',
+            version='amazon.nova-lite-v1:0',
+            artifact_sha256=hashlib.sha256(b'nova-lite-building-test-identity').hexdigest(),
+            provider='amazon-bedrock',
+            model_type='vision_language',
+        )
+        plan = plan_area_batch(
+            self.authorization,
+            model,
+            intelligence_type='building',
+            connection_factory=scheduler_test_connection,
+            scope_validator=lambda *_: None,
+        )
+        self.assertEqual(plan['intelligence_type'], 'building')
+        self.assertEqual(plan['new_image_requests'], 8)
+        self.assertEqual({view.heading for view in plan['_payloads']}, {0, 90, 180, 270})
+        self.assertTrue(all(
+            view.inference_config_version.startswith('gsv-building-cardinal-v1:')
+            for view in plan['_payloads']
+        ))
+
+        building_run = schedule_area_batch(
+            self.authorization,
+            model,
+            'test-owner',
+            plan['plan_id'],
+            40,
+            intelligence_type='building',
+            connection_factory=scheduler_test_connection,
+            scope_validator=lambda *_: None,
+        )
+        urban_run = self.schedule()
+        self.assertNotEqual(building_run['run_id'], urban_run['run_id'])
+        with scheduler_test_connection() as connection:
+            run_type = connection.execute(
+                'SELECT intelligence_type FROM analysis_runs WHERE run_id=%s',
+                (building_run['run_id'],),
+            ).fetchone()[0]
+            roles = connection.execute(
+                """SELECT model.model_name, run_model.model_role
+                   FROM analysis_run_models run_model
+                   JOIN ai_models model USING(model_id)
+                   WHERE run_model.run_id=%s""",
+                (building_run['run_id'],),
+            ).fetchall()
+        self.assertEqual(run_type, 'building')
+        self.assertEqual(len(roles), 1)
+        self.assertEqual(roles[0][0], 'nova-lite-building')
+        self.assertEqual(roles[0][1], 'primary')
+        self.assertEqual(
+            area_batch_progress(
+                building_run['run_id'],
+                intelligence_type='building',
+                connection_factory=scheduler_test_connection,
+            )['total_viewpoints'],
+            8,
+        )
 
     def test_preview_is_read_only_and_four_directions_and_idempotent(self):
         plan = self.plan()
@@ -63,6 +128,47 @@ class AreaBatchIntegrationTests(unittest.TestCase):
         self.authorization = self.fixture.authorization(maximum_images=1)
         self.assertFalse(self.plan()['can_schedule'])
         with self.assertRaises(AreaBatchError): self.schedule()
+
+    def test_preview_uses_updated_authorization_limit_without_mutating_quota(self):
+        register_authorization_quota(
+            'google_street_view_static_api',
+            self.authorization.reference,
+            40,
+            self.authorization.expires_at,
+            connection_factory=scheduler_test_connection,
+        )
+        with scheduler_test_connection() as connection:
+            connection.execute(
+                """UPDATE imagery_authorization_quotas
+                   SET maximum_image_count=1
+                   WHERE source_provider=%s AND authorization_reference=%s""",
+                ('google_street_view_static_api', self.authorization.reference),
+            )
+
+        plan = self.plan()
+        self.assertEqual(plan['remaining_quota'], 40)
+        self.assertTrue(plan['can_schedule'])
+        with scheduler_test_connection() as connection:
+            self.assertEqual(
+                connection.execute(
+                    """SELECT maximum_image_count FROM imagery_authorization_quotas
+                       WHERE source_provider=%s AND authorization_reference=%s""",
+                    ('google_street_view_static_api', self.authorization.reference),
+                ).fetchone()[0],
+                1,
+            )
+
+        run = self.schedule(plan)
+        self.assertTrue(run['created'])
+        with scheduler_test_connection() as connection:
+            self.assertEqual(
+                connection.execute(
+                    """SELECT maximum_image_count FROM imagery_authorization_quotas
+                       WHERE source_provider=%s AND authorization_reference=%s""",
+                    ('google_street_view_static_api', self.authorization.reference),
+                ).fetchone()[0],
+                8,
+            )
 
     def test_permission_failure_pauses_without_consuming_remaining_views(self):
         run = self.schedule()
@@ -114,6 +220,133 @@ class AreaBatchIntegrationTests(unittest.TestCase):
         progress = area_batch_progress(run['run_id'],connection_factory=scheduler_test_connection)
         self.assertEqual(progress['status'],'paused')
         self.assertEqual(progress['pending_viewpoints'],8)
+
+    def test_building_area_execution_runs_two_workers_concurrently(self):
+        from services.street_batch_analysis_service import StreetBatchModel
+
+        model = StreetBatchModel(
+            name='nova-lite-building',
+            version='amazon.nova-lite-v1:0',
+            artifact_sha256=hashlib.sha256(b'nova-lite-building-concurrency-test').hexdigest(),
+            provider='amazon-bedrock',
+            model_type='vision_language',
+        )
+        plan = plan_area_batch(
+            self.authorization,
+            model,
+            intelligence_type='building',
+            connection_factory=scheduler_test_connection,
+            scope_validator=lambda *_: None,
+        )
+        run = schedule_area_batch(
+            self.authorization,
+            model,
+            'test-owner',
+            plan['plan_id'],
+            40,
+            intelligence_type='building',
+            connection_factory=scheduler_test_connection,
+            scope_validator=lambda *_: None,
+        )
+        barrier = threading.Barrier(2)
+        lock = threading.Lock()
+        active = 0
+        peak = 0
+        worker_calls = {}
+
+        class Worker:
+            def __init__(self, worker_id):
+                self.worker_id = worker_id
+                worker_calls[worker_id] = 0
+
+            def run_one(self, *, job_ids):
+                nonlocal active, peak
+                self.assert_scope(job_ids)
+                if worker_calls[self.worker_id]:
+                    return SimpleNamespace(status='idle', reason_code=None)
+                worker_calls[self.worker_id] += 1
+                with lock:
+                    active += 1
+                    peak = max(peak, active)
+                barrier.wait(timeout=5)
+                with lock:
+                    active -= 1
+                return SimpleNamespace(status='completed', reason_code=None)
+
+            @staticmethod
+            def assert_scope(job_ids):
+                if len(job_ids) != 8:
+                    raise AssertionError('Worker received jobs outside its area batch')
+
+        execute_area_batch(
+            run['run_id'],
+            intelligence_type='building',
+            concurrency=2,
+            connection_factory=scheduler_test_connection,
+            adapter_factory=Mock,
+            worker_factory=lambda worker_id, *_args, **_kwargs: Worker(worker_id),
+        )
+
+        self.assertEqual(peak, 2)
+        self.assertEqual(len(worker_calls), 2)
+
+    def test_building_run_can_continue_after_inference_failure_when_explicitly_enabled(self):
+        from services.street_batch_analysis_service import StreetBatchModel
+
+        model = StreetBatchModel(
+            name='nova-lite-building',
+            version='amazon.nova-lite-v1:0',
+            artifact_sha256=hashlib.sha256(b'nova-lite-building-failure-continuation').hexdigest(),
+            provider='amazon-bedrock',
+            model_type='vision_language',
+        )
+        plan = plan_area_batch(
+            self.authorization,
+            model,
+            intelligence_type='building',
+            connection_factory=scheduler_test_connection,
+            scope_validator=lambda *_: None,
+        )
+        run = schedule_area_batch(
+            self.authorization,
+            model,
+            'test-owner',
+            plan['plan_id'],
+            40,
+            intelligence_type='building',
+            connection_factory=scheduler_test_connection,
+            scope_validator=lambda *_: None,
+        )
+
+        class Worker:
+            def __init__(self):
+                self.calls = 0
+
+            def run_one(self, *, job_ids):
+                self.calls += 1
+                if self.calls == 1:
+                    return SimpleNamespace(status='failed', reason_code='inference_failure')
+                return SimpleNamespace(status='idle', reason_code=None)
+
+        worker = Worker()
+        execute_area_batch(
+            run['run_id'],
+            intelligence_type='building',
+            concurrency=1,
+            continue_on_inference_failure=True,
+            connection_factory=scheduler_test_connection,
+            adapter_factory=Mock,
+            worker_factory=lambda *_args, **_kwargs: worker,
+        )
+
+        progress = area_batch_progress(
+            run['run_id'],
+            intelligence_type='building',
+            connection_factory=scheduler_test_connection,
+        )
+        self.assertEqual(worker.calls, 2)
+        self.assertEqual(progress['status'], 'pending')
+        self.assertEqual(progress['pending_viewpoints'], 8)
 
     def test_mocked_execution_street_and_overall_counts_and_review(self):
         run = self.schedule()
@@ -184,3 +417,26 @@ class AreaRouteSecurityTests(unittest.TestCase):
             response=fixture.client.post(url,json=payload,headers={'Origin':'http://localhost:5173','X-SV360-CSRF-Token':csrf})
             self.assertEqual(response.status_code,200)
             execute.assert_called_once_with(9)
+
+    def test_building_area_route_requires_auth_and_csrf_and_uses_building_worker(self):
+        fixture=auth_fixtures.AnalysisSessionRouteTests()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        url='/intelligence/buildings/area-batches'
+        payload={'plan_id':'0'*64,'approved_image_budget':8,'confirm_billable_requests':True}
+        self.assertEqual(fixture.client.post(url,json=payload).status_code,401)
+        csrf=fixture.create_session()
+        headers={'Origin':'http://localhost:5173'}
+        self.assertEqual(fixture.client.post(url,json=payload,headers=headers).status_code,403)
+        headers['X-SV360-CSRF-Token']=csrf
+        with patch('routers.area_analysis.require_building_live_configuration'), \
+             patch('routers.area_analysis.load_configured_google_authorization'), \
+             patch('routers.area_analysis.StreetBatchModel.building_from_environment'), \
+             patch('routers.area_analysis.schedule_area_batch',return_value={'run_id':19,'created':True}) as schedule, \
+             patch('routers.area_analysis.claim_analysis_run_access'), \
+             patch('routers.area_analysis.execute_area_batch') as execute, \
+             patch('routers.area_analysis.audit_analysis_event'):
+            response=fixture.client.post(url,json=payload,headers=headers)
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(schedule.call_args.kwargs['intelligence_type'],'building')
+        execute.assert_called_once_with(19,intelligence_type='building')

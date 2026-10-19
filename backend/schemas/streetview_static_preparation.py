@@ -16,6 +16,7 @@ class StaticViewConfiguration(PreparationContract):
     pitch: float = Field(default=0, ge=-90, le=90)
     field_of_view: float = Field(default=90, gt=0, le=120)
     max_views_per_panorama: int = Field(default=2, ge=1, le=4)
+    heading_mode: Literal["road_relative", "cardinal"] = "road_relative"
     batch_size: int = Field(default=100, ge=1, le=1000)
 
 

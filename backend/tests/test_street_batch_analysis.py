@@ -14,13 +14,20 @@ from services.authorized_imagery_service import (
     GOOGLE_STATIC_PROVIDER,
     AuthorizedImageryAdapter,
 )
+from services.imagery_quota_service import (
+    mark_retrieval_consumed,
+    register_authorization_quota,
+    reserve_image_request,
+)
 from services.street_batch_analysis_service import (
+    _batch_identity,
     StreetBatchModel,
     StreetBatchQuotaError,
     get_street_batch_progress,
     retry_failed_street_batch_jobs,
     schedule_street_batch,
 )
+from services.nova_lite_inference_service import NovaLiteSettings
 from services.urban_asset_analysis_service import (
     UrbanAssetBatchWorker,
     claim_next_analysis_job,
@@ -103,6 +110,32 @@ class MockNovaLiteInference:
             "timings_ms": {"inference": 0},
             "usage": {"input_tokens": 1, "output_tokens": 1},
         }
+
+
+class StreetBatchBuildingUnitTests(unittest.TestCase):
+    def test_building_identity_is_isolated_from_urban_batches(self):
+        settings = NovaLiteSettings(
+            region="ap-south-1",
+            profile=None,
+            model_id="apac.amazon.nova-lite-v1:0",
+            max_tokens=400,
+        )
+        model = StreetBatchModel(
+            name="nova-lite-building-intelligence",
+            version=settings.model_id,
+            artifact_sha256=MODEL_SHA,
+            provider="amazon-bedrock",
+            model_type="vision_language",
+        )
+        configuration = StaticViewConfiguration(max_views_per_panorama=4)
+        urban = _batch_identity(
+            "street-1", model, settings, configuration, 0.25, "urban"
+        )
+        building = _batch_identity(
+            "street-1", model, settings, configuration, 0.25, "building"
+        )
+        self.assertNotEqual(urban[0], building[0])
+        self.assertTrue(building[1].startswith("building-street-batch:"))
 
 
 @unittest.skipUnless(
@@ -290,6 +323,34 @@ class StreetBatchAnalysisIntegrationTests(unittest.TestCase):
                 2,
             )
 
+    def test_global_worker_does_not_claim_jobs_from_paused_street_batch(self):
+        batch = self.schedule()
+        with scheduler_test_connection() as connection:
+            connection.execute(
+                """
+                UPDATE analysis_runs
+                SET processing_metadata = processing_metadata || '{"paused": true}'::jsonb
+                WHERE run_id=%s
+                """,
+                (batch["run_id"],),
+            )
+
+        claim = claim_next_analysis_job(
+            "global-worker",
+            connection_factory=scheduler_test_connection,
+        )
+
+        self.assertIsNone(claim)
+
+        explicit_claim = claim_next_analysis_job(
+            "explicit-run-worker",
+            allow_paused_run_id=batch["run_id"],
+            connection_factory=scheduler_test_connection,
+        )
+
+        self.assertIsNotNone(explicit_claim)
+        self.assertEqual(explicit_claim.analysis_run_id, batch["run_id"])
+
     def test_expanded_batch_reuses_completed_views_and_their_observations(self):
         original = self.schedule()
         with scheduler_test_connection() as connection:
@@ -346,6 +407,80 @@ class StreetBatchAnalysisIntegrationTests(unittest.TestCase):
                 connection.execute("SELECT COUNT(*) FROM analysis_runs").fetchone()[0],
                 0,
             )
+
+    def test_scheduling_uses_newly_increased_authorization_capacity(self):
+        authorization = self.authorization(maximum_images=20)
+        register_authorization_quota(
+            GOOGLE_STATIC_PROVIDER,
+            authorization.reference,
+            1,
+            authorization.expires_at,
+            connection_factory=scheduler_test_connection,
+        )
+
+        result = self.schedule(authorization=authorization)
+
+        self.assertEqual(result["scheduled_viewpoints"], 2)
+        with scheduler_test_connection() as connection:
+            quota = connection.execute(
+                """
+                SELECT maximum_image_count, reserved_requests, consumed_requests
+                FROM imagery_authorization_quotas
+                WHERE source_provider=%s AND authorization_reference=%s
+                """,
+                (GOOGLE_STATIC_PROVIDER, authorization.reference),
+            ).fetchone()
+        self.assertEqual(quota, (2, 0, 0))
+
+    def test_new_model_excludes_view_with_existing_retrieval_record(self):
+        authorization = self.authorization(maximum_images=20)
+        first = self.schedule(authorization=authorization)
+        with scheduler_test_connection() as connection:
+            job = connection.execute(
+                """
+                SELECT job_id, source_image_identifier, view_identifier
+                FROM urban_asset_analysis_jobs
+                WHERE analysis_run_id=%s ORDER BY job_id LIMIT 1
+                """,
+                (first["run_id"],),
+            ).fetchone()
+        register_authorization_quota(
+            GOOGLE_STATIC_PROVIDER,
+            authorization.reference,
+            20,
+            authorization.expires_at,
+            connection_factory=scheduler_test_connection,
+        )
+        retrieval, created = reserve_image_request(
+            GOOGLE_STATIC_PROVIDER,
+            authorization.reference,
+            job[1],
+            job[2],
+            analysis_job_id=job[0],
+            connection_factory=scheduler_test_connection,
+        )
+        self.assertTrue(created)
+        mark_retrieval_consumed(
+            retrieval.retrieval_id,
+            connection_factory=scheduler_test_connection,
+        )
+        replacement_model = StreetBatchModel(
+            name="replacement-model",
+            version="replacement-v1",
+            artifact_sha256="4" * 64,
+            provider="test-provider",
+        )
+
+        replacement = self.schedule(
+            authorization=authorization,
+            model=replacement_model,
+        )
+
+        self.assertEqual(replacement["scheduled_viewpoints"], 1)
+        self.assertEqual(
+            replacement["processing_metadata"]["excluded_previously_retrieved"],
+            1,
+        )
 
     def test_partial_progress_reports_raw_and_verified_counts_separately(self):
         batch = self.schedule()
