@@ -13,6 +13,7 @@ import type {
   PreAiObservation,
   ResolvedStreet,
   RoadFeature,
+  SolarPotentialScan,
   StreetPreparation,
   UrbanAssetCategoryCounts,
   UrbanAssetBatchProgress,
@@ -151,6 +152,11 @@ type IntelligenceWorkspaceProps = {
   inventoryObservationTotal: number
   inventoryState: 'idle' | 'loading' | 'ready' | 'error'
   onInventoryCategoryChange: (category: UrbanAssetType | null) => void
+  solarPotentialSelected: boolean
+  solarScan: SolarPotentialScan | null
+  solarScanError: string
+  solarScanStarting: boolean
+  onSolarPotentialChange: (selected: boolean) => void
 }
 
 const assetCategories: Array<{ id: VisualKind; label: string; assetType: UrbanAssetType }> = [
@@ -158,7 +164,7 @@ const assetCategories: Array<{ id: VisualKind; label: string; assetType: UrbanAs
   { id: 'electric-pole', label: 'Electric Pole', assetType: 'electric_pole' },
   { id: 'streetlight', label: 'Street Light', assetType: 'street_light' },
   { id: 'dustbin', label: 'Dustbin', assetType: 'dustbin' },
-  { id: 'signboard', label: 'Street Boards', assetType: 'street_board' },
+  { id: 'signboard', label: 'Street & Name Board', assetType: 'street_board' },
 ]
 
 const urbanAnalysisCategories: Array<{ id: UrbanAnalysis; label: string; visual: VisualKind }> = [
@@ -185,9 +191,8 @@ const characteristicCategories: Array<{ id: VisualKind; label: string }> = [
 ]
 
 const satelliteCategories: Array<{ id: VisualKind; label: string; description: string }> = [
-  { id: 'solar', label: 'Solar Potential', description: 'Rooftop visibility and potential usable rooftop-space observations.' },
+  { id: 'solar', label: 'Solar Potential', description: 'Estimate rooftop solar capacity and average monthly generation across the study area.' },
   { id: 'parking', label: 'Parking', description: 'Visible parking areas and parking-related land-use observations.' },
-  { id: 'rooftop', label: 'Building & Rooftop', description: 'Top-down building footprint, density and rooftop observations.' },
   { id: 'open-space', label: 'Open Space & Land Use', description: 'Visible open areas, vegetation and broad land-use observations.' },
 ]
 
@@ -482,42 +487,6 @@ function UrbanAssetInventoryPanel({
   )
 }
 
-function KpiGrid({ labels }: { labels: string[] }) {
-  return (
-    <div className="kpi-grid embedded-kpis">
-      {labels.map((label) => <div key={label}><span>{label}</span><strong>—</strong></div>)}
-    </div>
-  )
-}
-
-function ChartGrid({
-  labels,
-  onStreetSelection,
-}: {
-  labels: string[]
-  onStreetSelection: IntelligenceMapCallbacks['onFocusStreet']
-}) {
-  const [selectedChart, setSelectedChart] = useState('')
-  return (
-    <div className="chart-grid embedded-charts">
-      {labels.map((label) => (
-        <button
-          aria-pressed={selectedChart === label}
-          className={selectedChart === label ? 'is-active' : ''}
-          data-street-focus-ready={Boolean(onStreetSelection)}
-          key={label}
-          onClick={() => setSelectedChart((current) => current === label ? '' : label)}
-          type="button"
-        >
-          <strong>{label}</strong>
-          <span>Analysis data will populate this visualization.</span>
-          <i aria-hidden="true" />
-        </button>
-      ))}
-    </div>
-  )
-}
-
 type DashboardModelFilter = 'all' | UrbanAssetModelProvider
 
 function UrbanObservationDashboard({
@@ -766,47 +735,6 @@ function UrbanObservationDashboard({
   )
 }
 
-function DashboardSection({
-  domain,
-  mapCallbacks,
-}: {
-  domain: PrimaryModule
-  mapCallbacks: IntelligenceMapCallbacks
-}) {
-  const satellite = domain === 'satellite'
-  const title = satellite
-      ? 'Satellite Intelligence Dashboard'
-      : 'Building & Property Dashboard'
-  const description = satellite
-      ? 'Visualize future satellite-based land and infrastructure observations.'
-      : 'Visualize building characteristics and property-record comparison.'
-  const kpis = satellite
-      ? ['Solar Observations', 'Parking Areas', 'Buildings / Rooftops', 'Open-Space Observations']
-      : ['Buildings', 'Commercial', 'Residential', 'Matched', 'Unmatched', 'Review Needed']
-  const charts = satellite
-      ? ['Solar Potential by Area', 'Parking Facilities by Area', 'Building / Rooftop Observations', 'Land-Use / Open-Space Observations']
-      : ['Buildings by Usage', 'Buildings by Visible Floors', 'Matched vs Unmatched', 'Unmatched Buildings by Street']
-  return (
-    <section className="embedded-dashboard">
-      <header>
-        <span>{title}</span>
-        <p>{description}</p>
-      </header>
-      <KpiGrid labels={kpis} />
-      <ChartGrid
-        labels={charts}
-        onStreetSelection={mapCallbacks.onFocusStreet}
-      />
-      {domain === 'property' && (
-        <p className="dashboard-interaction-note">
-          Future street selection will focus the logical street, highlight unmatched buildings,
-          and open building evidence and property comparison.
-        </p>
-      )}
-    </section>
-  )
-}
-
 function SelectedRoadCard({
   road,
   location,
@@ -905,6 +833,11 @@ function UrbanModule({
   | 'onObservationsChange'
   | 'onUrbanQueryResults'
   | 'onPrimaryModuleChange'
+  | 'solarPotentialSelected'
+  | 'solarScan'
+  | 'solarScanError'
+  | 'solarScanStarting'
+  | 'onSolarPotentialChange'
   | 'buildingBatch'
   | 'buildingBatchState'
   | 'buildingBatchError'
@@ -1341,10 +1274,45 @@ function PropertyModule({
   )
 }
 
-function SatelliteModule({ mapCallbacks }: { mapCallbacks: IntelligenceMapCallbacks }) {
+function SatelliteModule({
+  mapCallbacks,
+  solarPotentialSelected,
+  solarScan,
+  solarScanError,
+  solarScanStarting,
+  onSolarPotentialChange,
+}: Pick<
+  IntelligenceWorkspaceProps,
+  | 'mapCallbacks'
+  | 'solarPotentialSelected'
+  | 'solarScan'
+  | 'solarScanError'
+  | 'solarScanStarting'
+  | 'onSolarPotentialChange'
+>) {
   const [selectedAnalysis, setSelectedAnalysis] = useState('')
-  const selectedLabel = satelliteCategories.find((item) => item.id === selectedAnalysis)?.label
-
+  const activeAnalysis = solarPotentialSelected ? 'solar' : selectedAnalysis
+  const selectedLabel = satelliteCategories.find((item) => item.id === activeAnalysis)?.label
+  const potentialBuildings = solarScan?.status === 'completed' ? solarScan.buildings : []
+  const totalCapacityKw = potentialBuildings.reduce(
+    (total, building) => total + building.estimated_capacity_kw,
+    0,
+  )
+  const totalMonthlyGeneration = potentialBuildings.reduce(
+    (total, building) => total + building.estimated_monthly_generation_kwh,
+    0,
+  )
+  const residentialCount = potentialBuildings.filter(
+    (building) => building.building_type === 'residential',
+  ).length
+  const commercialCount = potentialBuildings.filter(
+    (building) => building.building_type === 'commercial',
+  ).length
+  const unknownCount = potentialBuildings.filter(
+    (building) => building.building_type === 'unknown',
+  ).length
+  const scanInProgress = solarScan
+    && ['queued', 'loading_footprints', 'running'].includes(solarScan.status)
   return (
     <>
       <section className="visual-analysis-section satellite-analysis-section">
@@ -1353,11 +1321,13 @@ function SatelliteModule({ mapCallbacks }: { mapCallbacks: IntelligenceMapCallba
           {satelliteCategories.map((category) => (
             <button
               aria-label={category.label}
-              aria-pressed={selectedAnalysis === category.id}
-              className={selectedAnalysis === category.id ? 'is-active' : ''}
+              aria-pressed={activeAnalysis === category.id}
+              className={activeAnalysis === category.id ? 'is-active' : ''}
               key={category.id}
               onClick={() => {
-                setSelectedAnalysis((current) => current === category.id ? '' : category.id)
+                const nextAnalysis = activeAnalysis === category.id ? '' : category.id
+                setSelectedAnalysis(nextAnalysis === 'solar' ? '' : nextAnalysis)
+                onSolarPotentialChange(nextAnalysis === 'solar')
                 mapCallbacks.onClearMapResults('satellite')
               }}
               title={category.description}
@@ -1369,14 +1339,102 @@ function SatelliteModule({ mapCallbacks }: { mapCallbacks: IntelligenceMapCallba
           ))}
         </div>
         <p className="satellite-observation-note">
-          Satellite results will be observation-based. No imagery source or analytical processing is connected yet.
+          Selecting Solar Potential analyzes up to 15 evenly distributed buildings from study-area OpenStreetMap footprints using Google Solar API; API usage may be billable. Other satellite layers are not connected yet.
         </p>
       </section>
-      <EmptyState
-        title={selectedLabel ? `No ${selectedLabel.toLowerCase()} analysis available yet.` : 'No satellite analysis available yet.'}
-        text="Future results can focus a map location or polygon and open evidence details without replacing the Google basemap."
-      />
-      <DashboardSection domain="satellite" mapCallbacks={mapCallbacks} />
+      {solarPotentialSelected ? (
+        <section className="solar-potential-dashboard" aria-live="polite" aria-busy={Boolean(scanInProgress || solarScanStarting)}>
+          <header>
+            <div>
+              <strong>Study-area solar potential</strong>
+              <span>Building-level modeled rooftop estimates</span>
+            </div>
+            {solarScan?.status === 'completed' && <b>{solarScan.potential_buildings.toLocaleString()} buildings</b>}
+          </header>
+          {(solarScanStarting || solarScan?.status === 'queued') && (
+            <EmptyState title="Starting study-area scan..." text="Preparing OpenStreetMap building footprints before requesting Google Solar estimates." />
+          )}
+          {solarScan && ['loading_footprints', 'running'].includes(solarScan.status) && (
+            <div className="solar-potential-progress">
+              <span>
+                {solarScan.status === 'loading_footprints'
+                  ? 'Loading study-area building footprints'
+                  : `Estimating rooftops · ${solarScan.completed_buildings.toLocaleString()} of ${solarScan.total_buildings.toLocaleString()} processed${
+                    solarScan.available_buildings > solarScan.total_buildings
+                      ? ` (spatial sample of ${solarScan.available_buildings.toLocaleString()} footprints)`
+                      : ''
+                  }`}
+              </span>
+              <i>
+                <em style={{
+                  width: `${solarScan.total_buildings > 0
+                    ? (solarScan.completed_buildings / solarScan.total_buildings) * 100
+                    : 0}%`,
+                }} />
+              </i>
+            </div>
+          )}
+          {(solarScanError || solarScan?.status === 'failed') && (
+            <div className="solar-potential-error" role="alert">
+              <span>{solarScanError || solarScan?.error || 'The Solar Potential scan failed.'}</span>
+              <button
+                disabled={solarScanStarting}
+                onClick={() => onSolarPotentialChange(true)}
+                type="button"
+              >
+                Retry scan
+              </button>
+            </div>
+          )}
+          {solarScan?.status === 'completed' && (
+            <>
+              <div className="solar-potential-kpis">
+                <div><span>Buildings with potential</span><strong>{solarScan.potential_buildings.toLocaleString()}</strong></div>
+                <div><span>Estimated capacity</span><strong>{totalCapacityKw.toLocaleString(undefined, { maximumFractionDigits: 2 })} kW</strong></div>
+                <div><span>Total estimated monthly generation</span><strong>{totalMonthlyGeneration.toLocaleString(undefined, { maximumFractionDigits: 1 })} kWh</strong></div>
+              </div>
+              <div className="solar-potential-uses">
+                <span>Residential <b>{residentialCount.toLocaleString()}</b></span>
+                <span>Commercial <b>{commercialCount.toLocaleString()}</b></span>
+                <span>Unknown use <b>{unknownCount.toLocaleString()}</b></span>
+              </div>
+              {solarScan.available_buildings > solarScan.total_buildings && (
+                <p className="solar-potential-disclaimer">
+                  Totals are based on an evenly distributed sample of {solarScan.total_buildings.toLocaleString()} out of {solarScan.available_buildings.toLocaleString()} available building footprints.
+                </p>
+              )}
+              {(solarScan.failed_buildings > 0 || solarScan.unavailable_buildings > 0) && (
+                <p className="solar-potential-partial">
+                  {solarScan.unavailable_buildings.toLocaleString()} buildings had no usable estimate;
+                  {' '}{solarScan.failed_buildings.toLocaleString()} rooftop estimates failed.
+                  {(solarScan.failure_reasons?.rate_limited ?? 0) > 0
+                    ? ` ${solarScan.failure_reasons.rate_limited.toLocaleString()} were rate-limited; retry delays were applied.`
+                    : ''}
+                </p>
+              )}
+              {solarScan.potential_buildings === 0 && (
+                <EmptyState
+                  title={solarScan.total_buildings === 0
+                    ? 'No OSM building footprints were found in this study area.'
+                    : 'No buildings returned a usable solar-potential estimate.'}
+                  text="This scan does not verify whether solar panels are installed."
+                />
+              )}
+            </>
+          )}
+          <p className="solar-potential-disclaimer">
+            Estimates describe modeled rooftop potential, not confirmed installed panels. Monthly generation is an annual estimate divided by 12.
+          </p>
+          <small className="solar-potential-attribution">
+            {solarScan?.attribution ?? 'Source: Google Solar API and OpenStreetMap contributors.'}
+          </small>
+        </section>
+      ) : (
+        <EmptyState
+          title={selectedLabel ? `${selectedLabel} is not connected yet.` : 'Select a satellite analysis layer.'}
+          text="Solar Potential results appear as teal map markers when selected."
+        />
+      )}
     </>
   )
 }
@@ -1427,6 +1485,11 @@ function IntelligenceWorkspace({
   onObservationsChange,
   onUrbanQueryResults,
   onPrimaryModuleChange,
+  solarPotentialSelected,
+  solarScan,
+  solarScanError,
+  solarScanStarting,
+  onSolarPotentialChange,
   inventoryCategory,
   inventoryModelProvider,
   inventoryCounts,
@@ -1576,7 +1639,16 @@ function IntelligenceWorkspace({
               onSelectObservation={onBuildingObservationSelect}
             />
           )
-          : <SatelliteModule mapCallbacks={mapCallbacks} />}
+          : (
+            <SatelliteModule
+              mapCallbacks={mapCallbacks}
+              solarPotentialSelected={solarPotentialSelected}
+              solarScan={solarScan}
+              solarScanError={solarScanError}
+              solarScanStarting={solarScanStarting}
+              onSolarPotentialChange={onSolarPotentialChange}
+            />
+          )}
         <p className="inspector-footnote">Inventory views use saved observations only and never trigger model inference. No detections or property records are fabricated.</p>
       </div>
     </aside>

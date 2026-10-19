@@ -73,7 +73,7 @@ function urbanMetrics(snapshot: ReportSnapshot): Array<[string, number]> {
     ['Electric Poles', snapshot.urbanAssetCounts.electric_pole],
     ['Street Lights', snapshot.urbanAssetCounts.street_light],
     ['Dustbins', snapshot.urbanAssetCounts.dustbin],
-    ['Street Boards', snapshot.urbanAssetCounts.street_board],
+    ['Street & Name Board', snapshot.urbanAssetCounts.street_board],
   ]
 }
 

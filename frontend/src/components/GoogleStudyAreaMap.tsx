@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   fetchCorridors,
   fetchRoads,
@@ -11,18 +11,18 @@ import {
   type ResolvedStreet,
   type RoadFeature,
   type RoadSummary,
+  type SolarPotentialBuilding,
   type StudyAreaProperties,
   type UrbanAssetModelView,
   type UrbanAssetInventoryItem,
 } from '../services/api'
 import { loadGoogleMapLibraries } from '../services/googleMaps'
 import type { MapFocusTarget } from '../types/intelligence'
+import type { IntelligenceMapModule } from '../utils/mapObservationVisibility'
 import {
   buildingFloorMarkerColor,
   buildingPanoramaFloorCount,
   buildingPanoramaKey,
-  buildingUseCode,
-  buildingUseColor,
   buildingUseLabel,
 } from '../utils/buildingSightings'
 
@@ -44,6 +44,7 @@ export type LogicalStreetContext = {
 type LoadState = 'loading' | 'ready' | 'empty' | 'error'
 
 type GoogleStudyAreaMapProps = {
+  activeModule: IntelligenceMapModule
   onRoadSelect: (road: RoadFeature | null, location: RoadClickLocation | null) => void
   onSummaryLoad: (summary: RoadSummary | null) => void
   dataRevision: number
@@ -63,6 +64,8 @@ type GoogleStudyAreaMapProps = {
   selectedBuildingPanoramaKey?: string | null
   buildingFloorColorMode?: boolean
   onBuildingObservationSelect?: (observationId: number, panoramaKey: string) => void
+  solarPotentialVisible?: boolean
+  solarPotentialBuildings?: SolarPotentialBuilding[]
   toolbarActions?: ReactNode
 }
 
@@ -197,9 +200,17 @@ function GoogleStudyAreaMap({
   selectedBuildingPanoramaKey,
   buildingFloorColorMode = false,
   onBuildingObservationSelect,
+  activeModule,
+  solarPotentialVisible = false,
+  solarPotentialBuildings = [],
   toolbarActions,
 }: GoogleStudyAreaMapProps) {
   const mapContainer = useRef<HTMLDivElement>(null)
+  const [mapContainerNode, setMapContainerNode] = useState<HTMLDivElement | null>(null)
+  const setMapContainerRef = useCallback((node: HTMLDivElement | null) => {
+    mapContainer.current = node
+    setMapContainerNode((current) => current === node ? current : node)
+  }, [])
   const mapRef = useRef<google.maps.Map | null>(null)
   const streetViewCoverageLayerRef = useRef<google.maps.StreetViewCoverageLayer | null>(null)
   const boundaryLayerRef = useRef<google.maps.Data | null>(null)
@@ -211,6 +222,10 @@ function GoogleStudyAreaMap({
   const resultMarkersRef = useRef<google.maps.Marker[]>([])
   const inventoryMarkersRef = useRef<google.maps.Marker[]>([])
   const buildingMarkersRef = useRef<google.maps.Marker[]>([])
+  const solarPotentialMarkersRef = useRef<Array<{
+    marker: google.maps.Marker
+    infoWindow: google.maps.InfoWindow
+  }>>([])
   const corridorFeaturesRef = useRef<CorridorCollection['features']>([])
   const activeCorridorIdRef = useRef<string | null>(null)
   const selectedMarkerRef = useRef<google.maps.Marker | null>(null)
@@ -474,6 +489,83 @@ function GoogleStudyAreaMap({
   ])
 
   useEffect(() => {
+    const clearSolarMarkers = () => {
+      solarPotentialMarkersRef.current.forEach(({ marker, infoWindow }) => {
+        google.maps.event.clearInstanceListeners(marker)
+        infoWindow.close()
+        marker.setMap(null)
+      })
+      solarPotentialMarkersRef.current = []
+    }
+    clearSolarMarkers()
+    const map = mapRef.current
+    if (
+      !map
+      || mapState !== 'ready'
+      || activeModule !== 'satellite'
+      || !solarPotentialVisible
+    ) return clearSolarMarkers
+
+    solarPotentialBuildings.forEach((building) => {
+      const position = { lat: building.latitude, lng: building.longitude }
+      const content = document.createElement('div')
+      content.className = 'solar-potential-info-window'
+      const heading = document.createElement('strong')
+      heading.textContent = 'Solar potential'
+      content.append(heading)
+
+      const details = document.createElement('dl')
+      const rows: Array<[string, string]> = [
+        ['Building type', building.building_type.replaceAll('_', ' ')],
+        ['Estimated capacity', `${building.estimated_capacity_kw.toLocaleString()} kW`],
+        ['Average monthly generation', `${building.estimated_monthly_generation_kwh.toLocaleString()} kWh/month`],
+        ['Solar panels modeled', String(building.panels_count)],
+        ['Imagery quality', building.imagery_quality.replaceAll('_', ' ')],
+      ]
+      rows.forEach(([label, value]) => {
+        const row = document.createElement('div')
+        const term = document.createElement('dt')
+        const description = document.createElement('dd')
+        term.textContent = label
+        description.textContent = value
+        row.append(term, description)
+        details.append(row)
+      })
+      const disclaimer = document.createElement('p')
+      disclaimer.textContent = 'Modeled rooftop potential; this does not confirm installed solar panels.'
+      content.append(details, disclaimer)
+
+      const marker = new google.maps.Marker({
+        map,
+        position,
+        title: `Solar potential — ${building.building_type.replaceAll('_', ' ')} — ${building.estimated_capacity_kw} kW`,
+        zIndex: 20,
+        icon: {
+          path: google.maps.SymbolPath.CIRCLE,
+          fillColor: '#0d9488',
+          fillOpacity: 0.96,
+          strokeColor: '#ffffff',
+          strokeOpacity: 1,
+          strokeWeight: 1.5,
+          scale: 4,
+        },
+      })
+      const infoWindow = new google.maps.InfoWindow({ content })
+      marker.addListener('click', () => {
+        infoWindow.open({ anchor: marker, map })
+        map.panTo(position)
+      })
+      solarPotentialMarkersRef.current.push({ marker, infoWindow })
+    })
+    return clearSolarMarkers
+  }, [
+    activeModule,
+    mapState,
+    solarPotentialBuildings,
+    solarPotentialVisible,
+  ])
+
+  useEffect(() => {
     boundaryLayerRef.current?.setMap(layers.studyArea ? mapRef.current : null)
     roadLayerRef.current?.revertStyle()
     roadLayerRef.current?.setStyle(roadStyle)
@@ -487,7 +579,7 @@ function GoogleStudyAreaMap({
   }, [layers])
 
   useEffect(() => {
-    if (!mapContainer.current) return
+    if (!mapContainerNode) return
 
     const abortController = new AbortController()
     let active = true
@@ -745,11 +837,17 @@ function GoogleStudyAreaMap({
       inventoryMarkersRef.current = []
       corridorLabelsRef.current.forEach((marker) => marker.setMap(null))
       corridorLabelsRef.current = []
+      solarPotentialMarkersRef.current.forEach(({ marker, infoWindow }) => {
+        google.maps.event.clearInstanceListeners(marker)
+        infoWindow.close()
+        marker.setMap(null)
+      })
+      solarPotentialMarkersRef.current = []
       corridorFeaturesRef.current = []
       corridorCenters.clear()
       mapRef.current = null
     }
-  }, [])
+  }, [mapContainerNode])
 
   return (
     <section className="map-preview" aria-label="Google map with official study area and OSM roads">
@@ -761,7 +859,7 @@ function GoogleStudyAreaMap({
         </div>
       </div>
       <div className="map-canvas google-map-canvas">
-        <div className="google-study-area-map" ref={mapContainer} />
+        <div className="google-study-area-map" ref={setMapContainerRef} />
 
         <div className="map-layer-control" aria-label="Map layers">
           <strong>Layers</strong>
@@ -874,36 +972,6 @@ function GoogleStudyAreaMap({
             </dl>
           </div>
         )}
-
-        <div className="study-area-legend" aria-label="Map legend">
-          <span><i className="legend-boundary" aria-hidden="true" /> Official study area</span>
-          <span><i className="legend-google-streetview" aria-hidden="true" /> Google Street View coverage</span>
-          <span><i className="legend-resolved-street" aria-hidden="true" /> Analysis street</span>
-          <span><i className="legend-current-location" aria-hidden="true" /> Current Street View location</span>
-          {inventoryObservations.length > 0 && (
-            <>
-              <span><i className="legend-inventory-observation" aria-hidden="true" /> Teal dots: saved asset observations</span>
-              <span><i className="legend-selected-observation" aria-hidden="true" /> Amber border: selected observation</span>
-            </>
-          )}
-          {buildingObservations.length > 0 && (
-            <>
-              <span><i className="legend-building-observation" aria-hidden="true" /> Teal dot: one saved Street View panorama; select to view its building inferences</span>
-              {Array.from(new Set(buildingObservations.map((observation) => observation.building_use)))
-                .sort()
-                .map((buildingUse) => (
-                  <span key={buildingUse}>
-                    <i
-                      aria-hidden="true"
-                      className="legend-building-use"
-                      style={{ backgroundColor: buildingUseColor(buildingUse) }}
-                    />
-                    {buildingUseCode(buildingUse)}: {buildingUseLabel(buildingUse)}
-                  </span>
-                ))}
-            </>
-          )}
-        </div>
 
         {streetViewPanel && (
           <div className="map-streetview-window">{streetViewPanel}</div>

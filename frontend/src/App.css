@@ -4772,6 +4772,201 @@
   line-height: 1.4;
 }
 
+.solar-potential-dashboard {
+  margin-top: 10px;
+  padding: 11px;
+  border: 1px solid #d5e8e4;
+  border-radius: 10px;
+  background: #f8fcfb;
+}
+
+.solar-potential-dashboard > header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.solar-potential-dashboard > header div {
+  display: grid;
+  gap: 3px;
+}
+
+.solar-potential-dashboard > header strong {
+  color: #164e49;
+  font-size: 0.68rem;
+}
+
+.solar-potential-dashboard > header span,
+.solar-potential-dashboard > header b,
+.solar-potential-attribution {
+  color: #6b7e79;
+  font-size: 0.52rem;
+}
+
+.solar-potential-dashboard > header b {
+  white-space: nowrap;
+}
+
+.solar-potential-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.solar-potential-kpis > div {
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  min-width: 0;
+  padding: 8px 7px;
+  border: 1px solid #e0ece9;
+  border-radius: 7px;
+  background: #ffffff;
+}
+
+.solar-potential-kpis span {
+  color: #71817d;
+  font-size: 0.48rem;
+  line-height: 1.35;
+}
+
+.solar-potential-kpis strong {
+  color: #0f766e;
+  font-size: 0.69rem;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.solar-potential-uses {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.solar-potential-uses span {
+  padding: 4px 7px;
+  border-radius: 999px;
+  background: #e7f4f1;
+  color: #45615c;
+  font-size: 0.49rem;
+}
+
+.solar-potential-uses b {
+  margin-left: 3px;
+  color: #115e59;
+}
+
+.solar-potential-progress {
+  display: grid;
+  gap: 6px;
+  margin-top: 10px;
+  color: #536d68;
+  font-size: 0.54rem;
+}
+
+.solar-potential-progress > i {
+  height: 5px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #dcebe8;
+}
+
+.solar-potential-progress > i em {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #0d9488;
+  transition: width 160ms ease;
+}
+
+.solar-potential-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 9px;
+  color: #9b2c2c;
+  font-size: 0.53rem;
+}
+
+.solar-potential-error button {
+  flex: 0 0 auto;
+  border: 1px solid #c85b5b;
+  border-radius: 6px;
+  padding: 4px 7px;
+  background: #ffffff;
+  color: #9b2c2c;
+  font-size: 0.5rem;
+  cursor: pointer;
+}
+
+.solar-potential-error button:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.solar-potential-partial,
+.solar-potential-disclaimer {
+  margin: 8px 0 0;
+  color: #6b7e79;
+  font-size: 0.5rem;
+  line-height: 1.45;
+}
+
+.solar-potential-partial {
+  color: #875d1d;
+}
+
+.solar-potential-attribution {
+  display: block;
+  margin-top: 5px;
+  line-height: 1.4;
+}
+
+.solar-potential-info-window {
+  min-width: 210px;
+  max-width: 280px;
+  padding: 4px;
+  color: #334b47;
+  font: 13px/1.4 Arial, sans-serif;
+}
+
+.solar-potential-info-window > strong {
+  color: #0f766e;
+  font-size: 14px;
+}
+
+.solar-potential-info-window dl {
+  display: grid;
+  gap: 5px;
+  margin: 8px 0;
+}
+
+.solar-potential-info-window dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.solar-potential-info-window dt {
+  color: #687b76;
+}
+
+.solar-potential-info-window dd {
+  margin: 0;
+  font-weight: 700;
+  text-align: right;
+}
+
+.solar-potential-info-window p {
+  margin: 8px 0 0;
+  color: #687b76;
+  font-size: 11px;
+}
+
 .property-result-card {
   margin: 12px 0 0;
 }

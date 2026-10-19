@@ -1,7 +1,8 @@
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000'
 let analysisCsrfToken: string | null = null
 
-async function ensureAnalysisSession(): Promise<string> {
+async function ensureAnalysisSession(forceRenewal = false): Promise<string> {
+  if (forceRenewal) analysisCsrfToken = null
   if (analysisCsrfToken) return analysisCsrfToken
   const response = await fetch(`${API_BASE_URL}/auth/analysis/session`, {
     method: 'POST',
@@ -546,6 +547,33 @@ export type BuildingObservationList = {
   observations: BuildingObservation[]
 }
 
+export type SolarPotentialBuilding = {
+  id: string
+  latitude: number
+  longitude: number
+  building_type: 'residential' | 'commercial' | 'unknown'
+  panels_count: number
+  estimated_capacity_kw: number
+  estimated_monthly_generation_kwh: number
+  imagery_quality: string
+  solar_status: 'potential'
+}
+
+export type SolarPotentialScan = {
+  scan_id: string
+  status: 'queued' | 'loading_footprints' | 'running' | 'completed' | 'failed'
+  available_buildings: number
+  total_buildings: number
+  completed_buildings: number
+  potential_buildings: number
+  unavailable_buildings: number
+  failed_buildings: number
+  failure_reasons: Record<string, number>
+  error: string | null
+  buildings: SolarPotentialBuilding[]
+  attribution: string
+}
+
 export type UrbanAssetInventoryFilters = {
   verifiedUnique?: boolean
   modelProvider?: UrbanAssetModelProvider
@@ -698,6 +726,33 @@ export async function fetchStudyArea(signal: AbortSignal): Promise<StudyAreaColl
   }
 
   return data
+}
+
+export async function startSolarPotentialScan(): Promise<SolarPotentialScan> {
+  const startRequest = (csrfToken: string) => fetch(
+    `${API_BASE_URL}/intelligence/satellite/solar-potential/scans`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'X-SV360-CSRF-Token': csrfToken },
+    },
+  )
+  let response = await startRequest(await ensureAnalysisSession())
+  if (response.status === 401) {
+    response = await startRequest(await ensureAnalysisSession(true))
+  }
+  return batchResponse<SolarPotentialScan>(response)
+}
+
+export async function fetchSolarPotentialScan(
+  scanId: string,
+  signal: AbortSignal,
+): Promise<SolarPotentialScan> {
+  const response = await fetch(
+    `${API_BASE_URL}/intelligence/satellite/solar-potential/scans/${encodeURIComponent(scanId)}`,
+    { credentials: 'include', signal },
+  )
+  return batchResponse<SolarPotentialScan>(response)
 }
 
 function isRoadCollection(value: unknown): value is RoadCollection {

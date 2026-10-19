@@ -149,17 +149,6 @@ export default function BuildingAreaBatch({ onRunChange }: BuildingAreaBatchProp
       {error && <p className="building-area-batch__error" role="alert">{error}</p>}
       {progress && (
         <div className="building-area-batch__progress" aria-live="polite">
-          <div className="building-area-batch__runline">
-            <strong>Run {progress.run_id}</strong>
-            <span className={`building-area-batch__status is-${progress.status.replaceAll('_', '-')}`}>
-              {progress.status.replaceAll('_', ' ')}
-            </span>
-            <span>
-              {progress.completed_viewpoints.toLocaleString()} / {progress.total_viewpoints.toLocaleString()} views
-              {' · '}{progress.failed_viewpoints.toLocaleString()} failed
-              {' · '}{progress.pending_viewpoints.toLocaleString()} pending
-            </span>
-          </div>
           <div
             className="building-area-batch__progress-track"
             role="progressbar"

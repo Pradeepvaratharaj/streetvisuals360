@@ -10,11 +10,13 @@ from routers.intelligence import router as intelligence_router
 from routers.locations import router as locations_router
 from routers.parcels import router as parcels_router
 from routers.roads import router as roads_router
+from routers.solar_potential import router as solar_potential_router
 from routers.streetview import router as streetview_router
 from routers.study_area import router as study_area_router
 from database import close_database_pool, open_database_pool
 from services.ai_observation_service import ensure_ai_observation_schema
 from services.location_resolution_service import ensure_location_resolution_schema
+from services.solar_potential_storage import ensure_solar_potential_schema
 from services.streetview_service import ensure_streetview_schema
 
 
@@ -24,6 +26,7 @@ async def lifespan(_: FastAPI):
     ensure_location_resolution_schema()
     ensure_streetview_schema()
     ensure_ai_observation_schema()
+    ensure_solar_potential_schema()
     yield
     close_database_pool()
 
@@ -47,6 +50,7 @@ app.include_router(locations_router)
 app.include_router(parcels_router)
 app.include_router(study_area_router)
 app.include_router(roads_router)
+app.include_router(solar_potential_router)
 app.include_router(streetview_router)
 
 

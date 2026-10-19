@@ -12,6 +12,7 @@ import { detectionFocusPov, detectionView } from '../services/detectionProjectio
 import {
   checkClickedStreetView,
   fetchRoad,
+  fetchSolarPotentialScan,
   fetchUrbanAssetCounts,
   fetchUrbanAssetObservation,
   fetchUrbanAssetObservations,
@@ -25,6 +26,7 @@ import {
   retryBuildingStreetBatch,
   startUrbanAssetStreetBatch,
   startBuildingStreetBatch,
+  startSolarPotentialScan,
   BatchAnalysisApiError,
   type CurrentLocationContext,
   type BuildingObservation,
@@ -45,6 +47,7 @@ import {
   type ClickedStreetViewResult,
   type RoadFeature,
   type RoadSummary,
+  type SolarPotentialScan,
 } from '../services/api'
 import type { IntelligenceMapCallbacks, MapFocusTarget } from '../types/intelligence'
 import {
@@ -161,6 +164,11 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [buildingRefreshRevision, setBuildingRefreshRevision] = useState(0)
   const [inventoryRefreshRevision, setInventoryRefreshRevision] = useState(0)
   const [activeIntelligenceModule, setActiveIntelligenceModule] = useState<IntelligenceMapModule>('urban')
+  const [solarPotentialSelected, setSolarPotentialSelected] = useState(false)
+  const [solarScan, setSolarScan] = useState<SolarPotentialScan | null>(null)
+  const [solarScanError, setSolarScanError] = useState('')
+  const [solarScanStarting, setSolarScanStarting] = useState(false)
+  const solarScanStartPendingRef = useRef(false)
   const [reportDialogOpen, setReportDialogOpen] = useState(false)
   const [reportDownloading, setReportDownloading] = useState(false)
   const [reportError, setReportError] = useState('')
@@ -193,6 +201,73 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     ),
     [displayedBuildingObservations, selectedBuildingCharacteristic],
   )
+  const solarPotentialBuildings = solarScan?.status === 'completed'
+    ? solarScan.buildings
+    : []
+
+  const handlePrimaryModuleChange = useCallback((module: IntelligenceMapModule) => {
+    setActiveIntelligenceModule(module)
+    if (module !== 'satellite') setSolarPotentialSelected(false)
+  }, [])
+
+  const handleSolarPotentialChange = useCallback((selected: boolean) => {
+    setSolarPotentialSelected(selected)
+    if (!selected) return
+    if (solarScan?.status === 'completed'
+      || solarScanStartPendingRef.current
+      || (solarScan && ['queued', 'loading_footprints', 'running'].includes(solarScan.status))) {
+      return
+    }
+
+    solarScanStartPendingRef.current = true
+    setSolarScanError('')
+    setSolarScanStarting(true)
+    void startSolarPotentialScan()
+      .then((scan) => setSolarScan(scan))
+      .catch((error: unknown) => {
+        setSolarScanError(error instanceof Error
+          ? error.message
+          : 'Solar Potential scan could not be started.')
+      })
+      .finally(() => {
+        solarScanStartPendingRef.current = false
+        setSolarScanStarting(false)
+      })
+  }, [solarScan])
+
+  useEffect(() => {
+    const scanId = solarScan?.scan_id
+    const scanStatus = solarScan?.status
+    if (!scanId || !scanStatus || !['queued', 'loading_footprints', 'running'].includes(scanStatus)) {
+      return
+    }
+    let active = true
+    let timeoutId: number
+    const abortController = new AbortController()
+    const poll = async () => {
+      try {
+        const progress = await fetchSolarPotentialScan(scanId, abortController.signal)
+        if (!active) return
+        setSolarScan(progress)
+        if (['queued', 'loading_footprints', 'running'].includes(progress.status)) {
+          timeoutId = window.setTimeout(() => void poll(), 1500)
+        }
+      } catch (error) {
+        if (!active) return
+        setSolarScan((current) => current ? {
+          ...current,
+          status: 'failed',
+          error: error instanceof Error ? error.message : 'Solar scan progress could not be loaded.',
+        } : current)
+      }
+    }
+    timeoutId = window.setTimeout(() => void poll(), 0)
+    return () => {
+      active = false
+      window.clearTimeout(timeoutId)
+      abortController.abort()
+    }
+  }, [solarScan?.scan_id, solarScan?.status])
 
   const handleBuildingAreaRunChange = useCallback((
     runId: number | null,
@@ -1207,6 +1282,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
 
       <div className="workspace-grid">
         <GoogleStudyAreaMap
+          activeModule={activeIntelligenceModule}
           currentStreetViewPosition={streetViewPosition}
           dataRevision={selectionRevision}
           focusTarget={mapFocusTarget}
@@ -1220,6 +1296,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
               matchesBuildingCharacteristic(observation, selectedBuildingCharacteristic)
             ))
             : []}
+          solarPotentialVisible={solarPotentialSelected}
+          solarPotentialBuildings={solarPotentialBuildings}
           buildingFloorColorMode={
             activeIntelligenceModule === 'property'
             && selectedBuildingCharacteristic === 'floors'
@@ -1313,7 +1391,12 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           mapCallbacks={mapCallbacks}
           onObservationsChange={setResultObservations}
           onUrbanQueryResults={setUrbanQueryObservations}
-          onPrimaryModuleChange={setActiveIntelligenceModule}
+          onPrimaryModuleChange={handlePrimaryModuleChange}
+          solarPotentialSelected={solarPotentialSelected}
+          solarScan={solarScan}
+          solarScanError={solarScanError}
+          solarScanStarting={solarScanStarting}
+          onSolarPotentialChange={handleSolarPotentialChange}
           onAnalyzeCurrentLocation={handleAnalyzeCurrentLocation}
           onRetryAssetBatch={handleRetryAssetBatch}
           onStartAssetBatch={handleStartAssetBatch}
