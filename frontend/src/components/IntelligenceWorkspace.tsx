@@ -1100,7 +1100,6 @@ function PropertyModule({
           <header>
             <div>
               <h3 id="building-review-groups-title">Do Analysis results by property</h3>
-              <p>Counts are based on saved sightings. Select a property to filter the list and map; categories may overlap.</p>
             </div>
             {selectedCharacteristic && (
               <button onClick={() => selectCharacteristic(selectedCharacteristic)} type="button">
@@ -1166,18 +1165,18 @@ function PropertyModule({
               </button>
             </div>
           )}
-          {areaRunId != null && areaObservationState !== 'ready' && (
+          {areaObservationState !== 'ready' && (
             <p className="building-area-observation-status" role={areaObservationState === 'error' ? 'alert' : 'status'}>
               {areaObservationState === 'loading'
-                ? `Loading study-area building sightings for run ${areaRunId}…`
+                ? 'Loading saved study-area building sightings…'
                 : 'Study-area building sightings could not be loaded.'}
             </p>
           )}
           {observationState === 'error' && (
             <p role="alert">Building observations could not be loaded.</p>
           )}
-          {observationState === 'ready'
-            && (areaRunId == null || areaObservationState === 'ready')
+          {(observationState === 'ready' || observationState === 'idle')
+            && areaObservationState === 'ready'
             && filteredObservations.length === 0 && (
               <p>
                 {observations.length > 0
@@ -1555,15 +1554,6 @@ function IntelligenceWorkspace({
       </div>
       <div className="primary-module-grid" aria-label="Primary intelligence module">
         <button
-          aria-pressed={primaryModule === 'urban'}
-          className={primaryModule === 'urban' ? 'is-active' : ''}
-          onClick={() => selectModule('urban')}
-          type="button"
-        >
-          <span><VisualIcon kind="urban" /></span>
-          <div><strong>Urban Intelligence</strong><small>Street assets and infrastructure analysis</small></div>
-        </button>
-        <button
           aria-pressed={primaryModule === 'property'}
           className={primaryModule === 'property' ? 'is-active' : ''}
           onClick={() => selectModule('property')}
@@ -1571,6 +1561,15 @@ function IntelligenceWorkspace({
         >
           <span><VisualIcon kind="property" /></span>
           <div><strong>Building &amp; Property</strong><small>Building characteristics and property intelligence</small></div>
+        </button>
+        <button
+          aria-pressed={primaryModule === 'urban'}
+          className={primaryModule === 'urban' ? 'is-active' : ''}
+          onClick={() => selectModule('urban')}
+          type="button"
+        >
+          <span><VisualIcon kind="urban" /></span>
+          <div><strong>Urban Intelligence</strong><small>Street assets and infrastructure analysis</small></div>
         </button>
         <button
           aria-pressed={primaryModule === 'satellite'}
@@ -1583,7 +1582,7 @@ function IntelligenceWorkspace({
         </button>
       </div>
 
-      <div className="intelligence-workspace__scroll simplified-workspace-scroll">
+      <div className={`intelligence-workspace__scroll simplified-workspace-scroll${primaryModule === 'property' ? ' property-workspace-scroll' : ''}`}>
         {primaryModule === 'urban' ? (
           <UrbanModule
             analysisAddress={analysisAddress}

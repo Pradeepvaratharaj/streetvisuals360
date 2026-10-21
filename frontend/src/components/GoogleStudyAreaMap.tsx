@@ -361,52 +361,78 @@ function GoogleStudyAreaMap({
     }))
   }, [resultObservations])
 
+  const onInventorySelectRef = useRef(onInventoryObservationSelect)
+  useEffect(() => {
+    onInventorySelectRef.current = onInventoryObservationSelect
+  }, [onInventoryObservationSelect])
+  const inventoryMarkerIndexRef = useRef(new Map<number, { marker: google.maps.Marker; position: google.maps.LatLngLiteral }>())
+  const selectedInventoryRef = useRef(selectedInventoryObservationId)
+  const inventoryScaleRef = useRef({ normal: 3, selected: 5 })
+
+  const applyInventoryMarkerStyle = (marker: google.maps.Marker, selected: boolean) => {
+    const { normal, selected: selectedScale } = inventoryScaleRef.current
+    marker.setZIndex(selected ? 15 : 12)
+    marker.setIcon({
+      path: google.maps.SymbolPath.CIRCLE,
+      fillColor: '#0f766e',
+      fillOpacity: 0.92,
+      strokeColor: selected ? '#f59e0b' : '#ffffff',
+      strokeOpacity: 1,
+      strokeWeight: selected ? 3 : 1,
+      scale: selected ? selectedScale : normal,
+    })
+  }
+
+  // Markers are rebuilt only when the data or map changes, never on selection.
   useEffect(() => {
     inventoryMarkersRef.current.forEach((marker) => {
       google.maps.event.clearInstanceListeners(marker)
       marker.setMap(null)
     })
     inventoryMarkersRef.current = []
+    inventoryMarkerIndexRef.current = new Map()
     const map = mapRef.current
     if (!map || mapState !== 'ready') return
+    inventoryScaleRef.current = resolvedStreet ? { normal: 4.5, selected: 6 } : { normal: 3, selected: 5 }
 
     inventoryObservations.forEach((observation) => {
       if (inventoryModelProvider !== 'all' && observation.model.provider !== inventoryModelProvider) return
       const assetPosition = pointLocation(observation.asset_location)
       const observationPosition = assetPosition ?? pointLocation(observation.observation_location)
       if (!observationPosition) return
-      const selected = observation.observation_id === selectedInventoryObservationId
       const observationMarker = new google.maps.Marker({
         map,
         position: observationPosition,
         title: `${observation.asset_type.replaceAll('_', ' ')} — ${assetPosition ? 'verified asset location' : 'camera sighting location'} — observation ${observation.observation_id}`,
-        zIndex: selected ? 15 : 12,
-        icon: {
-          path: google.maps.SymbolPath.CIRCLE,
-          fillColor: '#0f766e',
-          fillOpacity: 0.92,
-          strokeColor: selected ? '#f59e0b' : '#ffffff',
-          strokeOpacity: 1,
-          strokeWeight: selected ? 3 : 1,
-          scale: resolvedStreet ? (selected ? 6 : 4.5) : (selected ? 5 : 3),
-        },
+        optimized: true,
       })
+      applyInventoryMarkerStyle(observationMarker, observation.observation_id === selectedInventoryRef.current)
       observationMarker.addListener('click', () => {
-        onInventoryObservationSelect?.(observation.observation_id)
+        onInventorySelectRef.current?.(observation.observation_id)
         map.panTo(observationPosition)
       })
-      if (selected) map.panTo(observationPosition)
       inventoryMarkersRef.current.push(observationMarker)
-
+      inventoryMarkerIndexRef.current.set(observation.observation_id, { marker: observationMarker, position: observationPosition })
     })
-  }, [
-    inventoryObservations,
-    inventoryModelProvider,
-    mapState,
-    onInventoryObservationSelect,
-    resolvedStreet,
-    selectedInventoryObservationId,
-  ])
+  }, [inventoryObservations, inventoryModelProvider, mapState, resolvedStreet])
+
+  // Selection only restyles the previous and next marker.
+  useEffect(() => {
+    const previousId = selectedInventoryRef.current
+    selectedInventoryRef.current = selectedInventoryObservationId
+    const index = inventoryMarkerIndexRef.current
+    if (previousId != null && previousId !== selectedInventoryObservationId) {
+      const previous = index.get(previousId)
+      if (previous) applyInventoryMarkerStyle(previous.marker, false)
+    }
+    if (selectedInventoryObservationId != null) {
+      const current = index.get(selectedInventoryObservationId)
+      if (current) {
+        applyInventoryMarkerStyle(current.marker, true)
+        mapRef.current?.panTo(current.position)
+      }
+    }
+  }, [selectedInventoryObservationId])
 
   useEffect(() => {
     buildingMarkersRef.current.forEach((marker) => {
@@ -467,7 +493,7 @@ function GoogleStudyAreaMap({
           strokeColor: selected ? (floorColor ?? '#f59e0b') : '#ffffff',
           strokeOpacity: 1,
           strokeWeight: selected ? 3 : 1.5,
-          scale: selected ? 8 : 5,
+          scale: selected ? 6 : 3,
         },
       })
       marker.addListener('click', () => {
@@ -487,6 +513,24 @@ function GoogleStudyAreaMap({
     selectedBuildingObservationId,
     buildingFloorColorMode,
   ])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || mapState !== 'ready' || buildingMarkersRef.current.length === 0) return
+
+    const positions = buildingMarkersRef.current
+      .map((marker) => marker.getPosition())
+      .filter((position): position is google.maps.LatLng => position !== null)
+    if (positions.length === 0) return
+    if (positions.length === 1) {
+      map.panTo(positions[0])
+      return
+    }
+
+    const bounds = new google.maps.LatLngBounds()
+    positions.forEach((position) => bounds.extend(position))
+    map.fitBounds(bounds, 72)
+  }, [buildingObservations, mapState])
 
   useEffect(() => {
     const clearSolarMarkers = () => {
@@ -890,6 +934,7 @@ function GoogleStudyAreaMap({
           </label>
         </div>
 
+        {activeModule !== 'property' && (
         <div className="map-model-control" aria-label="Detection model results">
           <strong>Inventory model</strong>
           <label>
@@ -920,6 +965,7 @@ function GoogleStudyAreaMap({
             Nova Lite
           </label>
         </div>
+        )}
 
         {mapState !== 'ready' && (
           <div className={`map-state map-state--${mapState}`} role="status">

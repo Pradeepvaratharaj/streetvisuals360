@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { detectionView, projectDetection } from '../services/detectionProjection'
-import type { BuildingObservation, UrbanAssetInventoryDetail } from '../services/api'
+import type { BuildingObservation, UrbanAssetInventoryItem } from '../services/api'
 import {
   buildingSightingIdentifier,
   buildingUseCode,
@@ -9,7 +9,7 @@ import {
 
 export default function StreetViewDetectionOverlay({ panorama, detail, selected = false }: {
   panorama: google.maps.StreetViewPanorama | null
-  detail: UrbanAssetInventoryDetail | BuildingObservation
+  detail: UrbanAssetInventoryItem | BuildingObservation
   selected?: boolean
 }) {
   const host = useRef<HTMLDivElement>(null)

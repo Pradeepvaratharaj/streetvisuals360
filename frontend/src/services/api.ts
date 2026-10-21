@@ -1,21 +1,39 @@
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000'
 let analysisCsrfToken: string | null = null
+let analysisSessionRequest: Promise<string> | null = null
 
 async function ensureAnalysisSession(forceRenewal = false): Promise<string> {
-  if (forceRenewal) analysisCsrfToken = null
+  if (forceRenewal) {
+    analysisCsrfToken = null
+    analysisSessionRequest = null
+  }
   if (analysisCsrfToken) return analysisCsrfToken
-  const response = await fetch(`${API_BASE_URL}/auth/analysis/session`, {
-    method: 'POST',
-    credentials: 'include',
-  })
-  const session = await batchResponse<{
-    authenticated: true
-    csrf_token: string
-    expires_at: number
-    user_id: string
-  }>(response)
-  analysisCsrfToken = session.csrf_token
-  return session.csrf_token
+  if (!analysisSessionRequest) {
+    const request = (async () => {
+      const response = await fetch(`${API_BASE_URL}/auth/analysis/session`, {
+        method: 'POST',
+        credentials: 'include',
+      })
+      const session = await batchResponse<{
+        authenticated: true
+        csrf_token: string
+        expires_at: number
+        user_id: string
+      }>(response)
+      analysisCsrfToken = session.csrf_token
+      return session.csrf_token
+    })()
+    analysisSessionRequest = request
+    void request.then(
+      () => {
+        if (analysisSessionRequest === request) analysisSessionRequest = null
+      },
+      () => {
+        if (analysisSessionRequest === request) analysisSessionRequest = null
+      },
+    )
+  }
+  return analysisSessionRequest
 }
 
 export type StudyAreaProperties = {
@@ -585,6 +603,7 @@ export type UrbanAssetInventoryFilters = {
   reviewStatus?: SavedObservationReviewStatus
   limit?: number
   offset?: number
+  includeTotal?: boolean
 }
 
 export type UrbanAssetBatchStatus =
@@ -971,6 +990,7 @@ function urbanAssetInventoryQuery(
   if (filters.reviewStatus) query.set('review_status', filters.reviewStatus)
   if (filters.limit != null) query.set('limit', String(filters.limit))
   if (filters.offset != null) query.set('offset', String(filters.offset))
+  if (filters.includeTotal === false) query.set('include_total', 'false')
   const value = query.toString()
   return value ? `?${value}` : ''
 }
@@ -1126,6 +1146,22 @@ export async function fetchBuildingObservations(
   })
   const response = await fetch(
     `${API_BASE_URL}/intelligence/buildings/observations?${query.toString()}`,
+    { credentials: 'include', signal },
+  )
+  return batchResponse<BuildingObservationList>(response)
+}
+
+export async function fetchStudyAreaBuildingObservations(
+  signal?: AbortSignal,
+  offset = 0,
+): Promise<BuildingObservationList> {
+  await ensureAnalysisSession()
+  const query = new URLSearchParams({
+    limit: '1000',
+    offset: String(offset),
+  })
+  const response = await fetch(
+    `${API_BASE_URL}/intelligence/buildings/observations/study-area?${query.toString()}`,
     { credentials: 'include', signal },
   )
   return batchResponse<BuildingObservationList>(response)

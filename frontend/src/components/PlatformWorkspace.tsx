@@ -18,7 +18,7 @@ import {
   fetchUrbanAssetObservations,
   fetchUrbanAssetStreetBatch,
   fetchBuildingObservations,
-  fetchBuildingAreaObservations,
+  fetchStudyAreaBuildingObservations,
   fetchBuildingStreetBatch,
   prepareResolvedStreet,
   resolveStreetPlace,
@@ -63,7 +63,6 @@ import {
   buildingPanoramaKey,
   deduplicateBuildingSightings,
   filterBuildingObservations,
-  matchesBuildingCharacteristic,
   scopeBuildingObservationsToStreet,
 } from '../utils/buildingSightings'
 
@@ -139,6 +138,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [inventoryError, setInventoryError] = useState('')
   const [selectedInventoryObservationId, setSelectedInventoryObservationId] = useState<number | null>(null)
   const [inventoryDetail, setInventoryDetail] = useState<UrbanAssetInventoryDetail | null>(null)
+  const [inventoryFocusItem, setInventoryFocusItem] = useState<UrbanAssetInventoryItem | null>(null)
+  const inventoryItemsRef = useRef<UrbanAssetInventoryItem[]>([])
   const [inventoryDetailState, setInventoryDetailState] = useState<InventoryLoadState>('idle')
   const [inventoryEvidenceNotice, setInventoryEvidenceNotice] = useState('')
   const [inventoryStreetViewEvidence, setInventoryStreetViewEvidence] = useState<InventoryStreetViewEvidence | null>(null)
@@ -674,11 +675,13 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
             : Promise.resolve(null),
         ])
         const allObservations = [...(observations?.observations ?? [])]
-        while (observations && allObservations.length < observations.total) {
-          if (abortController.signal.aborted) return
-          const page = await fetchUrbanAssetObservations({ ...(inventoryCategory ? { assetType: inventoryCategory } : {}), ...(inventoryModelProvider === 'all' ? {} : { modelProvider: inventoryModelProvider }), streetId, roadIds, limit: 1000, offset: allObservations.length }, abortController.signal)
-          if (!page.observations.length) break
-          allObservations.push(...page.observations)
+        if (observations && observations.total > allObservations.length) {
+          // Fetch the remaining pages concurrently instead of one after another.
+          const pageSize = 1000
+          const offsets: number[] = []
+          for (let offset = allObservations.length; offset < observations.total; offset += pageSize) offsets.push(offset)
+          const pages = await Promise.all(offsets.map((offset) => fetchUrbanAssetObservations({ ...(inventoryCategory ? { assetType: inventoryCategory } : {}), ...(inventoryModelProvider === 'all' ? {} : { modelProvider: inventoryModelProvider }), streetId, roadIds, limit: pageSize, offset, includeTotal: false }, abortController.signal)))
+          for (const page of pages) allObservations.push(...page.observations)
         }
         if (abortController.signal.aborted) return
         setInventoryCountsByModel({
@@ -766,8 +769,6 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   }, [buildingAreaRun.status])
 
   useEffect(() => {
-    if (buildingAreaRunId == null) return
-    const runId = buildingAreaRunId
     const abortController = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     let loading = false
@@ -776,8 +777,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       if (loading || abortController.signal.aborted) return
       loading = true
       try {
-        let page = await fetchBuildingAreaObservations(
-          runId,
+        let page = await fetchStudyAreaBuildingObservations(
           abortController.signal,
           loadedCount,
         )
@@ -798,8 +798,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           loadedCount += observationsToAppend.length
           total = page.total
           if (loadedCount >= total) break
-          page = await fetchBuildingAreaObservations(
-            runId,
+          page = await fetchStudyAreaBuildingObservations(
             abortController.signal,
             loadedCount,
           )
@@ -895,6 +894,11 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     }
   }, [buildingBatch])
 
+  const inventoryDetailDisplayItems = urbanQueryObservations ?? inventoryObservations
+  useEffect(() => {
+    inventoryItemsRef.current = inventoryDetailDisplayItems
+  }, [inventoryDetailDisplayItems])
+
   useEffect(() => {
     if (selectedInventoryObservationId == null) return
     const abortController = new AbortController()
@@ -903,6 +907,36 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       setInventoryDetailState('loading')
       setInventoryDetail(null)
       setInventoryEvidenceNotice('')
+      // Open Street View immediately from the already-loaded list item, as buildings do.
+      const listItem = inventoryItemsRef.current.find(
+        (item) => item.observation_id === selectedInventoryObservationId,
+      ) ?? null
+      const listPanorama = listItem?.panorama
+      const listLocation = listItem
+        ? inventoryPointLocation(listPanorama?.camera_location ?? null)
+          ?? inventoryPointLocation(listItem.observation_location)
+        : null
+      let openedFromListItem = false
+      if (listItem && listPanorama?.panorama_id && listLocation) {
+        const listDetection = detectionView(listItem)
+        const listFocus = listDetection ? detectionFocusPov(listDetection) : null
+        setInventoryFocusItem(listItem)
+        setInventoryStreetViewEvidence({
+          result: {
+            availability: 'available',
+            panorama_id: listPanorama.panorama_id,
+            imagery_date: null,
+          },
+          location: listLocation,
+          heading: listFocus?.heading ?? listPanorama.heading,
+          pitch: listFocus?.pitch ?? listPanorama.pitch,
+        })
+        setStreetViewSelectionSource('inventory')
+        setStreetViewPosition(listLocation)
+        setStreetViewCheckPending(false)
+        setStreetViewVisible(true)
+        openedFromListItem = true
+      }
       try {
         const detail = await fetchUrbanAssetObservation(
           selectedInventoryObservationId,
@@ -911,6 +945,10 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
         if (abortController.signal.aborted) return
         setInventoryDetail(detail)
         setInventoryDetailState('ready')
+        if (openedFromListItem) {
+          setInventoryEvidenceNotice('Saved Street View evidence opened in the interactive viewer.')
+          return
+        }
         const panorama = detail.panorama
         const detection = detectionView(detail)
         const focus = detection ? detectionFocusPov(detection) : null
@@ -1292,9 +1330,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
             urbanQueryObservations !== null,
           ) ? (urbanQueryObservations ?? inventoryObservations) : []}
           buildingObservations={activeIntelligenceModule === 'property'
-            ? displayedBuildingObservations.filter((observation) => (
-              matchesBuildingCharacteristic(observation, selectedBuildingCharacteristic)
-            ))
+            ? mapBuildingObservations
             : []}
           solarPotentialVisible={solarPotentialSelected}
           solarPotentialBuildings={solarPotentialBuildings}
@@ -1325,7 +1361,10 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           streetViewPanel={streetViewVisible ? (
             <StreetViewPanel
               buildingObservations={mapBuildingObservations}
-              detection={inventoryStreetViewEvidence ? inventoryDetail : null}
+              detection={inventoryStreetViewEvidence
+                ? (inventoryDetail
+                  ?? (inventoryFocusItem?.observation_id === selectedInventoryObservationId ? inventoryFocusItem : null))
+                : null}
               initialHeading={inventoryStreetViewEvidence?.heading}
               initialPitch={inventoryStreetViewEvidence?.pitch}
               loading={streetViewCheckPending}

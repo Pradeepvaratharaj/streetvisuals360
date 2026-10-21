@@ -3,7 +3,7 @@ import type {
   BuildingObservation,
   ClickedStreetViewResult,
   RoadFeature,
-  UrbanAssetInventoryDetail,
+  UrbanAssetInventoryItem,
 } from '../services/api'
 import StreetViewDetectionOverlay from './StreetViewDetectionOverlay'
 import { detectionFocusPov, detectionView } from '../services/detectionProjection'
@@ -29,7 +29,7 @@ type StreetViewPanelProps = {
   loading: boolean
   initialHeading?: number | null
   initialPitch?: number | null
-  detection?: UrbanAssetInventoryDetail | null
+  detection?: UrbanAssetInventoryItem | null
   buildingObservations?: BuildingObservation[]
   selectedBuildingObservationId?: number | null
   onPositionChange?: (location: RoadClickLocation) => void

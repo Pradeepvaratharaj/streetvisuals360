@@ -397,6 +397,18 @@ _INVENTORY_FROM_SQL = """
 """
 
 
+def _slim_inventory_from_sql(*, model_provider: str | None, verified_unique: bool) -> str:
+    # Counting only needs the joins that the filters actually reference.
+    sql = """
+    FROM ai_observations AS observation
+    JOIN urban_observations AS urban
+      ON urban.observation_id = observation.observation_id
+"""
+    if model_provider is not None:
+        sql += "    JOIN ai_models AS model ON model.model_id = observation.model_id\n"
+    return sql
+
+
 _PRIMARY_PANORAMA_SQL = """
     LEFT JOIN LATERAL (
         SELECT evidence.evidence_id,
@@ -453,6 +465,7 @@ def list_urban_asset_observations(
     limit: int = 200,
     offset: int = 0,
     verified_unique: bool = False,
+    include_total: bool = True,
 ) -> dict:
     where_sql, parameters = _inventory_filter_sql(
         asset_type=asset_type,
@@ -475,11 +488,16 @@ def list_urban_asset_observations(
     order_sql = "observation.canonical_object_id, observation.confidence DESC," if verified_unique else ""
     with get_database_connection() as connection:
         with connection.cursor() as cursor:
-            cursor.execute(
-                f"SELECT {count_sql} {_INVENTORY_FROM_SQL} WHERE {where_sql}",
-                parameters,
-            )
-            total = int(cursor.fetchone()[0])
+            if include_total:
+                cursor.execute(
+                    f"SELECT {count_sql} "
+                    f"{_slim_inventory_from_sql(model_provider=model_provider, verified_unique=verified_unique)} "
+                    f"WHERE {where_sql}",
+                    parameters,
+                )
+                total = int(cursor.fetchone()[0])
+            else:
+                total = 0
             cursor.execute(
                 f"""
                 SELECT {distinct_sql} observation.observation_id,
@@ -578,7 +596,8 @@ def count_urban_asset_observations(
             cursor.execute(
                 f"""
                 SELECT urban.asset_type, {count_sql}
-                {_INVENTORY_FROM_SQL}
+                {_slim_inventory_from_sql(model_provider=model_provider, verified_unique=verified_unique)}
+                {"LEFT JOIN canonical_objects AS canonical ON canonical.canonical_object_id = observation.canonical_object_id" if verified_unique else ""}
                 WHERE {where_sql}
                 GROUP BY urban.asset_type
                 """,
@@ -711,12 +730,19 @@ def list_building_observations(
     *,
     run_id: int | None = None,
     area_run_id: int | None = None,
+    study_area: bool = False,
     limit: int = 500,
     offset: int = 0,
 ) -> dict:
-    if area_run_id is not None and (street_id is not None or run_id is not None):
-        raise ValueError("area_run_id cannot be combined with street_id or run_id")
-    if street_id is None and area_run_id is None:
+    if area_run_id is not None and (
+        street_id is not None or run_id is not None or study_area
+    ):
+        raise ValueError(
+            "area_run_id cannot be combined with street_id, run_id, or study_area"
+        )
+    if study_area and (street_id is not None or run_id is not None):
+        raise ValueError("study_area cannot be combined with street_id or run_id")
+    if street_id is None and area_run_id is None and not study_area:
         raise ValueError("street_id or area_run_id is required")
     if street_id is not None and not street_id.strip():
         raise ValueError("street_id cannot be empty")
@@ -751,6 +777,14 @@ def list_building_observations(
                )"""
         )
         parameters.extend((area_run_id, area_run_id))
+    elif study_area:
+        clauses.append(
+            """EXISTS (
+                   SELECT 1 FROM study_areas AS area
+                   WHERE area.data_source = 'FARMWISEAI_PROVIDED'
+                     AND ST_Covers(area.geometry, observation.geom)
+               )"""
+        )
     else:
         clauses.append("observation.street_id = %s")
         parameters.append(street_id)

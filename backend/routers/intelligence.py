@@ -237,6 +237,31 @@ def building_observations(
 
 
 @router.get(
+    "/buildings/observations/study-area",
+    tags=["building-intelligence"],
+)
+def study_area_building_observations(
+    request: Request,
+    limit: int = Query(default=500, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
+):
+    require_analysis_session(request)
+    try:
+        return list_building_observations(
+            study_area=True,
+            limit=limit,
+            offset=offset,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except (psycopg.Error, OSError) as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Study-area building observations are unavailable",
+        ) from error
+
+
+@router.get(
     "/buildings/area-runs/{run_id}/observations",
     tags=["building-intelligence"],
 )
@@ -562,9 +587,11 @@ def urban_asset_observations(
     review_status: ReviewStatus | None = Query(default=None),
     limit: int = Query(default=200, ge=1, le=1000),
     offset: int = Query(default=0, ge=0),
+    include_total: bool = Query(default=True),
 ):
     try:
         return list_urban_asset_observations(
+            include_total=include_total,
             verified_unique=verified_unique,
             asset_type=asset_type,
             model_provider=model_provider,

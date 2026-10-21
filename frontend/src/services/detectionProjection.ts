@@ -1,4 +1,4 @@
-import type { BuildingObservation, UrbanAssetInventoryDetail } from './api'
+import type { BuildingObservation, UrbanAssetInventoryItem } from './api'
 
 export type DetectionView = {
   panoramaId: string; heading: number; pitch: number; fov: number
@@ -8,7 +8,7 @@ export type DetectionView = {
 export type DetectionFocusPov = { heading: number; pitch: number }
 
 export function detectionView(
-  detail: UrbanAssetInventoryDetail | BuildingObservation | null,
+  detail: UrbanAssetInventoryItem | BuildingObservation | null,
 ): DetectionView | null {
   const p = detail?.panorama
   const b = p?.bounding_region

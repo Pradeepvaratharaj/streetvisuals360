@@ -3219,6 +3219,10 @@
   container-type: inline-size;
 }
 
+.simplified-workspace-scroll.property-workspace-scroll {
+  padding-top: 6px;
+}
+
 .domain-intro {
   margin-bottom: 15px;
 }
@@ -3794,7 +3798,15 @@
 }
 
 .building-characteristics {
-  margin-top: 18px;
+  margin-top: 4px;
+}
+
+.property-workspace-scroll .building-characteristics {
+  margin-top: 0;
+}
+
+.property-workspace-scroll .building-characteristics .visual-card-grid {
+  margin-top: 4px;
 }
 
 .building-analysis-intro,
@@ -3816,7 +3828,7 @@
 .building-area-batch > header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 10px;
 }
 
@@ -3989,29 +4001,24 @@
 }
 
 .building-review-dashboard .building-area-batch {
-  gap: 5px;
-  margin-top: 2px;
+  gap: 8px;
+  margin-top: 6px;
   border-top: 0;
   padding-top: 0;
 }
 
 .building-review-dashboard .building-area-batch > header {
-  align-items: center;
-}
-
-.building-review-dashboard .building-area-batch h3 {
-  font-size: 0.62rem;
-}
-
-.building-review-dashboard .building-area-batch > header p {
-  font-size: 0.52rem;
+  display: block;
 }
 
 .building-review-dashboard .building-area-batch > header button {
-  flex: 0 0 auto;
-  padding: 7px 10px;
+  display: block;
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 8px;
   color: #fff;
   background: #176b52;
+  text-align: center;
   white-space: nowrap;
 }
 
@@ -4367,18 +4374,13 @@
 }
 
 .building-characteristics .compact-five-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
 }
 
 .building-characteristics .compact-five-grid button {
-  flex: 1 1 calc(20% - 4px);
   min-width: 0;
-}
-
-.building-characteristics .compact-five-grid button:nth-child(n + 6) {
-  flex-basis: calc(25% - 4px);
 }
 
 .building-observation-card__review {
@@ -5010,9 +5012,8 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .building-characteristics .compact-five-grid button,
-  .building-characteristics .compact-five-grid button:nth-child(n + 6) {
-    flex-basis: calc(50% - 4px);
+  .building-characteristics .compact-five-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
 
@@ -5028,9 +5029,8 @@
     grid-template-columns: 1fr;
   }
 
-  .building-characteristics .compact-five-grid button,
-  .building-characteristics .compact-five-grid button:nth-child(n + 6) {
-    flex-basis: 100%;
+  .building-characteristics .compact-five-grid {
+    grid-template-columns: 1fr;
   }
 }
 

@@ -91,6 +91,39 @@ class BuildingObservationQueryTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cannot be combined"):
             list_building_observations(area_run_id=534, run_id=529)
 
+    def test_study_area_observations_use_the_official_boundary(self):
+        cursor = _EmptyCursor()
+
+        @contextmanager
+        def connection():
+            yield _EmptyConnection(cursor)
+
+        with patch(
+            "services.ai_observation_service.get_database_connection",
+            connection,
+        ):
+            result = list_building_observations(study_area=True)
+
+        self.assertEqual(result["total"], 0)
+        self.assertEqual(result["observations"], [])
+        self.assertEqual(len(cursor.queries), 2)
+        for query, parameters in cursor.queries:
+            self.assertIn(
+                "ST_Covers(area.geometry, observation.geom)",
+                query,
+            )
+            self.assertIn("FARMWISEAI_PROVIDED", query)
+            self.assertNotIn("observation.street_id = %s", query)
+        self.assertEqual(cursor.queries[0][1], [])
+        self.assertEqual(cursor.queries[1][1], [500, 0])
+
+    def test_study_area_scope_cannot_be_combined_with_street_or_run_filters(self):
+        with self.assertRaisesRegex(ValueError, "study_area cannot be combined"):
+            list_building_observations("street-1", study_area=True)
+
+        with self.assertRaisesRegex(ValueError, "study_area cannot be combined"):
+            list_building_observations(run_id=529, study_area=True)
+
 
 if __name__ == "__main__":
     unittest.main()

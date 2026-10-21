@@ -132,12 +132,8 @@ export default function BuildingAreaBatch({ onRunChange }: BuildingAreaBatchProp
   }
 
   return (
-    <section aria-labelledby="building-area-batch-title" className="building-area-batch">
+    <section aria-label="All-streets analysis" className="building-area-batch">
       <header>
-        <div>
-          <h3 id="building-area-batch-title">All-streets analysis</h3>
-          <p>Analyze eligible saved Street View imagery throughout the study area.</p>
-        </div>
         <button
           disabled={busy}
           onClick={handleRunAction}
