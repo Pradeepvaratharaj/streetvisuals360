@@ -1,12 +1,14 @@
 import psycopg
 from fastapi import APIRouter, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from services.road_service import (
     get_analysis_street_summary,
     get_logical_corridors_collection,
     get_nearby_parcels,
     get_road,
+    get_road_report_labels,
+    get_road_report_solar_counts,
     get_roads_collection,
     update_road_selection,
 )
@@ -20,6 +22,16 @@ router = APIRouter(prefix="/roads", tags=["roads"])
 
 class RoadSelectionUpdate(BaseModel):
     selected_for_analysis: bool
+
+
+class RoadReportSolarBuilding(BaseModel):
+    latitude: float
+    longitude: float
+
+
+class RoadReportDataRequest(BaseModel):
+    road_ids: list[int]
+    solar_buildings: list[RoadReportSolarBuilding] = Field(default_factory=list)
 
 
 def _unavailable(error: Exception) -> HTTPException:
@@ -62,6 +74,26 @@ def get_logical_corridors():
 def get_corridor_identity_records():
     try:
         return {"identities": list(get_corridor_identities().values())}
+    except (psycopg.Error, OSError, ValueError) as error:
+        raise _unavailable(error) from error
+
+
+@router.post("/report-data")
+def get_road_report_data_records(request: RoadReportDataRequest):
+    try:
+        return {
+            "labels": get_road_report_labels(request.road_ids),
+            "solar_counts": get_road_report_solar_counts(
+                request.road_ids,
+                [
+                    {
+                        "latitude": building.latitude,
+                        "longitude": building.longitude,
+                    }
+                    for building in request.solar_buildings
+                ],
+            ),
+        }
     except (psycopg.Error, OSError, ValueError) as error:
         raise _unavailable(error) from error
 

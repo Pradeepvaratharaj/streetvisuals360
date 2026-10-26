@@ -90,8 +90,64 @@ from services.analysis_session_service import (
     require_csrf,
 )
 from services.asset_identity_review_service import review_queue, confirm_asset_identity
+from services.street_range_analysis_service import (
+    StreetRangeNoRouteError,
+    StreetRangeOutsideCoverageError,
+    count_saved_street_range_assets,
+)
 
 router = APIRouter(prefix="/intelligence", tags=["pre-ai-intelligence"])
+
+
+class StreetRangePoint(BaseModel):
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+
+
+class StreetRangeCountRequest(BaseModel):
+    domain: Literal["urban", "building"]
+    start: StreetRangePoint
+    end: StreetRangePoint
+
+
+class StreetRangeCountResponse(BaseModel):
+    domain: Literal["urban", "building"]
+    asset_counts: dict[str, int]
+    total_assets: int
+    road_ids: list[int]
+    street_names: list[str]
+    asset_corridor_m: int
+    route_coordinates: list[StreetRangePoint]
+    snapped_start: StreetRangePoint
+    snapped_end: StreetRangePoint
+    route_length_m: float
+    route_source: Literal["street_view_coverage", "road_network_fallback"]
+    building_observation_ids: list[int]
+
+
+@router.post(
+    "/street-range-counts",
+    response_model=StreetRangeCountResponse,
+    tags=["street-range-analysis"],
+)
+def analyze_street_range(payload: StreetRangeCountRequest):
+    try:
+        return count_saved_street_range_assets(
+            domain=payload.domain,
+            start_latitude=payload.start.latitude,
+            start_longitude=payload.start.longitude,
+            end_latitude=payload.end.latitude,
+            end_longitude=payload.end.longitude,
+        )
+    except (StreetRangeOutsideCoverageError, StreetRangeNoRouteError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except (psycopg.Error, OSError) as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Street range analysis is temporarily unavailable",
+        ) from error
 
 
 @router.post(

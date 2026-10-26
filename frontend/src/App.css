@@ -1155,6 +1155,25 @@
   font-weight: 600;
 }
 
+.map-provider-selector {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #395056;
+  white-space: nowrap;
+}
+
+.map-provider-selector select {
+  min-height: 32px;
+  border: 1px solid #b9cec5;
+  border-radius: 999px;
+  padding: 0 10px;
+  color: #075d4b;
+  background: #fff;
+  font: inherit;
+  font-weight: 700;
+}
+
 .download-report-trigger {
   min-height: 32px;
   border: 1px solid #b9cec5;
@@ -1375,6 +1394,22 @@
   inset: 0;
 }
 
+.maplibre-range-marker {
+  width: 22px;
+  height: 22px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: #fff;
+  box-shadow: 0 1px 5px rgba(0, 0, 0, 0.45);
+  font-size: 0.66rem;
+  font-weight: 800;
+}
+
+.maplibre-range-marker--start { background: #167a55; }
+.maplibre-range-marker--end { background: #c62828; }
+
 .google-study-area-map {
   position: absolute;
   inset: 0;
@@ -1418,6 +1453,50 @@
 }
 
 .map-layer-control .is-disabled { opacity: 0.52; }
+
+.street-range-map-notice {
+  position: absolute;
+  z-index: 6;
+  top: 14px;
+  right: 14px;
+  max-width: min(330px, calc(100% - 32px));
+  border: 1px solid rgba(198, 40, 40, 0.22);
+  border-left: 4px solid #bd3535;
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: grid;
+  gap: 5px;
+  color: #5d4141;
+  background: rgba(255, 255, 255, 0.97);
+  box-shadow: 0 8px 22px rgba(40, 35, 35, 0.15);
+  font-size: 0.66rem;
+  line-height: 1.4;
+}
+
+.street-range-map-notice strong {
+  color: #7f2929;
+  font-size: 0.72rem;
+}
+
+.street-range-map-notice > span {
+  color: #5c6a67;
+}
+
+.street-range-map-notice small {
+  color: #77837f;
+  font-size: 0.56rem;
+}
+
+.street-range-map-notice--busy {
+  top: 78px;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  border-left-color: #167a55;
+}
+
+.street-range-map-notice--busy strong {
+  color: #28594a;
+}
 
 .map-model-control {
   position: absolute;
@@ -3153,12 +3232,48 @@
 
 .intelligence-capabilities-heading {
   padding: 12px 12px 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
   color: #44625b;
   background: #f7faf8;
   font-size: 0.6rem;
   font-weight: 800;
   letter-spacing: 0.1em;
   text-transform: uppercase;
+}
+
+.street-range-action {
+  flex: 0 0 auto;
+  min-height: 28px;
+  border: 1px solid #166534;
+  border-radius: 7px;
+  padding: 0 9px;
+  color: #fff;
+  background: #15803d;
+  box-shadow: 0 3px 8px rgba(22, 101, 52, 0.16);
+  font-size: 0.58rem;
+  font-weight: 750;
+  letter-spacing: 0;
+  text-transform: none;
+  transition: background-color 130ms ease, box-shadow 130ms ease, transform 130ms ease;
+}
+
+.street-range-action:hover:not(:disabled) {
+  background: #166534;
+  box-shadow: 0 5px 11px rgba(22, 101, 52, 0.22);
+  transform: translateY(-1px);
+}
+
+.street-range-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.street-range-action.is-drawing {
+  border-color: #14532d;
+  background: #14532d;
 }
 
 .primary-module-grid {
@@ -3199,6 +3314,11 @@
   box-shadow: 0 0 0 2px rgba(67, 134, 111, 0.12), 0 7px 17px rgba(28, 77, 63, 0.08);
 }
 
+.primary-module-grid > button:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
 .primary-module-grid > button > span {
   width: 35px;
   height: 35px;
@@ -3221,6 +3341,135 @@
 
 .simplified-workspace-scroll.property-workspace-scroll {
   padding-top: 6px;
+}
+
+.street-range-dashboard {
+  margin: 0 0 15px;
+  border: 1px solid #dfcaca;
+  border-left: 4px solid #bd3535;
+  border-radius: 12px;
+  padding: 13px;
+  color: #394b49;
+  background: linear-gradient(135deg, #fff 0%, #fff9f8 100%);
+  box-shadow: 0 7px 20px rgba(74, 35, 35, 0.07);
+}
+
+.street-range-dashboard > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.street-range-dashboard > header > div {
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.street-range-dashboard > header strong {
+  color: #552f2f;
+  font-size: 0.78rem;
+}
+
+.street-range-dashboard > header span {
+  overflow-wrap: anywhere;
+  color: #657572;
+  font-size: 0.63rem;
+  line-height: 1.4;
+}
+
+.street-range-dashboard > header > b {
+  flex: 0 0 auto;
+  color: #ae3030;
+  font-size: 1.2rem;
+}
+
+.street-range-dashboard__total {
+  flex: 0 0 auto;
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+}
+
+.street-range-dashboard__total small {
+  color: #7a6967;
+  font-size: 0.52rem;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.street-range-dashboard__total b {
+  color: #ae3030;
+  font-size: 1.2rem;
+}
+
+.street-range-dashboard > p {
+  margin: 10px 0;
+  color: #667572;
+  font-size: 0.62rem;
+  line-height: 1.5;
+}
+
+.street-range-dashboard > .street-range-dashboard__fallback {
+  border-left: 3px solid #b78335;
+  border-radius: 5px;
+  padding: 7px 9px;
+  color: #70592f;
+  background: #fff8e9;
+}
+
+.street-range-dashboard__counts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.street-range-dashboard__counts > span {
+  min-width: 78px;
+  border: 1px solid #eadbda;
+  border-radius: 8px;
+  padding: 7px 8px;
+  display: grid;
+  gap: 3px;
+  color: #576967;
+  background: #fff;
+  font-size: 0.58rem;
+  text-transform: capitalize;
+}
+
+.street-range-dashboard__counts > span b {
+  color: #314c46;
+  font-size: 0.78rem;
+}
+
+.street-range-dashboard__counts > .street-range-dashboard__empty {
+  width: 100%;
+  border: 0;
+  padding: 7px 0 0;
+  color: #677773;
+  background: transparent;
+  text-transform: none;
+}
+
+.street-range-dashboard > small {
+  margin-top: 9px;
+  display: block;
+  color: #7a8884;
+  font-size: 0.55rem;
+  line-height: 1.4;
+}
+
+.street-range-dashboard__error {
+  display: grid;
+  gap: 5px;
+  color: #8c2f2f;
+  font-size: 0.68rem;
+  line-height: 1.45;
+}
+
+.street-range-dashboard__error strong {
+  font-size: 0.74rem;
 }
 
 .domain-intro {
@@ -4246,7 +4495,7 @@
 .building-review-groups > header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
 }
 
@@ -4812,7 +5061,7 @@
 
 .solar-potential-kpis {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(95px, 1fr));
   gap: 6px;
   margin-top: 10px;
 }

@@ -2,6 +2,7 @@ import json
 
 from database import get_database_connection
 from services.corridor_identity_service import get_corridor_identities
+from services.location_resolution_service import ensure_location_resolution_schema
 from services.streetview_service import get_streetview_coverage_collection
 
 MINIMUM_TARGET_KM = 3.0
@@ -423,3 +424,149 @@ def get_nearby_parcels(road_id: int, distance_m: float) -> dict | None:
         ],
         "proximity_m": distance_m,
     }
+
+
+def get_road_report_labels(road_ids: list[int]) -> list[dict]:
+    if not road_ids:
+        return []
+
+    ensure_location_resolution_schema()
+    identities = get_corridor_identities()
+    with get_database_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT
+                    road.id,
+                    COALESCE(
+                        NULLIF(BTRIM(road.street_name), ''),
+                        corridor_name.street_name,
+                        resolved_street.display_name
+                    ),
+                    locality.locality,
+                    road.logical_street_number
+                FROM roads AS road
+                LEFT JOIN LATERAL (
+                    SELECT CASE
+                        WHEN COUNT(DISTINCT NULLIF(BTRIM(peer.street_name), '')) = 1
+                            THEN MAX(NULLIF(BTRIM(peer.street_name), ''))
+                        ELSE NULL
+                    END AS street_name
+                    FROM roads AS peer
+                    WHERE road.logical_street_number IS NOT NULL
+                      AND peer.logical_street_number = road.logical_street_number
+                      AND NULLIF(BTRIM(peer.street_name), '') IS NOT NULL
+                ) AS corridor_name ON TRUE
+                LEFT JOIN LATERAL (
+                    SELECT street.display_name
+                    FROM resolved_street_roads AS membership
+                    JOIN resolved_streets AS street
+                      ON street.street_id = membership.street_id
+                    WHERE membership.road_id = road.id
+                      AND street.within_study_area
+                      AND (
+                          street.cache_expires_at IS NULL
+                          OR street.cache_expires_at > NOW()
+                      )
+                    ORDER BY
+                        membership.match_score DESC,
+                        street.resolution_confidence DESC,
+                        street.display_name
+                    LIMIT 1
+                ) AS resolved_street ON TRUE
+                LEFT JOIN LATERAL (
+                    SELECT NULLIF(BTRIM(parcel.locality), '') AS locality
+                    FROM parcels AS parcel
+                    CROSS JOIN LATERAL (
+                        SELECT ST_PointOnSurface(road.geometry) AS location
+                    ) AS midpoint
+                    WHERE NULLIF(BTRIM(parcel.locality), '') IS NOT NULL
+                      AND ST_DWithin(
+                          parcel.geometry::geography,
+                          midpoint.location::geography,
+                          1000
+                      )
+                    ORDER BY
+                        ST_Distance(
+                            parcel.geometry::geography,
+                            midpoint.location::geography
+                        ),
+                        parcel.id
+                    LIMIT 1
+                ) AS locality ON TRUE
+                WHERE road.id = ANY(%s)
+                ORDER BY road.id
+                """,
+                (road_ids,),
+            )
+            rows = cursor.fetchall()
+
+    return [
+        {
+            "road_id": row[0],
+            "street_name": row[1] or (
+                identities.get(row[3], {}).get("display_name")
+                if identities.get(row[3], {}).get("name_source") in ("osm", "google_geocoding")
+                else None
+            ),
+            "locality": row[2],
+        }
+        for row in rows
+    ]
+
+
+def get_road_report_solar_counts(
+    road_ids: list[int],
+    solar_buildings: list[dict],
+) -> list[dict]:
+    if not road_ids or not solar_buildings:
+        return []
+
+    longitudes = [float(building["longitude"]) for building in solar_buildings]
+    latitudes = [float(building["latitude"]) for building in solar_buildings]
+    with get_database_connection() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                WITH solar_points AS (
+                    SELECT
+                        point_index,
+                        ST_SetSRID(ST_MakePoint(longitude, latitude), 4326)::geography
+                            AS location
+                    FROM unnest(
+                        %s::double precision[],
+                        %s::double precision[]
+                    ) WITH ORDINALITY AS point(longitude, latitude, point_index)
+                ),
+                road_assignments AS (
+                    SELECT solar_points.point_index, nearest.road_id
+                    FROM solar_points
+                    CROSS JOIN LATERAL (
+                        SELECT road.id AS road_id
+                        FROM roads AS road
+                        WHERE road.id = ANY(%s)
+                          AND ST_DWithin(
+                              road.geometry::geography,
+                              solar_points.location,
+                              50
+                          )
+                        ORDER BY ST_Distance(
+                            road.geometry::geography,
+                            solar_points.location
+                        ), road.id
+                        LIMIT 1
+                    ) AS nearest
+                )
+                SELECT road_id, COUNT(*)
+                FROM road_assignments
+                GROUP BY road_id
+                ORDER BY road_id
+                """,
+                (longitudes, latitudes, road_ids),
+            )
+            rows = cursor.fetchall()
+
+    return [
+        {"road_id": row[0], "solar_potential_buildings": row[1]}
+        for row in rows
+    ]

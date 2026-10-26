@@ -295,6 +295,22 @@ function adjacentViewFacade(
   })
 }
 
+function normalizedSignageText(observation: BuildingObservation): string {
+  const signage = observation.attributes.signage_text
+  if (typeof signage !== 'string') return ''
+  return signage
+    .normalize('NFKC')
+    .toLocaleLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+}
+
+function sameVisibleSign(first: BuildingObservation, second: BuildingObservation): boolean {
+  if (first.building_use === 'religious' || second.building_use === 'religious') return false
+  const firstSign = normalizedSignageText(first)
+  return firstSign.length >= 4 && firstSign === normalizedSignageText(second)
+}
+
 function likelySameFacade(first: BuildingObservation, second: BuildingObservation) {
   if (
     !first.panorama?.panorama_id
@@ -312,6 +328,7 @@ function likelySameFacade(first: BuildingObservation, second: BuildingObservatio
 function representativeScore(observation: BuildingObservation) {
   const box = imageBox(observation)
   return [
+    normalizedSignageText(observation).length >= 4 ? 1 : 0,
     observation.building_use === 'unknown' ? 0 : 1,
     observation.confidence,
     box ? boxArea(box) / (box.width * box.height) : 0,
@@ -352,7 +369,10 @@ export function deduplicateBuildingSightings(
       for (let second = first + 1; second < indices.length; second += 1) {
         const firstIndex = indices[first]
         const secondIndex = indices[second]
-        if (likelySameFacade(observations[firstIndex], observations[secondIndex])) {
+        if (
+          sameVisibleSign(observations[firstIndex], observations[secondIndex])
+          || likelySameFacade(observations[firstIndex], observations[secondIndex])
+        ) {
           join(firstIndex, secondIndex)
         }
       }

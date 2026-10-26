@@ -22,6 +22,8 @@ import type {
   UrbanAssetModelProvider,
   UrbanAssetModelView,
   UrbanAssetType,
+  StreetRangeAnalysisResult,
+  StreetRangeDomain,
 } from '../services/api'
 import type {
   IntelligenceMapCallbacks,
@@ -141,6 +143,13 @@ type IntelligenceWorkspaceProps = {
   onObservationsChange: (observations: PreAiObservation[]) => void
   onUrbanQueryResults: (observations: UrbanAssetInventoryItem[] | null) => void
   onPrimaryModuleChange: (module: PrimaryModule) => void
+  streetRangeDrawing: boolean
+  streetRangeBusy: boolean
+  streetRangeDomain: StreetRangeDomain | null
+  streetRangeResult: StreetRangeAnalysisResult | null
+  streetRangeError: string
+  onStartStreetRange: () => void
+  onCancelStreetRange: () => void
   inventoryCategory: UrbanAssetType | null
   inventoryModelProvider: UrbanAssetModelView
   inventoryCounts: UrbanAssetCategoryCounts
@@ -833,6 +842,13 @@ function UrbanModule({
   | 'onObservationsChange'
   | 'onUrbanQueryResults'
   | 'onPrimaryModuleChange'
+  | 'streetRangeDrawing'
+  | 'streetRangeBusy'
+  | 'streetRangeDomain'
+  | 'streetRangeResult'
+  | 'streetRangeError'
+  | 'onStartStreetRange'
+  | 'onCancelStreetRange'
   | 'solarPotentialSelected'
   | 'solarScan'
   | 'solarScanError'
@@ -976,6 +992,8 @@ function PropertyModule({
   observationState,
   areaRunId,
   areaObservationState,
+  streetRangeFiltered,
+  streetRangeBusy,
   selectedObservationId,
   selectedPanoramaKey,
   selectedCharacteristic,
@@ -992,6 +1010,8 @@ function PropertyModule({
   observationState: IntelligenceWorkspaceProps['buildingObservationState']
   areaRunId: number | null
   areaObservationState: IntelligenceWorkspaceProps['buildingAreaObservationState']
+  streetRangeFiltered: boolean
+  streetRangeBusy: boolean
   selectedObservationId: number | null
   selectedPanoramaKey: string | null
   selectedCharacteristic: string
@@ -1006,22 +1026,24 @@ function PropertyModule({
     page: number
   }>({ panoramaKey: null, page: 0 })
   const observationsPerPage = 50
+  const activePanoramaKey = streetRangeFiltered ? null : selectedPanoramaKey
+  const streetRangeRecalculating = streetRangeFiltered && streetRangeBusy
 
   const selectCharacteristic = (id: string) => {
     onCharacteristicChange(selectedCharacteristic === id ? '' : id)
-    setObservationPageState({ panoramaKey: selectedPanoramaKey, page: 0 })
+    setObservationPageState({ panoramaKey: activePanoramaKey, page: 0 })
   }
 
   const characteristicObservations = observations.filter(
     (observation) => matchesBuildingCharacteristic(observation, selectedCharacteristic),
   )
-  const filteredObservations = selectedPanoramaKey
+  const filteredObservations = activePanoramaKey
     ? characteristicObservations.filter(
-        (observation) => buildingPanoramaKey(observation) === selectedPanoramaKey,
+        (observation) => buildingPanoramaKey(observation) === activePanoramaKey,
       )
     : characteristicObservations
-  const selectedPanoramaObservation = selectedPanoramaKey
-    ? observations.find((observation) => buildingPanoramaKey(observation) === selectedPanoramaKey)
+  const selectedPanoramaObservation = activePanoramaKey
+    ? observations.find((observation) => buildingPanoramaKey(observation) === activePanoramaKey)
     : null
   const propertyCounts = characteristicCategories.map((category) => ({
     ...category,
@@ -1031,7 +1053,7 @@ function PropertyModule({
   }))
   const largestPropertyCount = Math.max(1, ...propertyCounts.map(({ count }) => count))
   const observationPageCount = Math.ceil(filteredObservations.length / observationsPerPage)
-  const observationPage = observationPageState.panoramaKey === selectedPanoramaKey
+  const observationPage = observationPageState.panoramaKey === activePanoramaKey
     ? observationPageState.page
     : 0
   const currentObservationPage = Math.min(observationPage, Math.max(0, observationPageCount - 1))
@@ -1096,17 +1118,14 @@ function PropertyModule({
             <small>Stored counts are raw camera detections; the result list groups likely duplicate facade boxes from the same panorama.</small>
           </div>
         )}
-        <section className="building-review-groups" aria-labelledby="building-review-groups-title">
-          <header>
-            <div>
-              <h3 id="building-review-groups-title">Do Analysis results by property</h3>
-            </div>
-            {selectedCharacteristic && (
+        <section className="building-review-groups" aria-label="Building results by property">
+          {selectedCharacteristic && (
+            <header>
               <button onClick={() => selectCharacteristic(selectedCharacteristic)} type="button">
                 Clear filter
               </button>
-            )}
-          </header>
+            </header>
+          )}
           {observationState === 'ready'
             && (areaRunId == null || areaObservationState === 'ready')
             && observations.length === 0 && (
@@ -1144,17 +1163,25 @@ function PropertyModule({
         </section>
         <section
           className="building-observation-list"
-          aria-busy={observationState === 'loading' || areaObservationState === 'loading'}
+          aria-busy={streetRangeRecalculating || observationState === 'loading' || areaObservationState === 'loading'}
         >
           <header>
-            <strong>{selectedPanoramaKey ? 'Panorama inferences' : 'Saved building sightings'}</strong>
+            <strong>{activePanoramaKey ? 'Panorama inferences' : 'Saved building sightings'}</strong>
             <span>
-              {observationState === 'loading'
+              {streetRangeRecalculating
+                ? 'Updating for edited points A–B…'
+                : observationState === 'loading'
                 ? 'Loading…'
-                : `${filteredObservations.length.toLocaleString()} sightings`}
+                : `${filteredObservations.length.toLocaleString()} sightings${streetRangeFiltered ? ' on the analyzed route' : ''}`}
             </span>
           </header>
-          {selectedPanoramaKey && (
+          {streetRangeRecalculating ? (
+            <p className="building-area-observation-status" role="status">
+              Recalculating saved sightings for the edited street segment…
+            </p>
+          ) : (
+          <>
+          {activePanoramaKey && (
             <div className="building-panorama-selection">
               <span>
                 Showing inferences from panorama{' '}
@@ -1179,7 +1206,9 @@ function PropertyModule({
             && areaObservationState === 'ready'
             && filteredObservations.length === 0 && (
               <p>
-                {observations.length > 0
+                {streetRangeFiltered
+                  ? 'No saved building sightings were observed along this route.'
+                  : observations.length > 0
                   ? 'No saved building sightings match this filter.'
                   : batch && batch.failed_viewpoints > 0
                     ? `No building sightings were saved for this street yet. ${batch.failed_viewpoints.toLocaleString()} viewpoints failed; retry failed viewpoints after checking the batch status.`
@@ -1191,7 +1220,7 @@ function PropertyModule({
               <button
                 disabled={currentObservationPage === 0}
                 onClick={() => setObservationPageState({
-                  panoramaKey: selectedPanoramaKey,
+                  panoramaKey: activePanoramaKey,
                   page: Math.max(0, currentObservationPage - 1),
                 })}
                 type="button"
@@ -1202,7 +1231,7 @@ function PropertyModule({
               <button
                 disabled={currentObservationPage >= observationPageCount - 1}
                 onClick={() => setObservationPageState({
-                  panoramaKey: selectedPanoramaKey,
+                  panoramaKey: activePanoramaKey,
                   page: Math.min(observationPageCount - 1, currentObservationPage + 1),
                 })}
                 type="button"
@@ -1263,6 +1292,8 @@ function PropertyModule({
               )}
             </button>
           ))}
+          </>
+          )}
         </section>
         <p className="building-property-data-note">
           Official property records are not connected. No ownership, parcel, or matched-property
@@ -1388,6 +1419,12 @@ function SatelliteModule({
           {solarScan?.status === 'completed' && (
             <>
               <div className="solar-potential-kpis">
+                <div
+                  title="Count of OpenStreetMap building footprints available for rooftop analysis; this is not a roof-feature detection count."
+                >
+                  <span>Rooftop footprints</span>
+                  <strong>{solarScan.available_buildings.toLocaleString()}</strong>
+                </div>
                 <div><span>Buildings with potential</span><strong>{solarScan.potential_buildings.toLocaleString()}</strong></div>
                 <div><span>Estimated capacity</span><strong>{totalCapacityKw.toLocaleString(undefined, { maximumFractionDigits: 2 })} kW</strong></div>
                 <div><span>Total estimated monthly generation</span><strong>{totalMonthlyGeneration.toLocaleString(undefined, { maximumFractionDigits: 1 })} kWh</strong></div>
@@ -1484,6 +1521,13 @@ function IntelligenceWorkspace({
   onObservationsChange,
   onUrbanQueryResults,
   onPrimaryModuleChange,
+  streetRangeDrawing,
+  streetRangeBusy,
+  streetRangeDomain,
+  streetRangeResult,
+  streetRangeError,
+  onStartStreetRange,
+  onCancelStreetRange,
   solarPotentialSelected,
   solarScan,
   solarScanError,
@@ -1502,8 +1546,28 @@ function IntelligenceWorkspace({
   onInventoryCategoryChange,
 }: IntelligenceWorkspaceProps) {
   const [primaryModule, setPrimaryModule] = useState<PrimaryModule>('urban')
+  const currentRangeDomain: StreetRangeDomain | null = primaryModule === 'property'
+    ? 'building'
+    : primaryModule === 'urban'
+      ? 'urban'
+      : null
+  const routeBuildingUseCounts = buildingObservations.reduce<Record<string, number>>(
+    (counts, observation) => {
+      const buildingUse = buildingUseForDisplay(observation) || 'unknown'
+      counts[buildingUse] = (counts[buildingUse] ?? 0) + 1
+      return counts
+    },
+    {},
+  )
+  const streetRangeAssetCounts = streetRangeResult?.domain === 'building'
+    ? routeBuildingUseCounts
+    : streetRangeResult?.asset_counts ?? {}
+  const streetRangeTotalAssets = streetRangeResult?.domain === 'building'
+    ? buildingObservations.length
+    : streetRangeResult?.total_assets ?? 0
 
   const selectModule = (module: PrimaryModule) => {
+    if (streetRangeDrawing || streetRangeBusy) return
     setPrimaryModule(module)
     onPrimaryModuleChange(module)
     mapCallbacks.onClearMapResults(module)
@@ -1519,7 +1583,7 @@ function IntelligenceWorkspace({
         currentLocation={currentLocation}
         buildingAnalysisActive={primaryModule === 'property'}
         onDomainChange={(domain) => {
-          if (domain === 'location') return
+          if (domain === 'location' || streetRangeDrawing || streetRangeBusy) return
           const module = domain === 'building_property'
             ? 'property'
             : domain === 'satellite_intelligence'
@@ -1551,12 +1615,24 @@ function IntelligenceWorkspace({
 
       <div className="intelligence-capabilities-heading">
         <span>Street Visuals 360 Intelligence</span>
+        <button
+          className={`street-range-action${streetRangeDrawing ? ' is-drawing' : ''}`}
+          disabled={streetRangeBusy || primaryModule === 'satellite'}
+          onClick={streetRangeDrawing ? onCancelStreetRange : onStartStreetRange}
+          title={primaryModule === 'satellite'
+            ? 'Street segment counts are available in Urban or Building & Property'
+            : undefined}
+          type="button"
+        >
+          {streetRangeDrawing ? 'Cancel selection' : 'Analyze street'}
+        </button>
       </div>
       <div className="primary-module-grid" aria-label="Primary intelligence module">
         <button
           aria-pressed={primaryModule === 'property'}
           className={primaryModule === 'property' ? 'is-active' : ''}
           onClick={() => selectModule('property')}
+          disabled={streetRangeDrawing || streetRangeBusy}
           type="button"
         >
           <span><VisualIcon kind="property" /></span>
@@ -1566,6 +1642,7 @@ function IntelligenceWorkspace({
           aria-pressed={primaryModule === 'urban'}
           className={primaryModule === 'urban' ? 'is-active' : ''}
           onClick={() => selectModule('urban')}
+          disabled={streetRangeDrawing || streetRangeBusy}
           type="button"
         >
           <span><VisualIcon kind="urban" /></span>
@@ -1575,6 +1652,7 @@ function IntelligenceWorkspace({
           aria-pressed={primaryModule === 'satellite'}
           className={primaryModule === 'satellite' ? 'is-active' : ''}
           onClick={() => selectModule('satellite')}
+          disabled={streetRangeDrawing || streetRangeBusy}
           type="button"
         >
           <span><VisualIcon kind="satellite" /></span>
@@ -1583,6 +1661,68 @@ function IntelligenceWorkspace({
       </div>
 
       <div className={`intelligence-workspace__scroll simplified-workspace-scroll${primaryModule === 'property' ? ' property-workspace-scroll' : ''}`}>
+        {streetRangeDomain === currentRangeDomain && (streetRangeResult || streetRangeError) && (
+          <section className="street-range-dashboard" aria-live="polite" aria-busy={streetRangeBusy}>
+            {streetRangeBusy ? (
+              <p role="status">
+                Recalculating saved observations for the edited street segment between points A and B…
+              </p>
+            ) : streetRangeError ? (
+              <div className="street-range-dashboard__error" role="alert">
+                <strong>Street segment could not be analyzed</strong>
+                <span>{streetRangeError}</span>
+              </div>
+            ) : streetRangeResult ? (
+              <>
+                <header>
+                  <div>
+                    <strong>{currentRangeDomain === 'building' ? 'Building & Property' : 'Urban'} observed counts</strong>
+                    <span>
+                      {streetRangeResult.street_names.length > 0
+                        ? streetRangeResult.street_names.join(' · ')
+                        : `${streetRangeResult.road_ids.length} covered road segment${streetRangeResult.road_ids.length === 1 ? '' : 's'}`}
+                    </span>
+                  </div>
+                  <div className="street-range-dashboard__total">
+                    <small>Observed total</small>
+                    <b>{streetRangeTotalAssets.toLocaleString()}</b>
+                  </div>
+                </header>
+                <p>
+                  Saved {currentRangeDomain === 'building' ? 'building observations' : 'urban asset observations'} within {streetRangeResult.asset_corridor_m} m of the covered road route ({streetRangeResult.route_length_m < 1000
+                    ? `${Math.round(streetRangeResult.route_length_m)} m`
+                    : `${(streetRangeResult.route_length_m / 1000).toFixed(1)} km`}) · {streetRangeResult.road_ids.length} covered road segment{streetRangeResult.road_ids.length === 1 ? '' : 's'}.
+                </p>
+                <div className="street-range-dashboard__counts">
+                  {Object.entries(streetRangeAssetCounts).map(([category, count]) => (
+                    <span key={category}>
+                      <b>{count.toLocaleString()}</b>
+                      {currentRangeDomain === 'building'
+                        ? buildingUseLabel(category)
+                        : category.replaceAll('_', ' ')}
+                    </span>
+                  ))}
+                  {streetRangeTotalAssets === 0 && (
+                    <span className="street-range-dashboard__empty">
+                      No saved observations were found in this covered segment.
+                    </span>
+                  )}
+                </div>
+                {streetRangeResult.route_source === 'road_network_fallback' && (
+                  <p className="street-range-dashboard__fallback" role="status">
+                    No continuous Street View coverage route connected the endpoints. The route follows the road network and its turns to the endpoint; counts include saved observations only where Street View coverage is available.
+                  </p>
+                )}
+                <small>
+                  No new inference was started. Counts use saved observations only.
+                  {currentRangeDomain === 'building'
+                    ? ' Building totals are deduplicated saved sightings; repeated views of the same visible sign in one panorama are grouped.'
+                    : ''}
+                </small>
+              </>
+            ) : null}
+          </section>
+        )}
         {primaryModule === 'urban' ? (
           <UrbanModule
             analysisAddress={analysisAddress}
@@ -1628,6 +1768,8 @@ function IntelligenceWorkspace({
               observationState={buildingObservationState}
               areaRunId={buildingAreaRunId}
               areaObservationState={buildingAreaObservationState}
+              streetRangeFiltered={streetRangeResult?.domain === 'building'}
+              streetRangeBusy={streetRangeBusy && streetRangeDomain === 'building'}
               selectedObservationId={selectedBuildingObservationId}
               selectedPanoramaKey={selectedBuildingPanoramaKey}
               selectedCharacteristic={selectedBuildingCharacteristic}

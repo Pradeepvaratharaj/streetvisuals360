@@ -12,6 +12,8 @@ import {
   type RoadFeature,
   type RoadSummary,
   type SolarPotentialBuilding,
+  type StreetViewCoverageCollection,
+  type StreetRangeAnalysisResult,
   type StudyAreaProperties,
   type UrbanAssetModelView,
   type UrbanAssetInventoryItem,
@@ -31,6 +33,54 @@ export type RoadClickLocation = {
   lng: number
 }
 
+function nearestStreetViewCoveragePoint(
+  point: RoadClickLocation,
+  features: StreetViewCoverageCollection['features'],
+): { location: RoadClickLocation; distanceMeters: number } | null {
+  const metersPerDegreeLat = 110_540
+  const metersPerDegreeLng = 111_320 * Math.max(
+    0.01,
+    Math.cos(point.lat * Math.PI / 180),
+  )
+  let nearest: { location: RoadClickLocation; distanceMeters: number } | null = null
+
+  features.forEach(({ geometry }) => {
+    const coordinates = geometry.coordinates
+    for (let index = 1; index < coordinates.length; index += 1) {
+      const first = coordinates[index - 1]
+      const second = coordinates[index]
+      if (
+        !Number.isFinite(first[0])
+        || !Number.isFinite(first[1])
+        || !Number.isFinite(second[0])
+        || !Number.isFinite(second[1])
+      ) continue
+
+      const firstX = (first[0] - point.lng) * metersPerDegreeLng
+      const firstY = (first[1] - point.lat) * metersPerDegreeLat
+      const deltaX = (second[0] - first[0]) * metersPerDegreeLng
+      const deltaY = (second[1] - first[1]) * metersPerDegreeLat
+      const lengthSquared = deltaX * deltaX + deltaY * deltaY
+      const fraction = lengthSquared === 0
+        ? 0
+        : Math.max(0, Math.min(1, -(firstX * deltaX + firstY * deltaY) / lengthSquared))
+      const x = firstX + fraction * deltaX
+      const y = firstY + fraction * deltaY
+      const distanceMeters = Math.hypot(x, y)
+      if (nearest && distanceMeters >= nearest.distanceMeters) continue
+      nearest = {
+        location: {
+          lat: point.lat + y / metersPerDegreeLat,
+          lng: point.lng + x / metersPerDegreeLng,
+        },
+        distanceMeters,
+      }
+    }
+  })
+
+  return nearest
+}
+
 export type LogicalStreetContext = {
   corridorId: string
   displayName: string
@@ -43,7 +93,7 @@ export type LogicalStreetContext = {
 
 type LoadState = 'loading' | 'ready' | 'empty' | 'error'
 
-type GoogleStudyAreaMapProps = {
+export type GoogleStudyAreaMapProps = {
   activeModule: IntelligenceMapModule
   onRoadSelect: (road: RoadFeature | null, location: RoadClickLocation | null) => void
   onSummaryLoad: (summary: RoadSummary | null) => void
@@ -51,6 +101,7 @@ type GoogleStudyAreaMapProps = {
   focusTarget?: MapFocusTarget | null
   currentStreetViewPosition?: RoadClickLocation | null
   onLogicalStreetChange?: (street: LogicalStreetContext | null) => void
+  logicalStreetSelection?: LogicalStreetContext | null
   streetViewPanel?: ReactNode
   resolvedStreet?: ResolvedStreet | null
   resultObservations?: PreAiObservation[]
@@ -66,6 +117,12 @@ type GoogleStudyAreaMapProps = {
   onBuildingObservationSelect?: (observationId: number, panoramaKey: string) => void
   solarPotentialVisible?: boolean
   solarPotentialBuildings?: SolarPotentialBuilding[]
+  streetRangeDrawing?: boolean
+  streetRangeBusy?: boolean
+  onStreetRangeComplete?: (
+    start: RoadClickLocation,
+    end: RoadClickLocation,
+  ) => Promise<StreetRangeAnalysisResult | null>
   toolbarActions?: ReactNode
 }
 
@@ -187,6 +244,7 @@ function GoogleStudyAreaMap({
   focusTarget,
   currentStreetViewPosition,
   onLogicalStreetChange,
+  logicalStreetSelection,
   streetViewPanel,
   resolvedStreet,
   resultObservations = [],
@@ -203,6 +261,9 @@ function GoogleStudyAreaMap({
   activeModule,
   solarPotentialVisible = false,
   solarPotentialBuildings = [],
+  streetRangeDrawing = false,
+  streetRangeBusy = false,
+  onStreetRangeComplete,
   toolbarActions,
 }: GoogleStudyAreaMapProps) {
   const mapContainer = useRef<HTMLDivElement>(null)
@@ -229,6 +290,17 @@ function GoogleStudyAreaMap({
   const corridorFeaturesRef = useRef<CorridorCollection['features']>([])
   const activeCorridorIdRef = useRef<string | null>(null)
   const selectedMarkerRef = useRef<google.maps.Marker | null>(null)
+  const streetRangeLineRef = useRef<google.maps.Polyline | null>(null)
+  const streetRangeOutlineRef = useRef<google.maps.Polyline | null>(null)
+  const streetRangeStartMarkerRef = useRef<google.maps.Marker | null>(null)
+  const streetRangeEndMarkerRef = useRef<google.maps.Marker | null>(null)
+  const streetRangeStartRef = useRef<RoadClickLocation | null>(null)
+  const streetRangeEndRef = useRef<RoadClickLocation | null>(null)
+  const streetRangeRouteCoordinatesRef = useRef<google.maps.LatLngLiteral[]>([])
+  const availableStreetViewCoverageRef = useRef<StreetViewCoverageCollection['features']>([])
+  const streetRangeDrawingRef = useRef(streetRangeDrawing)
+  const onStreetRangeCompleteRef = useRef(onStreetRangeComplete)
+  const clearStreetRangeSelectionRef = useRef<() => void>(() => {})
   const corridorLabelsRef = useRef<google.maps.Marker[]>([])
   const corridorCentersRef = useRef(new globalThis.Map<string, { lat: number; lng: number }>())
   const reloadRoadsRef = useRef<(() => Promise<void>) | null>(null)
@@ -241,13 +313,48 @@ function GoogleStudyAreaMap({
   const [metadata, setMetadata] = useState<StudyAreaProperties | null>(null)
   const [layers, setLayers] = useState<LayerVisibility>(INITIAL_LAYERS)
   const [corridorRevision, setCorridorRevision] = useState(0)
-  const [selectedLogicalStreet, setSelectedLogicalStreet] = useState<LogicalStreetContext | null>(null)
+  const [selectedLogicalStreet, setSelectedLogicalStreet] = useState<LogicalStreetContext | null>(
+    logicalStreetSelection ?? null,
+  )
+  const [streetRangeStartSelected, setStreetRangeStartSelected] = useState(false)
+  const [streetRangeEndpointNotice, setStreetRangeEndpointNotice] = useState('')
 
   useEffect(() => {
     onRoadSelectRef.current = onRoadSelect
     onSummaryLoadRef.current = onSummaryLoad
     onLogicalStreetChangeRef.current = onLogicalStreetChange
-  }, [onLogicalStreetChange, onRoadSelect, onSummaryLoad])
+    onStreetRangeCompleteRef.current = onStreetRangeComplete
+  }, [onLogicalStreetChange, onRoadSelect, onStreetRangeComplete, onSummaryLoad])
+
+  useEffect(() => {
+    const wasDrawing = streetRangeDrawingRef.current
+    streetRangeDrawingRef.current = streetRangeDrawing
+    const map = mapRef.current
+
+    if (streetRangeDrawing && !wasDrawing) {
+      clearStreetRangeSelectionRef.current()
+      setStreetRangeStartSelected(false)
+      setLayers((current) => ({ ...current, streetViewCoverage: true }))
+    } else if (!streetRangeDrawing && wasDrawing && !streetRangeEndRef.current) {
+      clearStreetRangeSelectionRef.current()
+      setStreetRangeStartSelected(false)
+    }
+    map?.setOptions({
+      draggableCursor: streetRangeDrawing ? 'crosshair' : null,
+    })
+    const interactiveMarkers = [
+      ...resultMarkersRef.current,
+      ...inventoryMarkersRef.current,
+      ...buildingMarkersRef.current,
+      ...solarPotentialMarkersRef.current.map(({ marker }) => marker),
+    ]
+    interactiveMarkers.forEach((marker) => {
+      marker.setOptions({ clickable: !streetRangeDrawing })
+    })
+    selectedMarkerRef.current?.setOptions({ clickable: !streetRangeDrawing })
+    streetRangeStartMarkerRef.current?.setDraggable(!streetRangeDrawing && !streetRangeBusy)
+    streetRangeEndMarkerRef.current?.setDraggable(!streetRangeDrawing && !streetRangeBusy)
+  }, [mapState, streetRangeDrawing, streetRangeBusy])
 
   useEffect(() => {
     const map = mapRef.current
@@ -614,13 +721,20 @@ function GoogleStudyAreaMap({
     roadLayerRef.current?.revertStyle()
     roadLayerRef.current?.setStyle(roadStyle)
     roadHitLayerRef.current?.setStyle(() => roadHitStyle(layers))
+    verifiedCoverageLayerRef.current?.setStyle({
+      strokeColor: '#000000',
+      strokeOpacity: 0,
+      strokeWeight: 11,
+      clickable: true,
+      zIndex: 6,
+    })
     streetViewCoverageLayerRef.current?.setMap(
       layers.streetViewCoverage ? mapRef.current : null,
     )
     verifiedCoverageLayerRef.current?.setMap(
       layers.streetViewCoverage ? mapRef.current : null,
     )
-  }, [layers])
+  }, [layers, mapState])
 
   useEffect(() => {
     if (!mapContainerNode) return
@@ -658,6 +772,175 @@ function GoogleStudyAreaMap({
         })
         mapRef.current = map
         addOsmAttribution(map)
+
+        const streetRangeOutline = new google.maps.Polyline({
+          map: null,
+          clickable: false,
+          geodesic: false,
+          strokeColor: '#ffffff',
+          strokeOpacity: 0.96,
+          strokeWeight: 10,
+          zIndex: 100,
+        })
+        const streetRangeLine = new google.maps.Polyline({
+          map: null,
+          clickable: false,
+          geodesic: false,
+          strokeColor: '#c62828',
+          strokeOpacity: 0.98,
+          strokeWeight: 5,
+          zIndex: 101,
+        })
+        const streetRangeStartMarker = new google.maps.Marker({
+          map: null,
+          clickable: true,
+          draggable: false,
+          title: 'Drag along Street View coverage to update the route',
+          zIndex: 102,
+          icon: {
+            path: google.maps.SymbolPath.CIRCLE,
+            fillColor: '#167a55',
+            fillOpacity: 1,
+            strokeColor: '#ffffff',
+            strokeWeight: 2,
+            scale: 8,
+          },
+          label: { text: 'A', color: '#ffffff', fontSize: '10px', fontWeight: '700' },
+        })
+        const streetRangeEndMarker = new google.maps.Marker({
+          map: null,
+          clickable: true,
+          draggable: false,
+          title: 'Drag along Street View coverage to update the route',
+          zIndex: 102,
+          icon: {
+            path: google.maps.SymbolPath.CIRCLE,
+            fillColor: '#c62828',
+            fillOpacity: 1,
+            strokeColor: '#ffffff',
+            strokeWeight: 2,
+            scale: 8,
+          },
+          label: { text: 'B', color: '#ffffff', fontSize: '10px', fontWeight: '700' },
+        })
+        streetRangeOutlineRef.current = streetRangeOutline
+        streetRangeLineRef.current = streetRangeLine
+        streetRangeStartMarkerRef.current = streetRangeStartMarker
+        streetRangeEndMarkerRef.current = streetRangeEndMarker
+        const clearStreetRangeSelection = () => {
+          streetRangeOutline.setMap(null)
+          streetRangeLine.setMap(null)
+          streetRangeStartMarker.setMap(null)
+          streetRangeEndMarker.setMap(null)
+          streetRangeStartRef.current = null
+          streetRangeEndRef.current = null
+          streetRangeRouteCoordinatesRef.current = []
+          setStreetRangeEndpointNotice('')
+        }
+        clearStreetRangeSelectionRef.current = clearStreetRangeSelection
+        const updateStreetRangeRoute = async (
+          start: RoadClickLocation,
+          end: RoadClickLocation,
+          restoreEndpointsOnFailure = false,
+        ) => {
+          const completion = onStreetRangeCompleteRef.current?.(start, end)
+          if (!completion) return
+          streetRangeStartMarker.setDraggable(false)
+          streetRangeEndMarker.setDraggable(false)
+          const result = await completion
+          if (!result || !active) {
+            if (restoreEndpointsOnFailure) {
+              streetRangeStartMarker.setPosition(streetRangeStartRef.current)
+              streetRangeEndMarker.setPosition(streetRangeEndRef.current)
+              streetRangeOutline.setPath(streetRangeRouteCoordinatesRef.current)
+              streetRangeLine.setPath(streetRangeRouteCoordinatesRef.current)
+            }
+            return
+          }
+          const route = result.route_coordinates.map(({ latitude, longitude }) => ({
+            lat: latitude,
+            lng: longitude,
+          }))
+          streetRangeStartRef.current = {
+            lat: result.snapped_start.latitude,
+            lng: result.snapped_start.longitude,
+          }
+          streetRangeEndRef.current = {
+            lat: result.snapped_end.latitude,
+            lng: result.snapped_end.longitude,
+          }
+          streetRangeRouteCoordinatesRef.current = route
+          streetRangeStartMarker.setPosition(streetRangeStartRef.current)
+          streetRangeEndMarker.setPosition(streetRangeEndRef.current)
+          streetRangeOutline.setPath(route)
+          streetRangeOutline.setMap(map)
+          streetRangeLine.setPath(route)
+          streetRangeLine.setMap(map)
+          streetRangeStartMarker.setDraggable(true)
+          streetRangeEndMarker.setDraggable(true)
+        }
+        const updateStreetRangeEndpointPreview = (endpoint: 'start' | 'end') => {
+          const marker = endpoint === 'start' ? streetRangeStartMarker : streetRangeEndMarker
+          const position = marker.getPosition()?.toJSON()
+          const route = streetRangeRouteCoordinatesRef.current
+          if (!position || route.length < 2) return
+          const previewRoute = [...route]
+          previewRoute[endpoint === 'start' ? 0 : previewRoute.length - 1] = position
+          streetRangeOutline.setPath(previewRoute)
+          streetRangeLine.setPath(previewRoute)
+        }
+        const addStreetRangePoint = (point: RoadClickLocation) => {
+          if (!streetRangeStartRef.current) {
+            streetRangeStartRef.current = point
+            streetRangeStartMarker.setPosition(point)
+            streetRangeStartMarker.setMap(map)
+            setStreetRangeStartSelected(true)
+            setStreetRangeEndpointNotice('')
+            return
+          }
+
+          const start = streetRangeStartRef.current
+          streetRangeEndRef.current = point
+          streetRangeEndMarker.setPosition(point)
+          streetRangeEndMarker.setMap(map)
+          streetRangeDrawingRef.current = false
+          void updateStreetRangeRoute(start, point)
+        }
+        const handleEndpointDrag = (endpoint: 'start' | 'end') => {
+          const marker = endpoint === 'start' ? streetRangeStartMarker : streetRangeEndMarker
+          const previous = endpoint === 'start'
+            ? streetRangeStartRef.current
+            : streetRangeEndRef.current
+          const position = marker.getPosition()?.toJSON()
+          if (!previous || !position) return
+          const nearest = nearestStreetViewCoveragePoint(
+            position,
+            availableStreetViewCoverageRef.current,
+          )
+          if (!nearest || nearest.distanceMeters > 25) {
+            marker.setPosition(previous)
+            setStreetRangeEndpointNotice(
+              'Keep endpoints within 25 m of available Street View coverage.',
+            )
+            return
+          }
+          setStreetRangeEndpointNotice('')
+          marker.setPosition(nearest.location)
+          updateStreetRangeEndpointPreview(endpoint)
+          const start = endpoint === 'start' ? nearest.location : streetRangeStartRef.current
+          const end = endpoint === 'end' ? nearest.location : streetRangeEndRef.current
+          if (start && end) void updateStreetRangeRoute(start, end, true)
+        }
+        streetRangeStartMarker.addListener(
+          'drag',
+          () => updateStreetRangeEndpointPreview('start'),
+        )
+        streetRangeEndMarker.addListener(
+          'drag',
+          () => updateStreetRangeEndpointPreview('end'),
+        )
+        streetRangeStartMarker.addListener('dragend', () => handleEndpointDrag('start'))
+        streetRangeEndMarker.addListener('dragend', () => handleEndpointDrag('end'))
 
         const streetViewCoverageLayer = new streetView.StreetViewCoverageLayer()
         streetViewCoverageLayer.setMap(INITIAL_LAYERS.streetViewCoverage ? map : null)
@@ -742,6 +1025,7 @@ function GoogleStudyAreaMap({
                 feature.properties.availability === 'available'
               )),
             }
+            availableStreetViewCoverageRef.current = verifiedCoverage.features
 
             roadLayerRef.current.forEach((feature) => roadLayerRef.current?.remove(feature))
             roadLayerRef.current.addGeoJson(roads as object)
@@ -803,17 +1087,27 @@ function GoogleStudyAreaMap({
 
         const selectRoad = (event: google.maps.Data.MouseEvent) => {
             event.domEvent.stopPropagation()
+            const clicked = event.latLng?.toJSON() ?? null
+            if (streetRangeDrawingRef.current) {
+              if (clicked) addStreetRangePoint(clicked)
+              return
+            }
             const roadId = Number(
               event.feature.getProperty('road_id') ?? event.feature.getProperty('id'),
             )
-            const clicked = event.latLng?.toJSON() ?? null
             const road = roadsById.get(roadId) ?? null
             setSelectedLogicalStreet(null)
             onRoadSelectRef.current(road, clicked)
           }
 
-        const selectCorridor = (event: google.maps.Data.MouseEvent) => {
-          const corridorId = String(event.feature.getProperty('corridor_id'))
+          const selectCorridor = (event: google.maps.Data.MouseEvent) => {
+            if (streetRangeDrawingRef.current) {
+              event.domEvent.stopPropagation()
+              const clicked = event.latLng?.toJSON()
+              if (clicked) addStreetRangePoint(clicked)
+              return
+            }
+            const corridorId = String(event.feature.getProperty('corridor_id'))
           const corridor = corridorFeaturesRef.current.find(
             (feature) => feature.properties.corridor_id === corridorId,
           )
@@ -822,6 +1116,11 @@ function GoogleStudyAreaMap({
 
         listeners.push(
           map.addListener('click', (event: google.maps.MapMouseEvent) => {
+            if (streetRangeDrawingRef.current) {
+              const clicked = event.latLng?.toJSON()
+              if (clicked) addStreetRangePoint(clicked)
+              return
+            }
             setSelectedLogicalStreet(null)
             onRoadSelectRef.current(null, event.latLng?.toJSON() ?? null)
           }),
@@ -829,10 +1128,14 @@ function GoogleStudyAreaMap({
           verifiedCoverageLayer.addListener('click', selectRoad),
           corridorLayer.addListener('click', selectCorridor),
           verifiedCoverageLayer.addListener('mouseover', () => {
-            if (map) map.setOptions({ draggableCursor: 'pointer' })
+            if (map) map.setOptions({
+              draggableCursor: streetRangeDrawingRef.current ? 'crosshair' : 'pointer',
+            })
           }),
           verifiedCoverageLayer.addListener('mouseout', () => {
-            if (map) map.setOptions({ draggableCursor: null })
+            if (map) map.setOptions({
+              draggableCursor: streetRangeDrawingRef.current ? 'crosshair' : null,
+            })
           }),
         )
 
@@ -856,6 +1159,13 @@ function GoogleStudyAreaMap({
       abortController.abort()
       listeners.forEach((listener) => listener.remove())
       reloadRoadsRef.current = null
+      clearStreetRangeSelectionRef.current()
+      clearStreetRangeSelectionRef.current = () => {}
+      streetRangeLineRef.current = null
+      streetRangeOutlineRef.current = null
+      streetRangeStartMarkerRef.current = null
+      streetRangeEndMarkerRef.current = null
+      availableStreetViewCoverageRef.current = []
       boundaryLayerRef.current?.setMap(null)
       boundaryLayerRef.current = null
       streetViewCoverageLayerRef.current?.setMap(null)
@@ -904,6 +1214,27 @@ function GoogleStudyAreaMap({
       </div>
       <div className="map-canvas google-map-canvas">
         <div className="google-study-area-map" ref={setMapContainerRef} />
+        {streetRangeDrawing && (
+          <div className="street-range-map-notice" role="status">
+            <strong>{streetRangeStartSelected ? 'Choose the end point' : 'Choose the start point'}</strong>
+            <span>
+              Click two points. The red route follows connected Street View coverage roads; endpoints snap within 25 m. After analysis, drag A or B along coverage to recalculate.
+            </span>
+            <small>Counts use saved detections only; no new AI analysis will run.</small>
+          </div>
+        )}
+        {streetRangeEndpointNotice && !streetRangeBusy && (
+          <div className="street-range-map-notice" role="status">
+            <strong>Endpoint not moved</strong>
+            <span>{streetRangeEndpointNotice}</span>
+          </div>
+        )}
+        {streetRangeBusy && (
+          <div className="street-range-map-notice street-range-map-notice--busy" role="status">
+            <span className="map-loader" aria-hidden="true" />
+            <strong>Counting saved detections in this street segment…</strong>
+          </div>
+        )}
 
         <div className="map-layer-control" aria-label="Map layers">
           <strong>Layers</strong>
@@ -921,6 +1252,7 @@ function GoogleStudyAreaMap({
           <label>
             <input
               checked={layers.streetViewCoverage}
+              disabled={streetRangeDrawing}
               onChange={(event) => setLayers((current) => ({
                 ...current,
                 streetViewCoverage: event.target.checked,

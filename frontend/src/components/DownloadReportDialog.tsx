@@ -27,7 +27,12 @@ const REPORT_OPTIONS: Array<{
   {
     id: 'satellite',
     label: 'Satellite',
-    description: 'Available satellite intelligence dashboard information.',
+    description: 'Solar-potential findings and estimated generation from the latest scan.',
+  },
+  {
+    id: 'street',
+    label: 'Street-wise Analysis',
+    description: 'Urban assets and building sightings grouped by street.',
   },
 ]
 
@@ -38,7 +43,12 @@ function DownloadReportDialog({
   onClose,
   onDownload,
 }: DownloadReportDialogProps) {
-  const [selected, setSelected] = useState<ReportSection[]>(['urban'])
+  const [selected, setSelected] = useState<ReportSection[]>([
+    'urban',
+    'building',
+    'satellite',
+    'street',
+  ])
   const [step, setStep] = useState<'select' | 'review'>('select')
 
   useEffect(() => {

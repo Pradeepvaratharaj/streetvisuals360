@@ -4,15 +4,19 @@ import GoogleStudyAreaMap, {
   type LogicalStreetContext,
   type RoadClickLocation,
 } from './GoogleStudyAreaMap'
+import MapLibreStudyAreaMap from './MapLibreStudyAreaMap'
 import IntelligenceWorkspace from './IntelligenceWorkspace'
 import DownloadReportDialog from './DownloadReportDialog'
 import StreetViewPanel, { type StreetViewDisplayResult } from './StreetViewPanel'
 import { reverseGeocodeLocation } from '../services/googleMaps'
 import { detectionFocusPov, detectionView } from '../services/detectionProjection'
 import {
+  analyzeStreetRange,
   checkClickedStreetView,
   fetchRoad,
+  fetchRoadReportData,
   fetchSolarPotentialScan,
+  fetchStreetViewCoverage,
   fetchUrbanAssetCounts,
   fetchUrbanAssetObservation,
   fetchUrbanAssetObservations,
@@ -48,6 +52,8 @@ import {
   type RoadFeature,
   type RoadSummary,
   type SolarPotentialScan,
+  type StreetRangeAnalysisResult,
+  type StreetRangeDomain,
 } from '../services/api'
 import type { IntelligenceMapCallbacks, MapFocusTarget } from '../types/intelligence'
 import {
@@ -80,6 +86,39 @@ type InventoryStreetViewEvidence = {
   pitch: number | null
 }
 
+async function fetchAllUrbanObservations(streetId: string | null): Promise<UrbanAssetInventoryItem[]> {
+  const filters = { ...(streetId ? { streetId } : {}), limit: 1000, offset: 0 }
+  const firstPage = await fetchUrbanAssetObservations(filters)
+  const observations = [...firstPage.observations]
+  const offsets: number[] = []
+  for (let offset = observations.length; offset < firstPage.total; offset += 1000) {
+    offsets.push(offset)
+  }
+  const pages = await Promise.all(offsets.map((offset) => fetchUrbanAssetObservations({
+    ...(streetId ? { streetId } : {}),
+    limit: 1000,
+    offset,
+    includeTotal: false,
+  })))
+  pages.forEach((page) => observations.push(...page.observations))
+  return observations
+}
+
+async function fetchAllBuildingObservations(streetId: string | null): Promise<BuildingObservation[]> {
+  const fetchPage = (offset: number) => streetId
+    ? fetchBuildingObservations(streetId, undefined, offset)
+    : fetchStudyAreaBuildingObservations(undefined, offset)
+  const firstPage = await fetchPage(0)
+  const observations = [...firstPage.observations]
+  const offsets: number[] = []
+  for (let offset = observations.length; offset < firstPage.total; offset += 1000) {
+    offsets.push(offset)
+  }
+  const pages = await Promise.all(offsets.map(fetchPage))
+  pages.forEach((page) => observations.push(...page.observations))
+  return observations
+}
+
 const EMPTY_URBAN_ASSET_COUNTS: UrbanAssetCategoryCounts = {
   road_sign: 0,
   electric_pole: 0,
@@ -105,6 +144,7 @@ function inventoryPointLocation(
 }
 
 function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
+  const [mapProvider, setMapProvider] = useState<'google' | 'maplibre'>('google')
   const [selectedRoad, setSelectedRoad] = useState<RoadFeature | null>(null)
   const [roadClickLocation, setRoadClickLocation] = useState<RoadClickLocation | null>(null)
   const [streetViewPosition, setStreetViewPosition] = useState<RoadClickLocation | null>(null)
@@ -165,6 +205,11 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [buildingRefreshRevision, setBuildingRefreshRevision] = useState(0)
   const [inventoryRefreshRevision, setInventoryRefreshRevision] = useState(0)
   const [activeIntelligenceModule, setActiveIntelligenceModule] = useState<IntelligenceMapModule>('urban')
+  const [streetRangeDrawing, setStreetRangeDrawing] = useState(false)
+  const [streetRangeBusy, setStreetRangeBusy] = useState(false)
+  const [streetRangeDomain, setStreetRangeDomain] = useState<StreetRangeDomain | null>(null)
+  const [streetRangeResult, setStreetRangeResult] = useState<StreetRangeAnalysisResult | null>(null)
+  const [streetRangeError, setStreetRangeError] = useState('')
   const [solarPotentialSelected, setSolarPotentialSelected] = useState(false)
   const [solarScan, setSolarScan] = useState<SolarPotentialScan | null>(null)
   const [solarScanError, setSolarScanError] = useState('')
@@ -195,12 +240,19 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     ),
     [allBuildingObservations, resolvedStreet?.street_id],
   )
+  const streetRangeBuildingObservations = useMemo(() => {
+    if (streetRangeResult?.domain !== 'building') return displayedBuildingObservations
+    const observationIds = new Set(streetRangeResult.building_observation_ids)
+    return deduplicateBuildingSightings(allBuildingObservations.filter((observation) => (
+      observationIds.has(observation.observation_id)
+    )))
+  }, [allBuildingObservations, displayedBuildingObservations, streetRangeResult])
   const mapBuildingObservations = useMemo(
     () => filterBuildingObservations(
-      displayedBuildingObservations,
+      streetRangeBuildingObservations,
       selectedBuildingCharacteristic,
     ),
-    [displayedBuildingObservations, selectedBuildingCharacteristic],
+    [selectedBuildingCharacteristic, streetRangeBuildingObservations],
   )
   const solarPotentialBuildings = solarScan?.status === 'completed'
     ? solarScan.buildings
@@ -209,6 +261,46 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const handlePrimaryModuleChange = useCallback((module: IntelligenceMapModule) => {
     setActiveIntelligenceModule(module)
     if (module !== 'satellite') setSolarPotentialSelected(false)
+  }, [])
+
+  const handleStartStreetRange = useCallback(() => {
+    if (activeIntelligenceModule === 'satellite') return
+    setSelectedBuildingObservationId(null)
+    setSelectedBuildingPanoramaKey(null)
+    setStreetRangeDomain(activeIntelligenceModule === 'property' ? 'building' : 'urban')
+    setStreetRangeResult(null)
+    setStreetRangeError('')
+    setStreetRangeDrawing(true)
+  }, [activeIntelligenceModule])
+
+  const handleStreetRangeComplete = useCallback(async (
+    start: RoadClickLocation,
+    end: RoadClickLocation,
+  ): Promise<StreetRangeAnalysisResult | null> => {
+    if (!streetRangeDomain) return null
+    setStreetRangeDrawing(false)
+    setStreetRangeBusy(true)
+    setStreetRangeError('')
+    try {
+      const result = await analyzeStreetRange(streetRangeDomain, start, end)
+      setStreetRangeResult(result)
+      if (streetRangeDomain === 'building') {
+        setSelectedBuildingObservationId(null)
+        setSelectedBuildingPanoramaKey(null)
+      }
+      return result
+    } catch (error) {
+      setStreetRangeError(
+        error instanceof Error ? error.message : 'Street range analysis failed',
+      )
+      return null
+    } finally {
+      setStreetRangeBusy(false)
+    }
+  }, [streetRangeDomain])
+
+  const handleCancelStreetRange = useCallback(() => {
+    setStreetRangeDrawing(false)
   }, [])
 
   const handleSolarPotentialChange = useCallback((selected: boolean) => {
@@ -345,7 +437,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     panoramaKey?: string,
   ) => {
     setSelectedBuildingObservationId(observationId)
-    const observation = displayedBuildingObservations.find(
+    const observation = streetRangeBuildingObservations.find(
       (item) => item.observation_id === observationId,
     )
     setSelectedBuildingPanoramaKey(
@@ -394,7 +486,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       setStreetViewCheckPending(false)
       setStreetViewVisible(true)
     }
-  }, [displayedBuildingObservations, streetViewSelectionSource])
+  }, [streetRangeBuildingObservations, streetViewSelectionSource])
 
   const handleClearBuildingPanoramaSelection = useCallback(() => {
     setSelectedBuildingPanoramaKey(null)
@@ -1271,35 +1363,80 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     setReportDownloading(true)
     setReportError('')
     try {
+      const selectedStreetId = areaInventoryScope
+        ? areaInventoryScope.streetId
+        : resolvedStreet?.street_id ?? null
+      const reportStreetId = sections.includes('street') ? null : selectedStreetId
+      const [urbanAssetObservations, buildingObservations, streetViewCoverage] = await Promise.all([
+        sections.includes('urban') || sections.includes('street')
+          ? fetchAllUrbanObservations(reportStreetId)
+          : Promise.resolve([]),
+        sections.includes('building') || sections.includes('street')
+          ? fetchAllBuildingObservations(reportStreetId)
+          : Promise.resolve([]),
+        sections.includes('street')
+          ? fetchStreetViewCoverage()
+          : Promise.resolve(null),
+      ])
+      const streetRoadIds = streetViewCoverage
+        ? [...new Set(streetViewCoverage.features
+          .filter((feature) => feature.properties.availability === 'available')
+          .map((feature) => feature.properties.road_id))]
+        : []
+      const roadIds = sections.includes('street')
+        ? [...new Set([
+          ...streetRoadIds,
+          ...urbanAssetObservations.map((observation) => observation.road_id),
+          ...buildingObservations.map((observation) => observation.road_id),
+        ].filter((roadId): roadId is number => roadId != null))]
+        : []
+      const roadReportData = sections.includes('street')
+        ? await fetchRoadReportData(
+          roadIds,
+          solarScan?.status === 'completed' ? solarScan.buildings : [],
+        )
+        : { labels: [], solar_counts: [] }
       const reportLocation = streetViewPosition ?? roadClickLocation
       await downloadStreetVisualsReport(sections, {
         studyAreaName: 'Coimbatore - Ward 29',
-        analysisStreetName: resolvedStreet?.display_name ?? null,
+        analysisStreetName: sections.includes('street')
+          ? 'All streets with Street View coverage'
+          : reportStreetId
+            ? areaInventoryScope?.label ?? resolvedStreet?.display_name ?? null
+            : null,
         currentLocationName: currentLocation?.address.street_name
           ?? selectedRoad?.properties.street_name
           ?? null,
         currentCoordinates: reportLocation
           ? { latitude: reportLocation.lat, longitude: reportLocation.lng }
           : null,
-        urbanAssetCounts: inventoryCounts,
-        urbanAssetTotal: Object.values(inventoryCounts).reduce((total, count) => total + count, 0),
-        observations: resultObservations,
+        urbanAssetObservations,
+        buildingObservations,
+        streetRoadIds,
+        roadReportData,
+        solarScan,
       })
       setReportDialogOpen(false)
-    } catch {
-      setReportError('The PDF report could not be generated. Please try again.')
+    } catch (error) {
+      setReportError(
+        error instanceof Error
+          ? `The PDF report could not be generated: ${error.message}`
+          : 'The PDF report could not be generated. Please try again.',
+      )
     } finally {
       setReportDownloading(false)
     }
   }, [
+    areaInventoryScope,
     currentLocation,
-    inventoryCounts,
     resolvedStreet,
-    resultObservations,
     roadClickLocation,
+    solarScan,
     selectedRoad,
     streetViewPosition,
   ])
+
+  const ActiveStudyAreaMap = mapProvider === 'google' ? GoogleStudyAreaMap : MapLibreStudyAreaMap
 
   return (
     <main className="workspace">
@@ -1319,9 +1456,13 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       </header>
 
       <div className="workspace-grid">
-        <GoogleStudyAreaMap
+        <ActiveStudyAreaMap
           activeModule={activeIntelligenceModule}
+          streetRangeDrawing={streetRangeDrawing}
+          streetRangeBusy={streetRangeBusy}
+          onStreetRangeComplete={handleStreetRangeComplete}
           currentStreetViewPosition={streetViewPosition}
+          logicalStreetSelection={currentLogicalStreet}
           dataRevision={selectionRevision}
           focusTarget={mapFocusTarget}
           inventoryObservations={shouldShowUrbanInventory(
@@ -1380,19 +1521,34 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
             />
           ) : null}
           toolbarActions={(
-            <button
-              className="download-report-trigger"
-              onClick={() => {
-                setReportError('')
-                setReportDialogOpen(true)
-              }}
-              type="button"
-            >
-              <svg aria-hidden="true" viewBox="0 0 24 24">
-                <path d="M12 3v11m0 0 4-4m-4 4-4-4M5 17v3h14v-3" />
-              </svg>
-              Download Report
-            </button>
+            <>
+              <label className="map-provider-selector">
+                Map
+                <select
+                  aria-label="Map provider"
+                  onChange={(event) => setMapProvider(
+                    event.target.value === 'maplibre' ? 'maplibre' : 'google',
+                  )}
+                  value={mapProvider}
+                >
+                  <option value="google">Google Maps</option>
+                  <option value="maplibre">MapLibre</option>
+                </select>
+              </label>
+              <button
+                className="download-report-trigger"
+                onClick={() => {
+                  setReportError('')
+                  setReportDialogOpen(true)
+                }}
+                type="button"
+              >
+                <svg aria-hidden="true" viewBox="0 0 24 24">
+                  <path d="M12 3v11m0 0 4-4m-4 4-4-4M5 17v3h14v-3" />
+                </svg>
+                Download Report
+              </button>
+            </>
           )}
         />
 
@@ -1407,7 +1563,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           buildingBatch={buildingBatch}
           buildingBatchState={buildingBatchState}
           buildingBatchError={buildingBatchError}
-          buildingObservations={displayedBuildingObservations}
+          buildingObservations={streetRangeBuildingObservations}
           buildingObservationState={buildingObservationState}
           buildingAreaRunId={buildingAreaRun.runId}
           buildingAreaObservationState={buildingAreaObservationState}
@@ -1431,6 +1587,13 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           onObservationsChange={setResultObservations}
           onUrbanQueryResults={setUrbanQueryObservations}
           onPrimaryModuleChange={handlePrimaryModuleChange}
+          streetRangeDrawing={streetRangeDrawing}
+          streetRangeBusy={streetRangeBusy}
+          streetRangeDomain={streetRangeDomain}
+          streetRangeResult={streetRangeResult}
+          streetRangeError={streetRangeError}
+          onStartStreetRange={handleStartStreetRange}
+          onCancelStreetRange={handleCancelStreetRange}
           solarPotentialSelected={solarPotentialSelected}
           solarScan={solarScan}
           solarScanError={solarScanError}

@@ -1,0 +1,845 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import {
+  AttributionControl,
+  LngLatBounds,
+  Map as MapLibreMap,
+  Marker,
+  NavigationControl,
+  Popup,
+  setWorkerUrl,
+  type GeoJSONSource,
+  type GeoJSONSourceSpecification,
+  type MapMouseEvent,
+  type StyleSpecification,
+} from 'maplibre-gl'
+import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
+import 'maplibre-gl/dist/maplibre-gl.css'
+import {
+  fetchCorridors,
+  fetchRoads,
+  fetchRoadSummary,
+  fetchStreetViewCoverage,
+  fetchStudyArea,
+  type RoadFeature,
+} from '../services/api'
+import type { GoogleStudyAreaMapProps, LogicalStreetContext, RoadClickLocation } from './GoogleStudyAreaMap'
+import type { CorridorCollection } from '../services/api'
+import { buildingFloorMarkerColor, buildingPanoramaFloorCount, buildingPanoramaKey, buildingUseLabel } from '../utils/buildingSightings'
+
+setWorkerUrl(workerUrl)
+
+const BASEMAP_STYLE: StyleSpecification = {
+  version: 8,
+  sources: {
+    openStreetMap: {
+      type: 'raster',
+      tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+      tileSize: 256,
+      attribution:
+        '<a href="https://www.openstreetmap.org/copyright" target="_blank">&copy; OpenStreetMap contributors</a>',
+    },
+  },
+  layers: [{ id: 'open-street-map', type: 'raster', source: 'openStreetMap' }],
+}
+
+type LoadState = 'loading' | 'ready' | 'empty' | 'error'
+type LayerVisibility = { studyArea: boolean; streetViewCoverage: boolean }
+type PointFeature = {
+  type: 'Feature'
+  geometry: { type: 'Point'; coordinates: [number, number] }
+  properties: Record<string, string | number | boolean | null>
+}
+
+const EMPTY_POINTS = { type: 'FeatureCollection' as const, features: [] }
+
+function featureCollection(features: PointFeature[]) {
+  return { type: 'FeatureCollection' as const, features }
+}
+
+function pointFeature(
+  location: RoadClickLocation,
+  properties: PointFeature['properties'] = {},
+): PointFeature {
+  return {
+    type: 'Feature',
+    geometry: { type: 'Point', coordinates: [location.lng, location.lat] },
+    properties,
+  }
+}
+
+function pointLocation(geometry: { type: string; coordinates?: unknown } | null | undefined): RoadClickLocation | null {
+  if (geometry?.type !== 'Point' || !Array.isArray(geometry.coordinates)) return null
+  const [lng, lat] = geometry.coordinates
+  return typeof lat === 'number' && typeof lng === 'number' ? { lat, lng } : null
+}
+
+function extendBounds(bounds: LngLatBounds, coordinates: unknown): void {
+  if (!Array.isArray(coordinates)) return
+  if (
+    coordinates.length >= 2
+    && typeof coordinates[0] === 'number'
+    && typeof coordinates[1] === 'number'
+  ) {
+    bounds.extend([coordinates[0], coordinates[1]])
+    return
+  }
+  coordinates.forEach((coordinate) => extendBounds(bounds, coordinate))
+}
+
+function corridorContext(feature: CorridorCollection['features'][number]): LogicalStreetContext {
+  return {
+    corridorId: feature.properties.corridor_id,
+    displayName: feature.properties.display_name,
+    internalLabel: feature.properties.logical_street_id,
+    streetName: feature.properties.street_name,
+    verifiedLengthM: feature.properties.verified_length_m,
+    totalOriginalLengthM: feature.properties.total_original_length_m,
+    coverageStatus: feature.properties.coverage_status,
+  }
+}
+
+function formatVerifiedDistance(distanceM: number): string {
+  return distanceM >= 1000 ? `${(distanceM / 1000).toFixed(2)} km` : `${Math.round(distanceM)} m`
+}
+
+function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
+  const mapContainer = useRef<HTMLDivElement>(null)
+  const mapRef = useRef<MapLibreMap | null>(null)
+  const reloadRoadsRef = useRef<(() => Promise<void>) | null>(null)
+  const roadsByIdRef = useRef(new Map<number, RoadFeature>())
+  const corridorsRef = useRef<CorridorCollection['features']>([])
+  const corridorCentersRef = useRef(new Map<string, RoadClickLocation>())
+  const propsRef = useRef(props)
+  const rangeRef = useRef<{
+    start: RoadClickLocation | null
+    end: RoadClickLocation | null
+    route: RoadClickLocation[]
+    startMarker: Marker | null
+    endMarker: Marker | null
+  }>({ start: null, end: null, route: [], startMarker: null, endMarker: null })
+  const [loadState, setLoadState] = useState<LoadState>('loading')
+  const [roadState, setRoadState] = useState<LoadState>('loading')
+  const [message, setMessage] = useState('Loading OpenStreetMap and official study area...')
+  const [metadata, setMetadata] = useState<Awaited<ReturnType<typeof fetchStudyArea>>['features'][number]['properties'] | null>(null)
+  const [layers, setLayers] = useState<LayerVisibility>({ studyArea: true, streetViewCoverage: false })
+  const [selectedLogicalStreet, setSelectedLogicalStreet] = useState<LogicalStreetContext | null>(
+    props.logicalStreetSelection ?? null,
+  )
+  const [rangeStartSelected, setRangeStartSelected] = useState(false)
+  const [rangeEndpointNotice, setRangeEndpointNotice] = useState('')
+  const {
+    onLogicalStreetChange,
+    streetRangeDrawing,
+    activeModule,
+    solarPotentialVisible,
+    solarPotentialBuildings,
+    buildingObservations,
+    selectedBuildingObservationId,
+    selectedBuildingPanoramaKey,
+    buildingFloorColorMode,
+  } = props
+
+  useEffect(() => {
+    propsRef.current = props
+  }, [props])
+
+  const setData = useCallback((sourceId: string, data: GeoJSONSourceSpecification['data']) => {
+    const source = mapRef.current?.getSource(sourceId) as GeoJSONSource | undefined
+    source?.setData(data)
+  }, [])
+
+  useEffect(() => {
+    const mapContainerNode = mapContainer.current
+    if (!mapContainerNode) return
+    const abortController = new AbortController()
+    let active = true
+    let styleLoaded = false
+    const mountedRange = rangeRef.current
+    const map = new MapLibreMap({
+      container: mapContainerNode,
+      style: BASEMAP_STYLE,
+      center: [76.978, 11.033],
+      zoom: 12,
+      attributionControl: false,
+    })
+    mapRef.current = map
+    map.addControl(new NavigationControl({ showCompass: false }), 'top-left')
+    map.addControl(new AttributionControl({ compact: true }), 'bottom-right')
+    const resizeObserver = new ResizeObserver(() => map.resize())
+    resizeObserver.observe(mapContainerNode)
+
+    const addGeoJsonSource = (id: string, data: GeoJSONSourceSpecification['data']) => {
+      map.addSource(id, { type: 'geojson', data })
+    }
+    const addLine = (
+      id: string,
+      source: string,
+      color: string,
+      width: number,
+      opacity: number,
+      visibility: 'visible' | 'none' = 'visible',
+    ) => {
+      map.addLayer({
+        id,
+        type: 'line',
+        source,
+        layout: { visibility },
+        paint: { 'line-color': color, 'line-width': width, 'line-opacity': opacity },
+      })
+    }
+
+    const installLayers = () => {
+      addGeoJsonSource('official-study-area', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
+      map.addLayer({
+        id: 'official-study-area-fill',
+        type: 'fill',
+        source: 'official-study-area',
+        paint: { 'fill-color': '#60a5fa', 'fill-opacity': 0.12 },
+      })
+      map.addLayer({
+        id: 'official-study-area-outline',
+        type: 'line',
+        source: 'official-study-area',
+        paint: { 'line-color': '#f97316', 'line-width': 3.25 },
+      })
+      addGeoJsonSource('road-network', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
+      addLine('road-network-hit', 'road-network', '#000000', 14, 0.01)
+      addGeoJsonSource('streetview-verified', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
+      addLine('streetview-verified', 'streetview-verified', '#6b7280', 4, 0.95, 'none')
+      addGeoJsonSource('logical-corridors', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
+      addLine('logical-corridors', 'logical-corridors', '#6d28d9', 2, 0.8, 'none')
+      addGeoJsonSource('logical-corridor-labels', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
+      map.addLayer({
+        id: 'logical-corridor-labels',
+        type: 'symbol',
+        source: 'logical-corridor-labels',
+        layout: {
+          visibility: 'none',
+          'text-field': ['get', 'display_name'],
+          'text-size': 10,
+          'text-allow-overlap': false,
+        },
+        paint: { 'text-color': '#4c1d95', 'text-halo-color': '#ffffff', 'text-halo-width': 1.5 },
+      })
+      addGeoJsonSource('resolved-street', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
+      addLine('resolved-street-line', 'resolved-street', '#16a34a', 6, 0.95)
+      addGeoJsonSource('street-range-route', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
+      map.addLayer({
+        id: 'street-range-outline',
+        type: 'line',
+        source: 'street-range-route',
+        paint: { 'line-color': '#ffffff', 'line-width': 10, 'line-opacity': 0.96 },
+      })
+      map.addLayer({
+        id: 'street-range-line',
+        type: 'line',
+        source: 'street-range-route',
+        paint: { 'line-color': '#c62828', 'line-width': 5, 'line-opacity': 0.98 },
+      })
+      addGeoJsonSource('selected-location', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
+      map.addLayer({
+        id: 'selected-location-marker',
+        type: 'circle',
+        source: 'selected-location',
+        paint: {
+          'circle-radius': 8,
+          'circle-color': '#d93025',
+          'circle-stroke-color': '#ffffff',
+          'circle-stroke-width': 2,
+        },
+      })
+      addGeoJsonSource('result-observations', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
+      map.addLayer({
+        id: 'result-observations',
+        type: 'circle',
+        source: 'result-observations',
+        paint: {
+          'circle-radius': 5,
+          'circle-color': ['match', ['get', 'category'], 'building', '#7c3aed', '#0f766e'],
+          'circle-stroke-color': '#ffffff',
+          'circle-stroke-width': 1.5,
+        },
+      })
+      addGeoJsonSource('inventory-observations', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
+      map.addLayer({
+        id: 'inventory-observations',
+        type: 'circle',
+        source: 'inventory-observations',
+        paint: {
+          'circle-radius': ['case', ['==', ['get', 'selected'], 1], 6, 4],
+          'circle-color': '#0f766e',
+          'circle-stroke-color': ['case', ['==', ['get', 'selected'], 1], '#f59e0b', '#ffffff'],
+          'circle-stroke-width': ['case', ['==', ['get', 'selected'], 1], 3, 1],
+        },
+      })
+      addGeoJsonSource('building-observations', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
+      map.addLayer({
+        id: 'building-observations',
+        type: 'circle',
+        source: 'building-observations',
+        paint: {
+          'circle-radius': ['case', ['==', ['get', 'selected'], 1], 6, 4],
+          'circle-color': ['get', 'color'],
+          'circle-stroke-color': ['case', ['==', ['get', 'selected'], 1], '#f59e0b', '#ffffff'],
+          'circle-stroke-width': ['case', ['==', ['get', 'selected'], 1], 3, 1.5],
+        },
+      })
+      addGeoJsonSource('solar-potential', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
+      map.addLayer({
+        id: 'solar-potential',
+        type: 'circle',
+        source: 'solar-potential',
+        paint: {
+          'circle-radius': 5,
+          'circle-color': '#0d9488',
+          'circle-stroke-color': '#ffffff',
+          'circle-stroke-width': 1.5,
+        },
+      })
+    }
+
+    const labelsFor = (corridors: CorridorCollection) => ({
+      type: 'FeatureCollection' as const,
+      features: corridors.features.map((feature) => ({
+        type: 'Feature' as const,
+        geometry: {
+          type: 'Point' as const,
+          coordinates: [feature.properties.label_position.lng, feature.properties.label_position.lat],
+        },
+        properties: {
+          corridor_id: feature.properties.corridor_id,
+          display_name: feature.properties.display_name,
+        },
+      })),
+    })
+
+    const loadRoadData = async () => {
+      setRoadState('loading')
+      try {
+        const [roads, summary, coverage, corridors] = await Promise.all([
+          fetchRoads(abortController.signal),
+          fetchRoadSummary(abortController.signal),
+          fetchStreetViewCoverage(abortController.signal),
+          fetchCorridors(abortController.signal),
+        ])
+        if (!active) return
+        roadsByIdRef.current = new Map(roads.features.map((feature) => [feature.properties.id, feature]))
+        corridorsRef.current = corridors.features
+        corridorCentersRef.current = new Map(corridors.features.map((feature) => [
+          feature.properties.corridor_id,
+          feature.properties.label_position,
+        ]))
+        const verified = {
+          ...coverage,
+          features: coverage.features.filter((feature) => feature.properties.availability === 'available'),
+        }
+        setData('road-network', roads as GeoJSONSourceSpecification['data'])
+        setData('streetview-verified', verified as GeoJSONSourceSpecification['data'])
+        setData('logical-corridors', corridors as GeoJSONSourceSpecification['data'])
+        setData('logical-corridor-labels', labelsFor(corridors) as GeoJSONSourceSpecification['data'])
+        propsRef.current.onSummaryLoad(summary)
+        setRoadState(roads.features.length === 0 ? 'empty' : 'ready')
+      } catch (error) {
+        if (!active || (error instanceof DOMException && error.name === 'AbortError')) return
+        setRoadState('error')
+        propsRef.current.onSummaryLoad(null)
+      }
+    }
+    reloadRoadsRef.current = loadRoadData
+
+    const loadStudyArea = async () => {
+      try {
+        const studyArea = await fetchStudyArea(abortController.signal)
+        if (!active) return
+        if (studyArea.features.length === 0) {
+          setLoadState('empty')
+          setMessage('No official study area is available in the database.')
+          return
+        }
+        setData('official-study-area', studyArea as GeoJSONSourceSpecification['data'])
+        const bounds = new LngLatBounds()
+        studyArea.features.forEach((feature) => extendBounds(bounds, feature.geometry.coordinates))
+        if (!bounds.isEmpty()) map.fitBounds(bounds, { padding: 52, maxZoom: 15, duration: 0 })
+        setMetadata(studyArea.features[0].properties)
+        setLoadState('ready')
+        void loadRoadData()
+      } catch (error) {
+        if (!active || (error instanceof DOMException && error.name === 'AbortError')) return
+        setLoadState('error')
+        setMessage('Could not load the official boundary. Confirm that FastAPI is running on port 8000.')
+      }
+    }
+
+    const updateRange = async (start: RoadClickLocation, end: RoadClickLocation, restore = false) => {
+      const completion = propsRef.current.onStreetRangeComplete
+      if (!completion) return
+      let result
+      try {
+        result = await completion(start, end)
+      } catch (error) {
+        setRangeEndpointNotice(error instanceof Error ? error.message : 'The street segment could not be analyzed. Try different endpoints.')
+        if (restore) {
+          rangeRef.current.startMarker?.setLngLat([rangeRef.current.start?.lng ?? start.lng, rangeRef.current.start?.lat ?? start.lat])
+          rangeRef.current.endMarker?.setLngLat([rangeRef.current.end?.lng ?? end.lng, rangeRef.current.end?.lat ?? end.lat])
+        }
+        return
+      }
+      if (!active) return
+      if (!result) {
+        setRangeEndpointNotice('The endpoints could not be connected by Street View coverage. Move them onto a covered road and try again.')
+        if (restore) {
+          rangeRef.current.startMarker?.setLngLat([rangeRef.current.start?.lng ?? start.lng, rangeRef.current.start?.lat ?? start.lat])
+          rangeRef.current.endMarker?.setLngLat([rangeRef.current.end?.lng ?? end.lng, rangeRef.current.end?.lat ?? end.lat])
+        }
+        return
+      }
+      const route = result.route_coordinates.map(({ latitude, longitude }) => ({ lat: latitude, lng: longitude }))
+      const snappedStart = { lat: result.snapped_start.latitude, lng: result.snapped_start.longitude }
+      const snappedEnd = { lat: result.snapped_end.latitude, lng: result.snapped_end.longitude }
+      rangeRef.current.start = snappedStart
+      rangeRef.current.end = snappedEnd
+      rangeRef.current.route = route
+      setRangeEndpointNotice('')
+      rangeRef.current.startMarker?.setLngLat([snappedStart.lng, snappedStart.lat])
+      rangeRef.current.endMarker?.setLngLat([snappedEnd.lng, snappedEnd.lat])
+      setData('street-range-route', {
+        type: 'FeatureCollection',
+        features: [{
+          type: 'Feature',
+          geometry: { type: 'LineString', coordinates: route.map(({ lat, lng }) => [lng, lat]) },
+          properties: {},
+        }],
+      } as GeoJSONSourceSpecification['data'])
+    }
+
+    const addRangePoint = (location: RoadClickLocation) => {
+      const range = rangeRef.current
+      if (!range.start) {
+        range.start = location
+        setRangeEndpointNotice('')
+        const startElement = document.createElement('div')
+        startElement.className = 'maplibre-range-marker maplibre-range-marker--start'
+        startElement.textContent = 'A'
+        startElement.title = 'Drag along Street View coverage to update the route'
+        range.startMarker = new Marker({ element: startElement, draggable: false })
+          .setLngLat([location.lng, location.lat])
+          .addTo(map)
+        range.startMarker.on('dragend', () => {
+          const { lng, lat } = range.startMarker!.getLngLat()
+          if (range.end) void updateRange({ lat, lng }, range.end, true)
+          else range.start = { lat, lng }
+        })
+        setRangeStartSelected(true)
+        return
+      }
+      range.end = location
+      const endElement = document.createElement('div')
+      endElement.className = 'maplibre-range-marker maplibre-range-marker--end'
+      endElement.textContent = 'B'
+      endElement.title = 'Drag along Street View coverage to update the route'
+      range.endMarker = new Marker({ element: endElement, draggable: false })
+        .setLngLat([location.lng, location.lat])
+        .addTo(map)
+      range.endMarker.on('dragend', () => {
+        const { lng, lat } = range.endMarker!.getLngLat()
+        if (range.start) void updateRange(range.start, { lat, lng }, true)
+      })
+      map.getCanvas().style.cursor = ''
+      setRangeStartSelected(false)
+      void updateRange(range.start, location)
+    }
+
+    const selectMapFeature = (event: MapMouseEvent) => {
+      const feature = map.queryRenderedFeatures(event.point, {
+        layers: ['building-observations', 'inventory-observations', 'solar-potential', 'logical-corridors', 'streetview-verified', 'road-network-hit'],
+      })[0]
+      if (propsRef.current.streetRangeDrawing) {
+        addRangePoint({ lat: event.lngLat.lat, lng: event.lngLat.lng })
+        return
+      }
+      if (feature?.layer.id === 'building-observations') {
+        const observationId = Number(feature.properties?.observation_id)
+        const panoramaKey = String(feature.properties?.panorama_key ?? '')
+        if (Number.isFinite(observationId)) propsRef.current.onBuildingObservationSelect?.(observationId, panoramaKey)
+        map.easeTo({ center: event.lngLat, duration: 300 })
+        return
+      }
+      if (feature?.layer.id === 'inventory-observations') {
+        const observationId = Number(feature.properties?.observation_id)
+        if (Number.isFinite(observationId)) propsRef.current.onInventoryObservationSelect?.(observationId)
+        map.easeTo({ center: event.lngLat, duration: 300 })
+        return
+      }
+      if (feature?.layer.id === 'solar-potential') {
+        const properties = feature.properties
+        const content = document.createElement('div')
+        content.className = 'solar-potential-info-window'
+        const heading = document.createElement('strong')
+        heading.textContent = 'Solar potential'
+        content.append(heading)
+        const details = document.createElement('dl')
+        const rows: Array<[string, string]> = [
+          ['Building type', String(properties?.building_type ?? '').replaceAll('_', ' ')],
+          ['Estimated capacity', `${Number(properties?.estimated_capacity_kw).toLocaleString()} kW`],
+          ['Average monthly generation', `${Number(properties?.estimated_monthly_generation_kwh).toLocaleString()} kWh/month`],
+          ['Solar panels modeled', String(properties?.panels_count ?? '')],
+          ['Imagery quality', String(properties?.imagery_quality ?? '').replaceAll('_', ' ')],
+        ]
+        rows.forEach(([label, value]) => {
+          const row = document.createElement('div')
+          const term = document.createElement('dt')
+          const description = document.createElement('dd')
+          term.textContent = label
+          description.textContent = value
+          row.append(term, description)
+          details.append(row)
+        })
+        const disclaimer = document.createElement('p')
+        disclaimer.textContent = 'Modeled rooftop potential; this does not confirm installed solar panels.'
+        content.append(details, disclaimer)
+        new Popup({ closeButton: true, maxWidth: '280px' })
+          .setLngLat(event.lngLat)
+          .setDOMContent(content)
+          .addTo(map)
+        return
+      }
+      if (feature?.layer.id === 'logical-corridors') {
+        const corridor = corridorsRef.current.find(
+          (item) => item.properties.corridor_id === feature.properties?.corridor_id,
+        )
+        setSelectedLogicalStreet(corridor ? corridorContext(corridor) : null)
+        return
+      }
+      const roadId = Number(feature?.properties?.road_id ?? feature?.properties?.id)
+      const road = roadsByIdRef.current.get(roadId) ?? null
+      setData('selected-location', featureCollection([
+        pointFeature({ lat: event.lngLat.lat, lng: event.lngLat.lng }),
+      ]) as GeoJSONSourceSpecification['data'])
+      setSelectedLogicalStreet(null)
+      propsRef.current.onRoadSelect(road, { lat: event.lngLat.lat, lng: event.lngLat.lng })
+    }
+
+    const updateCursor = (event: MapMouseEvent) => {
+      if (propsRef.current.streetRangeDrawing) {
+        map.getCanvas().style.cursor = 'crosshair'
+        return
+      }
+      const features = map.queryRenderedFeatures(event.point, {
+        layers: ['building-observations', 'inventory-observations', 'solar-potential', 'logical-corridors', 'streetview-verified'],
+      })
+      map.getCanvas().style.cursor = features.length > 0 ? 'pointer' : ''
+    }
+
+    const handleError = () => {
+      if (active && !styleLoaded) {
+        setLoadState('error')
+        setMessage('The basemap could not load. Check the network connection and try again.')
+      }
+    }
+
+    map.on('load', () => {
+      styleLoaded = true
+      installLayers()
+      void loadStudyArea()
+    })
+    map.on('click', selectMapFeature)
+    map.on('mousemove', updateCursor)
+    map.on('error', handleError)
+
+    return () => {
+      active = false
+      abortController.abort()
+      resizeObserver.disconnect()
+      reloadRoadsRef.current = null
+      mountedRange.startMarker?.remove()
+      mountedRange.endMarker?.remove()
+      map.remove()
+      mapRef.current = null
+    }
+  }, [setData])
+
+  useEffect(() => {
+    if (props.dataRevision > 0) void reloadRoadsRef.current?.()
+  }, [props.dataRevision])
+
+  useEffect(() => {
+    if (!mapRef.current || loadState !== 'ready') return
+    mapRef.current.setLayoutProperty('official-study-area-fill', 'visibility', layers.studyArea ? 'visible' : 'none')
+    mapRef.current.setLayoutProperty('official-study-area-outline', 'visibility', layers.studyArea ? 'visible' : 'none')
+    const coverageVisible = layers.streetViewCoverage || streetRangeDrawing
+    mapRef.current.setLayoutProperty('streetview-verified', 'visibility', coverageVisible ? 'visible' : 'none')
+    mapRef.current.setLayoutProperty('road-network-hit', 'visibility', coverageVisible ? 'visible' : 'none')
+    mapRef.current.setLayoutProperty('logical-corridors', 'visibility', coverageVisible ? 'visible' : 'none')
+    mapRef.current.setLayoutProperty('logical-corridor-labels', 'visibility', coverageVisible ? 'visible' : 'none')
+    mapRef.current.setPaintProperty('logical-corridors', 'line-color', [
+    'case',
+    ['==', ['get', 'corridor_id'], selectedLogicalStreet?.corridorId ?? ''],
+    '#4c1d95',
+    '#6d28d9',
+    ])
+  }, [layers, loadState, streetRangeDrawing, selectedLogicalStreet])
+
+  useEffect(() => {
+    onLogicalStreetChange?.(selectedLogicalStreet)
+  }, [onLogicalStreetChange, selectedLogicalStreet])
+
+  useEffect(() => {
+    if (!mapRef.current || loadState !== 'ready') return
+    const position = props.currentStreetViewPosition
+    setData('selected-location', position
+      ? featureCollection([pointFeature(position)])
+      : EMPTY_POINTS as GeoJSONSourceSpecification['data'])
+  }, [loadState, props.currentStreetViewPosition, setData])
+
+  useEffect(() => {
+    if (!mapRef.current || loadState !== 'ready') return
+    if (!props.focusTarget) return
+    const position = props.focusTarget.latitude != null && props.focusTarget.longitude != null
+      ? { lat: props.focusTarget.latitude, lng: props.focusTarget.longitude }
+      : props.focusTarget.streetId
+        ? corridorCentersRef.current.get(props.focusTarget.streetId)
+        : null
+    if (position) mapRef.current.easeTo({
+      center: [position.lng, position.lat],
+      zoom: props.focusTarget.zoom ?? 18,
+      duration: 500,
+    })
+  }, [loadState, props.focusTarget])
+
+  useEffect(() => {
+    if (!mapRef.current || loadState !== 'ready') return
+    if (!props.resolvedStreet) {
+      setData('resolved-street', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
+      return
+    }
+    const street = props.resolvedStreet
+    setData('resolved-street', {
+      type: 'FeatureCollection',
+      features: [{
+        type: 'Feature',
+        geometry: street.geometry,
+        properties: { street_id: street.street_id, display_name: street.display_name },
+      }],
+    } as GeoJSONSourceSpecification['data'])
+    mapRef.current.fitBounds(
+      [[street.bounds.west, street.bounds.south], [street.bounds.east, street.bounds.north]],
+      { padding: 76, duration: 500 },
+    )
+  }, [loadState, props.resolvedStreet, setData])
+
+  useEffect(() => {
+    if (!mapRef.current || loadState !== 'ready') return
+    const points = props.resultObservations ?? []
+    setData('result-observations', featureCollection(points.map((observation) => pointFeature(
+      { lat: observation.latitude, lng: observation.longitude },
+      { category: observation.category, observation_id: observation.observation_id },
+    ))) as GeoJSONSourceSpecification['data'])
+  }, [loadState, props.resultObservations, setData])
+
+  useEffect(() => {
+    if (!mapRef.current || loadState !== 'ready') return
+    const points = (props.inventoryObservations ?? [])
+      .filter((observation) => props.inventoryModelProvider === 'all' || observation.model.provider === props.inventoryModelProvider)
+      .flatMap((observation) => {
+        const location = pointLocation(observation.asset_location) ?? pointLocation(observation.observation_location)
+        return location ? [pointFeature(location, {
+          observation_id: observation.observation_id,
+          selected: observation.observation_id === props.selectedInventoryObservationId ? 1 : 0,
+          asset_type: observation.asset_type,
+        })] : []
+      })
+    setData('inventory-observations', featureCollection(points) as GeoJSONSourceSpecification['data'])
+    const selected = points.find((feature) => feature.properties.selected === 1)
+    if (selected) mapRef.current.easeTo({ center: selected.geometry.coordinates, duration: 300 })
+  }, [
+    loadState,
+    props.inventoryObservations,
+    props.inventoryModelProvider,
+    props.selectedInventoryObservationId,
+    setData,
+  ])
+
+  useEffect(() => {
+    if (!mapRef.current || loadState !== 'ready') return
+    const grouped = new Map<string, typeof buildingObservations>()
+    ;(buildingObservations ?? []).forEach((observation) => {
+      const location = pointLocation(observation.panorama?.camera_location) ?? pointLocation(observation.observation_location)
+      if (!location) return
+      const key = buildingPanoramaKey(observation)
+      const group = grouped.get(key)
+      if (group) group.push(observation)
+      else grouped.set(key, [observation])
+    })
+    const points: PointFeature[] = []
+    grouped.forEach((observations, key) => {
+      const first = observations?.[0]
+      if (!first) return
+      const location = pointLocation(first.panorama?.camera_location) ?? pointLocation(first.observation_location)
+      if (!location) return
+      const representative = observations?.find((item) => item.observation_id === selectedBuildingObservationId) ?? first
+      const floors = buildingPanoramaFloorCount(observations ?? [])
+      const selected = selectedBuildingPanoramaKey === key
+      points.push(pointFeature(location, {
+        observation_id: representative.observation_id,
+        panorama_key: key,
+        selected: selected ? 1 : 0,
+        color: buildingFloorColorMode ? (buildingFloorMarkerColor(floors) ?? '#0f766e') : '#0f766e',
+        title: `Panorama ${first.panorama?.panorama_id ?? 'without a saved panorama ID'} — ${observations?.length ?? 0} building sightings: ${(observations ?? []).map((item) => buildingUseLabel(item.building_use)).join(', ')}`,
+      }))
+    })
+    setData('building-observations', featureCollection(points) as GeoJSONSourceSpecification['data'])
+    if (points.length > 0) {
+      const bounds = new LngLatBounds()
+      points.forEach((point) => bounds.extend(point.geometry.coordinates))
+      mapRef.current.fitBounds(bounds, { padding: 72, maxZoom: 17, duration: 350 })
+    }
+  }, [
+    loadState,
+    buildingObservations,
+    selectedBuildingObservationId,
+    selectedBuildingPanoramaKey,
+    buildingFloorColorMode,
+    setData,
+  ])
+
+  useEffect(() => {
+    if (!mapRef.current || loadState !== 'ready') return
+    const visible = activeModule === 'satellite' && solarPotentialVisible
+    const buildings = visible ? (solarPotentialBuildings ?? []) : []
+    setData('solar-potential', featureCollection(buildings.map((building) => pointFeature(
+      { lat: building.latitude, lng: building.longitude },
+      {
+        building_type: building.building_type,
+        estimated_capacity_kw: building.estimated_capacity_kw,
+        estimated_monthly_generation_kwh: building.estimated_monthly_generation_kwh,
+        panels_count: building.panels_count,
+        imagery_quality: building.imagery_quality,
+      },
+    ))) as GeoJSONSourceSpecification['data'])
+  }, [activeModule, loadState, solarPotentialBuildings, solarPotentialVisible, setData])
+
+  useEffect(() => {
+    if (!mapRef.current) return
+    if (streetRangeDrawing) {
+      rangeRef.current.startMarker?.remove()
+      rangeRef.current.endMarker?.remove()
+      rangeRef.current.startMarker = null
+      rangeRef.current.endMarker = null
+      rangeRef.current.start = null
+      rangeRef.current.end = null
+      rangeRef.current.route = []
+      setData('street-range-route', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
+      mapRef.current.getCanvas().style.cursor = 'crosshair'
+    } else if (!streetRangeDrawing) {
+      mapRef.current.getCanvas().style.cursor = ''
+    }
+  }, [setData, streetRangeDrawing])
+
+  useEffect(() => {
+    const draggable = !props.streetRangeBusy && !streetRangeDrawing
+    rangeRef.current.startMarker?.setDraggable(draggable)
+    rangeRef.current.endMarker?.setDraggable(draggable)
+  }, [props.streetRangeBusy, streetRangeDrawing])
+
+  const mapStateMessage = loadState === 'loading'
+    ? 'Loading OpenStreetMap'
+    : loadState === 'empty'
+      ? 'No study area found'
+      : 'Map unavailable'
+
+  return (
+    <section className="map-preview" aria-label="MapLibre map with official study area and OSM roads">
+      <div className="map-toolbar">
+        <span>Study area and logical streets</span>
+        <div className="map-toolbar__status">
+          {props.toolbarActions}
+          <span className="demo-pill">MapLibre · OpenStreetMap</span>
+        </div>
+      </div>
+      <div className="map-canvas map-canvas--live">
+        <div className="study-area-map" ref={mapContainer} />
+        {streetRangeDrawing && (
+          <div className="street-range-map-notice" role="status">
+            <strong>{rangeStartSelected ? 'Choose the end point' : 'Choose the start point'}</strong>
+            <span>Click two points. The red route follows connected Street View coverage roads; endpoints snap within 25 m. After analysis, drag A or B along coverage to recalculate.</span>
+            <small>Counts use saved detections only; no new AI analysis will run.</small>
+          </div>
+        )}
+        {rangeEndpointNotice && !props.streetRangeBusy && (
+          <div className="street-range-map-notice" role="status">
+            <strong>Endpoint not moved</strong><span>{rangeEndpointNotice}</span>
+          </div>
+        )}
+        {props.streetRangeBusy && (
+          <div className="street-range-map-notice street-range-map-notice--busy" role="status">
+            <span className="map-loader" aria-hidden="true" /><strong>Counting saved detections in this street segment…</strong>
+          </div>
+        )}
+        <div className="map-layer-control" aria-label="Map layers">
+          <strong>Layers</strong>
+          <label>
+            <input checked={layers.studyArea} onChange={(event) => setLayers((current) => ({ ...current, studyArea: event.target.checked }))} type="checkbox" />
+            Study area
+          </label>
+          <label>
+            <input checked={layers.streetViewCoverage || streetRangeDrawing} disabled={streetRangeDrawing} onChange={(event) => setLayers((current) => ({ ...current, streetViewCoverage: event.target.checked }))} type="checkbox" />
+            Street View coverage
+          </label>
+          <label className="is-disabled"><input disabled type="checkbox" /> Parcels</label>
+        </div>
+        {props.activeModule !== 'property' && (
+          <div className="map-model-control" aria-label="Detection model results">
+            <strong>Inventory model</strong>
+            {(['all', 'ultralytics', 'amazon-bedrock'] as const).map((provider) => (
+              <label key={provider}>
+                <input
+                  checked={props.inventoryModelProvider === provider}
+                  name="urban-asset-inventory-model"
+                  onChange={() => props.onInventoryModelProviderChange(provider)}
+                  type="radio"
+                />
+                {provider === 'all' ? 'Both' : provider === 'ultralytics' ? 'YOLO' : 'Nova Lite'}
+              </label>
+            ))}
+          </div>
+        )}
+        {loadState !== 'ready' && (
+          <div className={`map-state map-state--${loadState}`} role="status">
+            {loadState === 'loading' && <span className="map-loader" aria-hidden="true" />}
+            <strong>{mapStateMessage}</strong><p>{message}</p>
+          </div>
+        )}
+        {loadState === 'ready' && roadState === 'error' && (
+          <div className="road-layer-notice" role="status">OSM analytical roads could not be loaded. The official boundary remains available.</div>
+        )}
+        {loadState === 'ready' && roadState === 'empty' && (
+          <div className="road-layer-notice" role="status">No roads are currently available inside the study area.</div>
+        )}
+        {loadState === 'ready' && metadata && (
+          <div className="study-area-summary">
+            <span>Official study boundary</span>
+            <strong>{metadata.townname} - Ward {metadata.ward_lgd_name}</strong>
+            <p>{metadata.zone}, {metadata.state}</p>
+            <small>Source: FarmwiseAI-provided study boundary</small>
+          </div>
+        )}
+        {loadState === 'ready' && selectedLogicalStreet && (
+          <div className="logical-street-info" aria-live="polite">
+            <span>Street</span>
+            <strong>{selectedLogicalStreet.displayName}</strong>
+            <dl>
+              <div><dt>Verified Street View</dt><dd>{formatVerifiedDistance(selectedLogicalStreet.verifiedLengthM)}</dd></div>
+              <div><dt>Coverage</dt><dd>{selectedLogicalStreet.coverageStatus === 'verified' ? 'Verified' : 'Verified portions'}</dd></div>
+              {selectedLogicalStreet.coverageStatus === 'partial' && (
+                <div><dt>Original corridor</dt><dd>{formatVerifiedDistance(selectedLogicalStreet.totalOriginalLengthM)}</dd></div>
+              )}
+            </dl>
+          </div>
+        )}
+        {props.streetViewPanel && <div className="map-streetview-window">{props.streetViewPanel}</div>}
+      </div>
+    </section>
+  )
+}
+
+export default MapLibreStudyAreaMap

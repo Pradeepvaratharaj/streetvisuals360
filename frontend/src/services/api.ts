@@ -1,28 +1,45 @@
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000'
 let analysisCsrfToken: string | null = null
 let analysisSessionRequest: Promise<string> | null = null
+let analysisSessionRenewal: Promise<string> | null = null
+let analysisSessionGeneration = 0
+
+async function requestAnalysisSession(generation: number): Promise<string> {
+  const response = await fetch(`${API_BASE_URL}/auth/analysis/session`, {
+    method: 'POST',
+    credentials: 'include',
+  })
+  const session = await batchResponse<{
+    authenticated: true
+    csrf_token: string
+    expires_at: number
+    user_id: string
+  }>(response)
+  if (generation === analysisSessionGeneration) {
+    analysisCsrfToken = session.csrf_token
+  }
+  return session.csrf_token
+}
 
 async function ensureAnalysisSession(forceRenewal = false): Promise<string> {
   if (forceRenewal) {
+    if (analysisSessionRenewal) return analysisSessionRenewal
+    analysisSessionGeneration += 1
     analysisCsrfToken = null
     analysisSessionRequest = null
+    const generation = analysisSessionGeneration
+    const renewal = requestAnalysisSession(generation)
+    analysisSessionRenewal = renewal
+    try {
+      return await renewal
+    } finally {
+      if (analysisSessionRenewal === renewal) analysisSessionRenewal = null
+    }
   }
+  if (analysisSessionRenewal) return analysisSessionRenewal
   if (analysisCsrfToken) return analysisCsrfToken
   if (!analysisSessionRequest) {
-    const request = (async () => {
-      const response = await fetch(`${API_BASE_URL}/auth/analysis/session`, {
-        method: 'POST',
-        credentials: 'include',
-      })
-      const session = await batchResponse<{
-        authenticated: true
-        csrf_token: string
-        expires_at: number
-        user_id: string
-      }>(response)
-      analysisCsrfToken = session.csrf_token
-      return session.csrf_token
-    })()
+    const request = requestAnalysisSession(analysisSessionGeneration)
     analysisSessionRequest = request
     void request.then(
       () => {
@@ -34,6 +51,20 @@ async function ensureAnalysisSession(forceRenewal = false): Promise<string> {
     )
   }
   return analysisSessionRequest
+}
+
+async function fetchWithAnalysisSession(
+  url: string,
+  signal?: AbortSignal,
+): Promise<Response> {
+  await ensureAnalysisSession()
+  const request = () => fetch(url, { credentials: 'include', signal })
+  let response = await request()
+  if (response.status === 401) {
+    await ensureAnalysisSession(true)
+    response = await request()
+  }
+  return response
 }
 
 export type StudyAreaProperties = {
@@ -79,6 +110,17 @@ export type RoadFeature = {
     coordinates: number[][][]
   }
   properties: RoadProperties
+}
+
+export type RoadReportLabel = {
+  road_id: number
+  street_name: string | null
+  locality: string | null
+}
+
+export type RoadReportData = {
+  labels: RoadReportLabel[]
+  solar_counts: Array<{ road_id: number; solar_potential_buildings: number }>
 }
 
 export type RoadCollection = {
@@ -165,6 +207,23 @@ export type RoadSummary = {
   selected_unnamed_corridor_count: number
   selected_logical_corridor_count: number
   coverage_method: string
+}
+
+export type StreetRangeDomain = 'urban' | 'building'
+
+export type StreetRangeAnalysisResult = {
+  domain: StreetRangeDomain
+  asset_counts: Record<string, number>
+  total_assets: number
+  road_ids: number[]
+  street_names: string[]
+  asset_corridor_m: number
+  route_coordinates: Array<{ latitude: number; longitude: number }>
+  snapped_start: { latitude: number; longitude: number }
+  snapped_end: { latitude: number; longitude: number }
+  route_length_m: number
+  route_source: 'street_view_coverage' | 'road_network_fallback'
+  building_observation_ids: number[]
 }
 
 export type StreetViewSample = {
@@ -767,9 +826,9 @@ export async function fetchSolarPotentialScan(
   scanId: string,
   signal: AbortSignal,
 ): Promise<SolarPotentialScan> {
-  const response = await fetch(
+  const response = await fetchWithAnalysisSession(
     `${API_BASE_URL}/intelligence/satellite/solar-potential/scans/${encodeURIComponent(scanId)}`,
-    { credentials: 'include', signal },
+    signal,
   )
   return batchResponse<SolarPotentialScan>(response)
 }
@@ -808,8 +867,62 @@ export function fetchRoads(signal?: AbortSignal): Promise<RoadCollection> {
   return fetchRoadCollection('/roads', signal)
 }
 
+export async function analyzeStreetRange(
+  domain: StreetRangeDomain,
+  start: { lat: number; lng: number },
+  end: { lat: number; lng: number },
+): Promise<StreetRangeAnalysisResult> {
+  const response = await fetch(`${API_BASE_URL}/intelligence/street-range-counts`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      domain,
+      start: { latitude: start.lat, longitude: start.lng },
+      end: { latitude: end.lat, longitude: end.lng },
+    }),
+  })
+  if (!response.ok) {
+    let message = 'Street range analysis failed'
+    try {
+      const body: unknown = await response.json()
+      if (
+        body
+        && typeof body === 'object'
+        && 'detail' in body
+        && typeof body.detail === 'string'
+      ) {
+        message = body.detail
+      }
+    } catch {
+      message = 'Street range analysis failed'
+    }
+    throw new Error(message)
+  }
+  return response.json() as Promise<StreetRangeAnalysisResult>
+}
+
 export function fetchSelectedRoads(signal?: AbortSignal): Promise<RoadCollection> {
   return fetchRoadCollection('/roads/selected', signal)
+}
+
+export async function fetchRoadReportData(
+  roadIds: number[],
+  solarBuildings: SolarPotentialBuilding[],
+): Promise<RoadReportData> {
+  if (roadIds.length === 0) return { labels: [], solar_counts: [] }
+  const response = await fetch(`${API_BASE_URL}/roads/report-data`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      road_ids: [...new Set(roadIds)],
+      solar_buildings: solarBuildings.map(({ latitude, longitude }) => ({
+        latitude,
+        longitude,
+      })),
+    }),
+  })
+  if (!response.ok) throw new Error('Street-wise report data request failed')
+  return response.json() as Promise<RoadReportData>
 }
 
 export async function fetchRoad(roadId: number, signal?: AbortSignal): Promise<RoadFeature> {
@@ -1075,9 +1188,9 @@ export async function fetchUrbanAssetStreetBatch(
   runId: number,
   signal?: AbortSignal,
 ): Promise<UrbanAssetBatchProgress> {
-  const response = await fetch(
+  const response = await fetchWithAnalysisSession(
     `${API_BASE_URL}/intelligence/urban-assets/street-batches/${runId}`,
-    { credentials: 'include', signal },
+    signal,
   )
   return batchResponse<UrbanAssetBatchProgress>(response)
 }
@@ -1105,9 +1218,9 @@ export async function fetchBuildingStreetBatch(
   runId: number,
   signal?: AbortSignal,
 ): Promise<BuildingStreetBatchProgress> {
-  const response = await fetch(
+  const response = await fetchWithAnalysisSession(
     `${API_BASE_URL}/intelligence/buildings/street-batches/${runId}`,
-    { credentials: 'include', signal },
+    signal,
   )
   return batchResponse<BuildingStreetBatchProgress>(response)
 }
@@ -1155,14 +1268,13 @@ export async function fetchStudyAreaBuildingObservations(
   signal?: AbortSignal,
   offset = 0,
 ): Promise<BuildingObservationList> {
-  await ensureAnalysisSession()
   const query = new URLSearchParams({
     limit: '1000',
     offset: String(offset),
   })
-  const response = await fetch(
+  const response = await fetchWithAnalysisSession(
     `${API_BASE_URL}/intelligence/buildings/observations/study-area?${query.toString()}`,
-    { credentials: 'include', signal },
+    signal,
   )
   return batchResponse<BuildingObservationList>(response)
 }
@@ -1172,14 +1284,13 @@ export async function fetchBuildingAreaObservations(
   signal?: AbortSignal,
   offset = 0,
 ): Promise<BuildingObservationList> {
-  await ensureAnalysisSession()
   const query = new URLSearchParams({
     limit: '1000',
     offset: String(offset),
   })
-  const response = await fetch(
+  const response = await fetchWithAnalysisSession(
     `${API_BASE_URL}/intelligence/buildings/area-runs/${runId}/observations?${query.toString()}`,
-    { credentials: 'include', signal },
+    signal,
   )
   return batchResponse<BuildingObservationList>(response)
 }
@@ -1204,8 +1315,9 @@ export type AreaProgress = {
   failures: { job_id: number; reason: string }[]
 }
 export async function previewAreaAnalysis(): Promise<AreaPlan> {
-  await ensureAnalysisSession()
-  return batchResponse<AreaPlan>(await fetch(`${API_BASE_URL}/intelligence/urban-assets/area-batches/preview`, { credentials: 'include' }))
+  return batchResponse<AreaPlan>(await fetchWithAnalysisSession(
+    `${API_BASE_URL}/intelligence/urban-assets/area-batches/preview`,
+  ))
 }
 export async function startAreaAnalysis(plan: AreaPlan): Promise<{ run_id: number }> {
   const csrf = await ensureAnalysisSession()
@@ -1215,8 +1327,10 @@ export async function startAreaAnalysis(plan: AreaPlan): Promise<{ run_id: numbe
   }))
 }
 export async function fetchAreaAnalysis(runId: number, signal?: AbortSignal): Promise<AreaProgress> {
-  await ensureAnalysisSession()
-  return batchResponse(await fetch(`${API_BASE_URL}/intelligence/urban-assets/area-batches/${runId}`, { credentials: 'include', signal }))
+  return batchResponse(await fetchWithAnalysisSession(
+    `${API_BASE_URL}/intelligence/urban-assets/area-batches/${runId}`,
+    signal,
+  ))
 }
 export async function controlAreaAnalysis(runId: number, paused: boolean) {
   const csrf = await ensureAnalysisSession()
@@ -1243,10 +1357,9 @@ export type BuildingAreaProgress = {
 const BUILDING_AREA_BATCH_URL = `${API_BASE_URL}/intelligence/buildings/area-batches`
 
 export async function previewBuildingAreaAnalysis(): Promise<AreaPlan> {
-  await ensureAnalysisSession()
-  return batchResponse<AreaPlan>(await fetch(`${BUILDING_AREA_BATCH_URL}/preview`, {
-    credentials: 'include',
-  }))
+  return batchResponse<AreaPlan>(await fetchWithAnalysisSession(
+    `${BUILDING_AREA_BATCH_URL}/preview`,
+  ))
 }
 
 export async function startBuildingAreaAnalysis(
@@ -1272,11 +1385,10 @@ export async function fetchBuildingAreaAnalysis(
   runId: number,
   signal?: AbortSignal,
 ): Promise<BuildingAreaProgress> {
-  await ensureAnalysisSession()
-  return batchResponse(await fetch(`${BUILDING_AREA_BATCH_URL}/${runId}`, {
-    credentials: 'include',
+  return batchResponse(await fetchWithAnalysisSession(
+    `${BUILDING_AREA_BATCH_URL}/${runId}`,
     signal,
-  }))
+  ))
 }
 
 export async function controlBuildingAreaAnalysis(
