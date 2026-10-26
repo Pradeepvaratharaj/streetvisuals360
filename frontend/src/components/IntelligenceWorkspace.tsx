@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { assetSymbolDrawing } from '../services/assetSymbols'
 import AssetIdentityReview from './AssetIdentityReview'
 import BuildingAreaBatch from './BuildingAreaBatch'
+import BuildingFootprintComparison from './BuildingFootprintComparison'
 import PreAiWorkspace from './PreAiWorkspace'
 import type {
   BuildingObservation as SavedBuildingObservation,
@@ -1471,6 +1472,7 @@ function SatelliteModule({
           text="Solar Potential results appear as teal map markers when selected."
         />
       )}
+      <BuildingFootprintComparison />
     </>
   )
 }

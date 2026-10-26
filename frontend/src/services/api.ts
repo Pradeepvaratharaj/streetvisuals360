@@ -833,6 +833,59 @@ export async function fetchSolarPotentialScan(
   return batchResponse<SolarPotentialScan>(response)
 }
 
+export type BuildingFootprintComparison = {
+  open_buildings_total: number
+  open_buildings_matched_to_osm: number
+  open_buildings_not_in_osm: number
+  osm_buildings_total: number
+  osm_buildings_matched_to_open_buildings: number
+  osm_buildings_not_in_open_buildings: number
+  open_buildings_area_m2: number
+  osm_buildings_area_m2: number
+  match_rule: string
+  osm_snapshot_at: string | null
+  attribution: string
+}
+
+export async function fetchBuildingFootprintComparison(
+  signal: AbortSignal,
+): Promise<BuildingFootprintComparison> {
+  const response = await fetchWithAnalysisSession(
+    `${API_BASE_URL}/intelligence/satellite/building-footprints/comparison`,
+    signal,
+  )
+  return batchResponse<BuildingFootprintComparison>(response)
+}
+
+export type BuildingUseClass = 'residential' | 'commercial' | 'other' | 'unclassified'
+
+export type BuildingFootprintOverlay = {
+  type: 'FeatureCollection'
+  counts: Record<BuildingUseClass, number>
+  features: Array<{
+    type: 'Feature'
+    geometry: { type: 'Polygon' | 'MultiPolygon'; coordinates: unknown }
+    properties: {
+      source: 'open_buildings'
+      footprint_id: string
+      use_class: BuildingUseClass
+      observations: number
+      area_m2: number | null
+      confidence: number | null
+    }
+  }>
+}
+
+export async function fetchBuildingFootprintOverlay(
+  signal: AbortSignal,
+): Promise<BuildingFootprintOverlay> {
+  const response = await fetchWithAnalysisSession(
+    `${API_BASE_URL}/intelligence/satellite/building-footprints/use-overlay`,
+    signal,
+  )
+  return batchResponse<BuildingFootprintOverlay>(response)
+}
+
 function isRoadCollection(value: unknown): value is RoadCollection {
   if (!value || typeof value !== 'object') return false
 

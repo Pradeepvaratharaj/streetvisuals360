@@ -19,6 +19,8 @@ import {
   type UrbanAssetInventoryItem,
 } from '../services/api'
 import { loadGoogleMapLibraries } from '../services/googleMaps'
+import type { BuildingFootprintOverlay, BuildingUseClass } from '../services/api'
+import { FOOTPRINT_USE_STYLE, footprintInfoContent } from '../utils/buildingFootprintOverlay'
 import type { MapFocusTarget } from '../types/intelligence'
 import type { IntelligenceMapModule } from '../utils/mapObservationVisibility'
 import {
@@ -115,6 +117,7 @@ export type GoogleStudyAreaMapProps = {
   selectedBuildingPanoramaKey?: string | null
   buildingFloorColorMode?: boolean
   onBuildingObservationSelect?: (observationId: number, panoramaKey: string) => void
+  footprintOverlay?: BuildingFootprintOverlay | null
   solarPotentialVisible?: boolean
   solarPotentialBuildings?: SolarPotentialBuilding[]
   streetRangeDrawing?: boolean
@@ -259,6 +262,7 @@ function GoogleStudyAreaMap({
   buildingFloorColorMode = false,
   onBuildingObservationSelect,
   activeModule,
+  footprintOverlay = null,
   solarPotentialVisible = false,
   solarPotentialBuildings = [],
   streetRangeDrawing = false,
@@ -715,6 +719,41 @@ function GoogleStudyAreaMap({
     solarPotentialBuildings,
     solarPotentialVisible,
   ])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || mapState !== 'ready' || activeModule !== 'satellite' || !footprintOverlay) return
+    const dataLayer = new google.maps.Data({ map })
+    dataLayer.addGeoJson(footprintOverlay)
+    dataLayer.setStyle((feature) => {
+      const useClass = feature.getProperty('use_class') as BuildingUseClass
+      const color = FOOTPRINT_USE_STYLE[useClass]?.color ?? '#94a3b8'
+      return {
+        fillColor: color,
+        fillOpacity: 0.45,
+        strokeColor: color,
+        strokeWeight: 1,
+        zIndex: 5,
+        clickable: true,
+      }
+    })
+    const infoWindow = new google.maps.InfoWindow()
+    dataLayer.addListener('click', (event: google.maps.Data.MouseEvent) => {
+      infoWindow.setContent(footprintInfoContent({
+        use_class: event.feature.getProperty('use_class'),
+        footprint_id: event.feature.getProperty('footprint_id'),
+        observations: event.feature.getProperty('observations'),
+        area_m2: event.feature.getProperty('area_m2'),
+      }))
+      if (event.latLng) infoWindow.setPosition(event.latLng)
+      infoWindow.open(map)
+    })
+    return () => {
+      infoWindow.close()
+      google.maps.event.clearInstanceListeners(dataLayer)
+      dataLayer.setMap(null)
+    }
+  }, [activeModule, mapState, footprintOverlay])
 
   useEffect(() => {
     boundaryLayerRef.current?.setMap(layers.studyArea ? mapRef.current : null)

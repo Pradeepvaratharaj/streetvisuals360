@@ -12,6 +12,8 @@ const BUILDING_USE_STYLES: Record<string, { code: string; color: string }> = {
   unknown: { code: '?', color: '#64748b' },
 }
 
+const MIXED_USE_MINIMUM_CONFIDENCE = 0.95
+
 export function buildingFloorMarkerColor(floors: number | null): string | null {
   if (floors === 1) return '#2563eb'
   if (floors === 2) return '#eab308'
@@ -149,6 +151,8 @@ export function matchesBuildingCharacteristic(
       return matchesBuildingUseFilter(observation, 'residential')
     case 'mixed-use':
       return matchesBuildingUseFilter(observation, 'mixed_use')
+        && observation.confidence >= MIXED_USE_MINIMUM_CONFIDENCE
+        && observation.confidence <= 1
     case 'floors':
       return observation.visible_floors != null && observation.visible_floors > 0
     case 'commercial':

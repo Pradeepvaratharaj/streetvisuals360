@@ -54,6 +54,8 @@ import {
   type SolarPotentialScan,
   type StreetRangeAnalysisResult,
   type StreetRangeDomain,
+  type BuildingFootprintOverlay,
+  fetchBuildingFootprintOverlay,
 } from '../services/api'
 import type { IntelligenceMapCallbacks, MapFocusTarget } from '../types/intelligence'
 import {
@@ -211,6 +213,15 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [streetRangeResult, setStreetRangeResult] = useState<StreetRangeAnalysisResult | null>(null)
   const [streetRangeError, setStreetRangeError] = useState('')
   const [solarPotentialSelected, setSolarPotentialSelected] = useState(false)
+  const [footprintOverlay, setFootprintOverlay] = useState<BuildingFootprintOverlay | null>(null)
+  useEffect(() => {
+    if (activeIntelligenceModule !== 'satellite' || footprintOverlay) return
+    const controller = new AbortController()
+    fetchBuildingFootprintOverlay(controller.signal)
+      .then(setFootprintOverlay)
+      .catch(() => undefined)
+    return () => controller.abort()
+  }, [activeIntelligenceModule, footprintOverlay])
   const [solarScan, setSolarScan] = useState<SolarPotentialScan | null>(null)
   const [solarScanError, setSolarScanError] = useState('')
   const [solarScanStarting, setSolarScanStarting] = useState(false)
@@ -375,10 +386,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
         ? current
         : { runId, status }
     ))
-    if (runId == null) {
-      setBuildingAreaObservations([])
-      setBuildingAreaObservationState('idle')
-    } else if (buildingAreaRun.runId !== runId) {
+    if (buildingAreaRun.runId !== runId) {
       setBuildingAreaObservations([])
       setBuildingAreaObservationState('loading')
     }
@@ -1474,6 +1482,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
             ? mapBuildingObservations
             : []}
           solarPotentialVisible={solarPotentialSelected}
+          footprintOverlay={activeIntelligenceModule === 'satellite' ? footprintOverlay : null}
           solarPotentialBuildings={solarPotentialBuildings}
           buildingFloorColorMode={
             activeIntelligenceModule === 'property'

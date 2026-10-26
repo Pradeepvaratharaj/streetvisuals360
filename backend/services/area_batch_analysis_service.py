@@ -164,6 +164,256 @@ def public_plan(plan):
     return {key: value for key, value in plan.items() if not key.startswith('_')}
 
 
+def plan_building_failed_refetch(
+    count,
+    authorization,
+    *,
+    connection_factory=get_database_connection,
+    scope_validator=validate_imagery_authorization_scope,
+    persist_quota_increase=False,
+):
+    if not 1 <= count <= 50:
+        raise ValueError('Building image refetch count must be between 1 and 50')
+    validate_imagery_authorization(
+        authorization,
+        expected_provider=GOOGLE_STATIC_PROVIDER,
+        expected_reference=authorization.reference,
+    )
+    with connection_factory() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute("""
+                WITH latest_area AS (
+                    SELECT processing_metadata->'area_job_ids' AS job_ids
+                    FROM analysis_runs
+                    WHERE intelligence_type='building'
+                      AND target_type='study_area'
+                      AND target_reference LIKE 'building-area:%'
+                    ORDER BY run_id DESC
+                    LIMIT 1
+                ), ranked AS (
+                    SELECT job.job_id AS source_job_id,
+                           job.model_id, job.checkpoint_sample_id,
+                           job.source_provider, job.source_image_identifier,
+                           job.view_identifier AS original_view_identifier,
+                           ST_Y(job.camera_geometry) AS latitude,
+                           ST_X(job.camera_geometry) AS longitude,
+                           job.heading, job.pitch, job.field_of_view,
+                           job.model_version, job.model_sha256,
+                           job.inference_config_version,
+                           job.confidence_threshold, job.road_id, job.street_id,
+                           job.source_authorization_reference,
+                           job.source_metadata,
+                           job.result_metadata->'failure_diagnostic'->>'category'
+                               AS failure_category,
+                           ROW_NUMBER() OVER (
+                               PARTITION BY job.source_image_identifier
+                               ORDER BY
+                                   CASE job.result_metadata->'failure_diagnostic'->>'category'
+                                       WHEN 'bedrock_request_failed' THEN 0 ELSE 1
+                                   END,
+                                   job.job_id
+                           ) AS panorama_rank
+                    FROM latest_area
+                    JOIN LATERAL jsonb_array_elements_text(latest_area.job_ids)
+                        AS member(job_id) ON TRUE
+                    JOIN urban_asset_analysis_jobs job
+                        ON job.job_id=member.job_id::bigint
+                    WHERE job.status='failed'
+                      AND job.failure_reason='inference_failure'
+                      AND job.result_metadata->'failure_diagnostic'->>'category'
+                          IN ('bedrock_request_failed', 'inference_error')
+                      AND NOT (job.source_metadata ? 'retry_of_job_id')
+                      AND NOT EXISTS (
+                          SELECT 1
+                          FROM urban_asset_analysis_jobs retry
+                          WHERE retry.source_metadata->>'retry_of_job_id'=job.job_id::text
+                      )
+                )
+                SELECT * FROM ranked
+                WHERE panorama_rank=1
+                ORDER BY CASE failure_category
+                    WHEN 'bedrock_request_failed' THEN 0 ELSE 1 END,
+                    source_job_id
+            """)
+            candidates = _rows(cursor)
+            selected = []
+            for candidate in candidates:
+                location = CameraLocation(
+                    latitude=candidate['latitude'],
+                    longitude=candidate['longitude'],
+                )
+                try:
+                    scope_validator(location, authorization)
+                except ImageryAuthorizationError:
+                    continue
+                selected.append(candidate)
+                if len(selected) == count:
+                    break
+            if len(selected) < count:
+                raise AreaBatchError(
+                    f'Only {len(selected)} eligible failed images are available for refetch'
+                )
+            remaining = _remaining_quota(
+                cursor,
+                authorization,
+                count,
+                persist_increase=persist_quota_increase,
+            )
+    source_job_ids = [candidate['source_job_id'] for candidate in selected]
+    plan_id = hashlib.sha256(json.dumps({
+        'authorization': authorization.reference,
+        'kind': 'building-failed-image-refetch-v1',
+        'source_job_ids': source_job_ids,
+    }, sort_keys=True).encode()).hexdigest()
+    return {
+        'plan_id': plan_id,
+        'new_image_requests': count,
+        'selected_failed_images': count,
+        'distinct_panoramas': count,
+        'selection_policy': 'one_transient_failure_per_panorama',
+        'remaining_quota': remaining,
+        'can_schedule': count <= remaining,
+        '_candidates': selected,
+    }
+
+
+def schedule_building_failed_refetch(
+    authorization,
+    model,
+    owner,
+    expected_plan_id,
+    approved_image_budget,
+    *,
+    connection_factory=get_database_connection,
+    scope_validator=validate_imagery_authorization_scope,
+):
+    if approved_image_budget <= 0 or approved_image_budget > 50:
+        raise ValueError('Approved building refetch budget must be between 1 and 50')
+    with connection_factory() as connection:
+        @contextmanager
+        def shared_connection():
+            yield connection
+
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s,0))",
+                ('sv360-building-failed-refetch',),
+            )
+            plan = plan_building_failed_refetch(
+                approved_image_budget,
+                authorization,
+                connection_factory=shared_connection,
+                scope_validator=scope_validator,
+                persist_quota_increase=True,
+            )
+            if plan['plan_id'] != expected_plan_id:
+                raise AreaBatchError(
+                    'Failed-image eligibility changed. Preview the retry request again.'
+                )
+            if not plan['can_schedule']:
+                raise AreaBatchError('Insufficient approved image quota for this retry')
+            reference = 'building-refetch:' + plan['plan_id']
+            cursor.execute(
+                """SELECT run_id,processing_metadata->>'requested_by_user_id'
+                   FROM analysis_runs
+                   WHERE intelligence_type='building' AND target_type='study_area'
+                     AND target_reference=%s
+                   ORDER BY run_id LIMIT 1""",
+                (reference,),
+            )
+            previous = cursor.fetchone()
+            if previous:
+                if previous[1] != owner:
+                    raise AreaBatchError('This retry batch belongs to another user')
+                return {'run_id': previous[0], 'created': False}
+            metadata = {
+                **public_plan(plan),
+                'requested_by_user_id': owner,
+                'approved_image_budget': approved_image_budget,
+                'paused': False,
+                'coverage_basis': 'explicit_failed_image_refetch',
+                'unresolved_street_panoramas': sum(
+                    candidate['street_id'] is None
+                    for candidate in plan['_candidates']
+                ),
+                'total_viewpoints': approved_image_budget,
+                'retry_kind': 'same_panorama_same_view',
+            }
+            cursor.execute("""
+                INSERT INTO analysis_runs(
+                    intelligence_type,target_type,target_reference,status,
+                    requested_query,processing_metadata
+                ) VALUES ('building','study_area',%s,'pending',%s,%s::jsonb)
+                RETURNING run_id
+            """, (
+                reference,
+                'Explicit retry of 50 transient Building Intelligence failures',
+                json.dumps(metadata),
+            ))
+            run_id = cursor.fetchone()[0]
+            model_id = register_analysis_model(
+                cursor,
+                run_id=run_id,
+                name=model.name,
+                version=model.version,
+                provider=model.provider,
+                model_type=model.model_type,
+                metadata={'inference_identity_sha256': model.artifact_sha256},
+                role='primary',
+            )
+            job_ids = []
+            for candidate in plan['_candidates']:
+                retry_view_identifier = hashlib.sha256(
+                    (
+                        'building-failed-image-refetch-v1:'
+                        f"{candidate['source_job_id']}:"
+                        f"{candidate['original_view_identifier']}"
+                    ).encode()
+                ).hexdigest()
+                source_metadata = {
+                    **candidate['source_metadata'],
+                    'retry_of_job_id': candidate['source_job_id'],
+                    'retry_reason': 'explicit_transient_inference_failure_refetch',
+                    'original_view_identifier': candidate['original_view_identifier'],
+                }
+                job, created = create_or_get_analysis_job(
+                    UrbanAssetJobCreate(
+                        analysis_run_id=run_id,
+                        model_id=model_id,
+                        checkpoint_sample_id=candidate['checkpoint_sample_id'],
+                        source_provider=candidate['source_provider'],
+                        source_image_identifier=candidate['source_image_identifier'],
+                        view_identifier=retry_view_identifier,
+                        camera_location=CameraLocation(
+                            latitude=candidate['latitude'],
+                            longitude=candidate['longitude'],
+                        ),
+                        heading=candidate['heading'],
+                        pitch=candidate['pitch'],
+                        field_of_view=candidate['field_of_view'],
+                        model_version=model.version,
+                        model_sha256=model.artifact_sha256,
+                        inference_config_version=candidate['inference_config_version'],
+                        confidence_threshold=candidate['confidence_threshold'],
+                        road_id=candidate['road_id'],
+                        street_id=candidate['street_id'],
+                        source_authorization_reference=authorization.reference,
+                        source_metadata=source_metadata,
+                    ),
+                    connection_factory=shared_connection,
+                )
+                if not created:
+                    raise AreaBatchError('A selected failed-image retry already exists')
+                job_ids.append(job['job_id'])
+            cursor.execute(
+                """UPDATE analysis_runs
+                   SET processing_metadata=processing_metadata || %s::jsonb
+                   WHERE run_id=%s""",
+                (json.dumps({'area_job_ids': job_ids}), run_id),
+            )
+    return {'run_id': run_id, 'created': True}
+
+
 def schedule_area_batch(authorization, model, owner, expected_plan_id, approved_image_budget,
                         *, intelligence_type="urban",
                         connection_factory=get_database_connection, scope_validator=validate_imagery_authorization_scope):

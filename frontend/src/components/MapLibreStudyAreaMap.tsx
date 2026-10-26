@@ -24,6 +24,7 @@ import {
 } from '../services/api'
 import type { GoogleStudyAreaMapProps, LogicalStreetContext, RoadClickLocation } from './GoogleStudyAreaMap'
 import type { CorridorCollection } from '../services/api'
+import { FOOTPRINT_USE_COLOR_EXPRESSION, footprintInfoContent } from '../utils/buildingFootprintOverlay'
 import { buildingFloorMarkerColor, buildingPanoramaFloorCount, buildingPanoramaKey, buildingUseLabel } from '../utils/buildingSightings'
 
 setWorkerUrl(workerUrl)
@@ -131,6 +132,7 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
     onLogicalStreetChange,
     streetRangeDrawing,
     activeModule,
+    footprintOverlay,
     solarPotentialVisible,
     solarPotentialBuildings,
     buildingObservations,
@@ -205,7 +207,7 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
       addGeoJsonSource('road-network', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
       addLine('road-network-hit', 'road-network', '#000000', 14, 0.01)
       addGeoJsonSource('streetview-verified', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
-      addLine('streetview-verified', 'streetview-verified', '#6b7280', 4, 0.95, 'none')
+      addLine('streetview-verified', 'streetview-verified', '#38bdf8', 4, 0.95, 'none')
       addGeoJsonSource('logical-corridors', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
       addLine('logical-corridors', 'logical-corridors', '#6d28d9', 2, 0.8, 'none')
       addGeoJsonSource('logical-corridor-labels', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
@@ -282,6 +284,25 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
           'circle-color': ['get', 'color'],
           'circle-stroke-color': ['case', ['==', ['get', 'selected'], 1], '#f59e0b', '#ffffff'],
           'circle-stroke-width': ['case', ['==', ['get', 'selected'], 1], 3, 1.5],
+        },
+      })
+      addGeoJsonSource('footprint-overlay', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
+      map.addLayer({
+        id: 'footprint-overlay-fill',
+        type: 'fill',
+        source: 'footprint-overlay',
+        paint: {
+          'fill-color': FOOTPRINT_USE_COLOR_EXPRESSION as unknown as string,
+          'fill-opacity': 0.45,
+        },
+      })
+      map.addLayer({
+        id: 'footprint-overlay-outline',
+        type: 'line',
+        source: 'footprint-overlay',
+        paint: {
+          'line-color': FOOTPRINT_USE_COLOR_EXPRESSION as unknown as string,
+          'line-width': 1,
         },
       })
       addGeoJsonSource('solar-potential', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
@@ -457,6 +478,16 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
         addRangePoint({ lat: event.lngLat.lat, lng: event.lngLat.lng })
         return
       }
+      if (!feature) {
+        const footprint = map.queryRenderedFeatures(event.point, { layers: ['footprint-overlay-fill'] })[0]
+        if (footprint) {
+          new Popup({ closeButton: true, maxWidth: '280px' })
+            .setLngLat(event.lngLat)
+            .setDOMContent(footprintInfoContent(footprint.properties ?? {}))
+            .addTo(map)
+          return
+        }
+      }
       if (feature?.layer.id === 'building-observations') {
         const observationId = Number(feature.properties?.observation_id)
         const panoramaKey = String(feature.properties?.panorama_key ?? '')
@@ -569,15 +600,9 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
     const coverageVisible = layers.streetViewCoverage || streetRangeDrawing
     mapRef.current.setLayoutProperty('streetview-verified', 'visibility', coverageVisible ? 'visible' : 'none')
     mapRef.current.setLayoutProperty('road-network-hit', 'visibility', coverageVisible ? 'visible' : 'none')
-    mapRef.current.setLayoutProperty('logical-corridors', 'visibility', coverageVisible ? 'visible' : 'none')
-    mapRef.current.setLayoutProperty('logical-corridor-labels', 'visibility', coverageVisible ? 'visible' : 'none')
-    mapRef.current.setPaintProperty('logical-corridors', 'line-color', [
-    'case',
-    ['==', ['get', 'corridor_id'], selectedLogicalStreet?.corridorId ?? ''],
-    '#4c1d95',
-    '#6d28d9',
-    ])
-  }, [layers, loadState, streetRangeDrawing, selectedLogicalStreet])
+    mapRef.current.setLayoutProperty('logical-corridors', 'visibility', 'none')
+    mapRef.current.setLayoutProperty('logical-corridor-labels', 'visibility', 'none')
+  }, [layers, loadState, streetRangeDrawing])
 
   useEffect(() => {
     onLogicalStreetChange?.(selectedLogicalStreet)
@@ -701,6 +726,15 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
     buildingFloorColorMode,
     setData,
   ])
+
+  useEffect(() => {
+    if (!mapRef.current || loadState !== 'ready') return
+    const visible = activeModule === 'satellite' && footprintOverlay
+    setData(
+      'footprint-overlay',
+      (visible ? footprintOverlay : EMPTY_POINTS) as GeoJSONSourceSpecification['data'],
+    )
+  }, [activeModule, loadState, footprintOverlay, setData])
 
   useEffect(() => {
     if (!mapRef.current || loadState !== 'ready') return

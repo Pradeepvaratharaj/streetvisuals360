@@ -12,7 +12,8 @@ from services.street_batch_analysis_service import load_configured_google_author
 from services.urban_asset_inference_service import UrbanAssetInferenceError, inference_is_enabled, get_urban_asset_inference_service
 from services.nova_lite_inference_service import get_nova_lite_inference_service
 from services.area_batch_analysis_service import (AreaBatchError, plan_area_batch, public_plan,
-    schedule_area_batch, area_batch_progress, pause_area_batch, execute_area_batch)
+    schedule_area_batch, area_batch_progress, pause_area_batch, execute_area_batch,
+    plan_building_failed_refetch, schedule_building_failed_refetch)
 
 router = APIRouter(prefix='/intelligence/urban-assets/area-batches', tags=['urban-asset-area-analysis'])
 building_router = APIRouter(
@@ -29,6 +30,12 @@ class AreaStart(BaseModel):
 
 class AreaControl(BaseModel):
     paused: bool
+
+
+class BuildingFailedRefetchStart(BaseModel):
+    plan_id: str = Field(pattern=r'^[0-9a-f]{64}$')
+    image_count: int = Field(ge=1, le=50)
+    confirm_duplicate_image_requests: Literal[True]
 
 
 def require_live_configuration():
@@ -152,6 +159,75 @@ def preview_building_area(request: Request):
         raise HTTPException(
             status_code=503,
             detail='Building area preview is unavailable',
+        ) from error
+
+
+@building_router.get('/failed-refetch/preview')
+def preview_building_failed_refetch(
+    request: Request,
+    image_count: int = 50,
+):
+    require_analysis_session(request)
+    try:
+        plan = public_plan(plan_building_failed_refetch(
+            image_count,
+            load_configured_google_authorization(),
+        ))
+        settings = GoogleStreetViewAdapterSettings.from_environment()
+        plan['live_retrieval_enabled'] = bool(
+            settings.enabled and settings.allow_image_retrieval and settings.api_key
+        )
+        return plan
+    except (AreaBatchError, StreetBatchConfigurationError, ValueError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except (psycopg.Error, OSError) as error:
+        raise HTTPException(
+            status_code=503,
+            detail='Building failed-image retry preview is unavailable',
+        ) from error
+
+
+@building_router.post('/failed-refetch')
+def start_building_failed_refetch(
+    payload: BuildingFailedRefetchStart,
+    request: Request,
+    background: BackgroundTasks,
+):
+    session = require_analysis_session(request)
+    require_csrf(request, session)
+    require_building_live_configuration()
+    try:
+        with MUTATION_LIMITER.acquire(
+            session,
+            AnalysisSessionSettings.from_environment(),
+        ):
+            result = schedule_building_failed_refetch(
+                load_configured_google_authorization(),
+                StreetBatchModel.building_from_environment(),
+                session.user_id,
+                payload.plan_id,
+                payload.image_count,
+            )
+            claim_analysis_run_access(result['run_id'], session)
+        background.add_task(
+            execute_area_batch,
+            result['run_id'],
+            intelligence_type='building',
+            continue_on_inference_failure=True,
+        )
+        audit_analysis_event(
+            'building_failed_images_refetched',
+            session,
+            run_id=result['run_id'],
+            image_count=payload.image_count,
+        )
+        return result
+    except (AreaBatchError, StreetBatchConfigurationError, ValueError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except (psycopg.Error, OSError) as error:
+        raise HTTPException(
+            status_code=503,
+            detail='Building failed-image retry scheduling is unavailable',
         ) from error
 
 
