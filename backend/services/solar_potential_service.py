@@ -37,7 +37,7 @@ SOLAR_STUDY_AREA_KEY = "coimbatore-ward-29"
 SOLAR_SAMPLING_STRATEGY = "spatial-farthest-point-v1"
 SOLAR_SCAN_PROFILE_KEY = (
     f"{SOLAR_STUDY_AREA_KEY}:{SOLAR_SAMPLING_STRATEGY}:"
-    f"{MAX_SOLAR_SCAN_BUILDINGS}"
+    f"{MAX_SOLAR_SCAN_BUILDINGS}:roof-segments-v1"
 )
 LOGGER = logging.getLogger(__name__)
 
@@ -315,6 +315,41 @@ def _solar_capacity(
     configuration = max(usable, key=lambda item: item["panelsCount"])
     panel_count = int(configuration["panelsCount"])
     annual_energy = float(configuration["yearlyEnergyDcKwh"])
+    roof_segments = []
+    for index, segment in enumerate(solar_potential.get("roofSegmentStats", [])):
+        if not isinstance(segment, dict):
+            continue
+        stats = segment.get("stats")
+        area_m2 = stats.get("areaMeters2") if isinstance(stats, dict) else None
+        if not isinstance(area_m2, (int, float)) or area_m2 <= 0:
+            continue
+        roof_segment = {
+            "segment_index": index,
+            "area_m2": round(float(area_m2), 2),
+        }
+        for source_key, target_key in (
+            ("pitchDegrees", "pitch_degrees"),
+            ("azimuthDegrees", "azimuth_degrees"),
+            ("planeHeightAtCenterMeters", "height_at_center_m"),
+        ):
+            value = segment.get(source_key)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                roof_segment[target_key] = round(float(value), 2)
+        center = segment.get("center")
+        if isinstance(center, dict):
+            latitude = center.get("latitude")
+            longitude = center.get("longitude")
+            if (
+                isinstance(latitude, (int, float))
+                and isinstance(longitude, (int, float))
+                and not isinstance(latitude, bool)
+                and not isinstance(longitude, bool)
+            ):
+                roof_segment["center"] = {
+                    "latitude": float(latitude),
+                    "longitude": float(longitude),
+                }
+        roof_segments.append(roof_segment)
     return {
         **building,
         "solar_center": (
@@ -326,6 +361,11 @@ def _solar_capacity(
         "estimated_monthly_generation_kwh": round(annual_energy / 12, 1),
         "imagery_quality": payload.get("imageryQuality", "unknown"),
         "solar_status": "potential",
+        "roof_segment_count": len(roof_segments),
+        "roof_area_m2": round(
+            sum(segment["area_m2"] for segment in roof_segments), 2
+        ),
+        "roof_segments": roof_segments,
     }
 
 

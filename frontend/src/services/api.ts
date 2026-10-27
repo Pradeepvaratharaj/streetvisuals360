@@ -462,6 +462,7 @@ export type UrbanAssetType =
   | 'road_sign'
   | 'electric_pole'
   | 'street_light'
+  | 'transformer'
   | 'dustbin'
   | 'street_board'
 
@@ -634,6 +635,16 @@ export type SolarPotentialBuilding = {
   estimated_monthly_generation_kwh: number
   imagery_quality: string
   solar_status: 'potential'
+  roof_segment_count: number
+  roof_area_m2: number
+  roof_segments: Array<{
+    segment_index: number
+    area_m2: number
+    pitch_degrees?: number
+    azimuth_degrees?: number
+    height_at_center_m?: number
+    center?: { latitude: number; longitude: number }
+  }>
 }
 
 export type SolarPotentialScan = {

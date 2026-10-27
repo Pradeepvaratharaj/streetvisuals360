@@ -155,6 +155,10 @@ export function matchesBuildingCharacteristic(
         && observation.confidence <= 1
     case 'floors':
       return observation.visible_floors != null && observation.visible_floors > 0
+    case 'air-conditioner': {
+      const airConditioners = observation.attributes.air_conditioners
+      return Array.isArray(airConditioners) && airConditioners.length > 0
+    }
     case 'commercial':
       return matchesBuildingUseFilter(observation, 'commercial')
     case 'education':

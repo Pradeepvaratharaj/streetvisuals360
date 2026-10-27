@@ -3592,6 +3592,31 @@
   text-align: center;
 }
 
+.compact-five-grid.characteristic-grid {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.compact-five-grid.characteristic-grid button {
+  min-height: 68px;
+}
+
+.compact-five-grid.characteristic-grid button > span {
+  min-height: 38px;
+}
+
+.compact-five-grid.characteristic-grid button svg {
+  width: 25px;
+  height: 25px;
+}
+
+.compact-five-grid.characteristic-grid button strong {
+  min-height: 27px;
+  padding: 4px 3px;
+  font-size: 0.44rem;
+  line-height: 1.12;
+}
+
 .visual-card-grid button:disabled { cursor: not-allowed; opacity: 0.58; }
 
 .visual-card-grid button:hover {
@@ -3616,6 +3641,68 @@
 .urban-analysis-section {
   margin-top: 16px;
 }
+
+.urban-analysis-detail {
+  display: grid;
+  gap: 10px;
+  margin-top: 13px;
+  border: 1px solid #dce7e2;
+  border-radius: 11px;
+  padding: 11px;
+  background: #fff;
+  box-shadow: 0 5px 14px rgba(31, 69, 61, 0.04);
+}
+
+.urban-analysis-detail > header {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.urban-analysis-detail > header > span {
+  display: grid;
+  flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  place-items: center;
+  border-radius: 8px;
+  color: #176b52;
+  background: #eaf4ef;
+}
+
+.urban-analysis-detail > header svg { width: 22px; height: 22px; }
+.urban-analysis-detail > header div { display: grid; gap: 2px; }
+.urban-analysis-detail > header small { color: #658078; font-size: 0.43rem; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; }
+.urban-analysis-detail > header strong { color: #244c44; font-size: 0.72rem; }
+
+.urban-analysis-detail__meaning {
+  border-left: 3px solid #176b52;
+  border-radius: 0 7px 7px 0;
+  padding: 8px 9px;
+  background: #eef5f2;
+}
+
+.urban-analysis-detail__meaning span,
+.urban-analysis-detail__indicators > span {
+  color: #16705e;
+  font-size: 0.43rem;
+  font-weight: 800;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.urban-analysis-detail__meaning p {
+  margin: 3px 0 0;
+  color: #34564f;
+  font-size: 0.55rem;
+  font-weight: 700;
+  line-height: 1.4;
+}
+
+.urban-analysis-detail__indicators { display: grid; gap: 7px; }
+.urban-analysis-detail__indicators ul { display: flex; flex-wrap: wrap; gap: 5px; margin: 0; padding: 0; list-style: none; }
+.urban-analysis-detail__indicators li { border: 1px solid #dce8e3; border-radius: 999px; padding: 4px 7px; color: #526a64; background: #f7faf8; font-size: 0.47rem; line-height: 1.2; }
+.urban-analysis-detail__notice { margin: 0; color: #7a8985; font-size: 0.46rem; line-height: 1.4; }
 
 .secondary-analysis-section > div {
   margin-top: 8px;
@@ -4512,7 +4599,8 @@
   line-height: 1.4;
 }
 
-.building-review-groups > header > button {
+.building-review-groups > header > button,
+.building-review-heading > button {
   flex: 0 0 auto;
   border: 1px solid #cbd9d0;
   border-radius: 5px;
@@ -4526,7 +4614,7 @@
 
 .building-property-chart {
   display: grid;
-  gap: 3px;
+  gap: 6px;
 }
 
 .building-property-chart button {
@@ -4534,7 +4622,7 @@
   grid-template-columns: 20px minmax(80px, 125px) minmax(50px, 1fr) 50px;
   align-items: center;
   gap: 8px;
-  min-height: 30px;
+  min-height: 32px;
   border: 0;
   border-radius: 4px;
   padding: 4px 6px;
@@ -4611,21 +4699,35 @@
 
 .building-review-dashboard {
   display: grid;
-  gap: 3px;
-  margin-top: 3px;
+  margin-top: 22px;
+  border-top: 1px solid #d8e2dc;
+  padding-top: 22px;
+}
+
+.building-review-panel {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  border: 1px solid #e0e8e4;
+  border-radius: 11px;
+  padding: 12px;
+  background: #fff;
+  box-shadow: 0 5px 14px rgba(31, 69, 61, 0.04);
 }
 
 .building-review-heading h2 {
   margin: 0;
-  color: #263b32;
-  font-size: 1rem;
-  line-height: 1.2;
+  color: #344e52;
+  font-size: 0.66rem;
+  font-weight: 800;
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
 }
 
 .building-characteristics .compact-five-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 5px;
 }
 
 .building-characteristics .compact-five-grid button {
@@ -5262,7 +5364,7 @@
   }
 
   .building-characteristics .compact-five-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
   }
 }
 
@@ -5279,7 +5381,7 @@
   }
 
   .building-characteristics .compact-five-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
   }
 }
 

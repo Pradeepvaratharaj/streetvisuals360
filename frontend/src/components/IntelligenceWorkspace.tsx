@@ -46,6 +46,7 @@ type AssetBatchLoadState = 'not_analyzed' | 'starting' | 'tracking' | 'ready' | 
 type UrbanAnalysis =
   | 'road'
   | 'utility'
+  | 'trees'
   | 'road-condition'
   | 'accessibility'
   | 'infrastructure-condition'
@@ -59,6 +60,8 @@ type VisualKind =
   | 'traffic-signal'
   | 'electric-pole'
   | 'streetlight'
+  | 'transformer'
+  | 'trees'
   | 'utility'
   | 'road'
   | 'dustbin'
@@ -66,6 +69,7 @@ type VisualKind =
   | 'building-usage'
   | 'mixed-use'
   | 'floors'
+  | 'air-conditioner'
   | 'building-type'
   | 'commercial'
   | 'ocr'
@@ -173,26 +177,95 @@ const assetCategories: Array<{ id: VisualKind; label: string; assetType: UrbanAs
   { id: 'traffic-signal', label: 'Road Signs', assetType: 'road_sign' },
   { id: 'electric-pole', label: 'Electric Pole', assetType: 'electric_pole' },
   { id: 'streetlight', label: 'Street Light', assetType: 'street_light' },
+  { id: 'transformer', label: 'Transformer', assetType: 'transformer' },
   { id: 'dustbin', label: 'Dustbin', assetType: 'dustbin' },
   { id: 'signboard', label: 'Street & Name Board', assetType: 'street_board' },
 ]
 
-const urbanAnalysisCategories: Array<{ id: UrbanAnalysis; label: string; visual: VisualKind }> = [
-  { id: 'road-condition', label: 'Road Condition', visual: 'road-condition' },
-  { id: 'accessibility', label: 'Accessibility', visual: 'accessibility' },
-  { id: 'infrastructure-condition', label: 'Infrastructure Condition', visual: 'infrastructure-condition' },
-  { id: 'gap-analysis', label: 'Infrastructure Gap Analysis', visual: 'gap-analysis' },
-  { id: 'maintenance', label: 'Maintenance', visual: 'maintenance' },
-  { id: 'field-verification', label: 'Field Verification', visual: 'field-verification' },
-  { id: 'road', label: 'Road Features', visual: 'road' },
-  { id: 'utility', label: 'Utility Features', visual: 'utility' },
+const streetAssetCategories: Array<{
+  id: VisualKind
+  label: string
+  assetType: UrbanAssetType
+}> = [
+  { id: 'traffic-signal', label: 'Road Signs', assetType: 'road_sign' },
+  { id: 'electric-pole', label: 'Electric Pole', assetType: 'electric_pole' },
+  { id: 'streetlight', label: 'Street Light', assetType: 'street_light' },
+  { id: 'transformer', label: 'Transformer', assetType: 'transformer' },
+  { id: 'dustbin', label: 'Dustbin', assetType: 'dustbin' },
+  { id: 'signboard', label: 'Street & Name Board', assetType: 'street_board' },
+]
+
+const urbanAnalysisCategories: Array<{
+  id: UrbanAnalysis
+  label: string
+  visual: VisualKind
+  meaning: string
+  detectable: string[]
+}> = [
+  {
+    id: 'road',
+    label: 'Road Features',
+    visual: 'road',
+    meaning: 'Identify physical road characteristics.',
+    detectable: ['Road markings', 'Speed breakers', 'Medians', 'Lane dividers', 'Junctions', 'Pedestrian crossings', 'Traffic islands'],
+  },
+  {
+    id: 'road-condition',
+    label: 'Road Condition',
+    visual: 'road-condition',
+    meaning: 'Analyze the visible condition of roads.',
+    detectable: ['Potholes', 'Cracks', 'Damaged road surfaces', 'Broken pavement', 'Waterlogging', 'Visible road deterioration'],
+  },
+  {
+    id: 'trees',
+    label: 'Trees',
+    visual: 'trees',
+    meaning: 'Analyze roadside trees and greenery.',
+    detectable: ['Roadside trees', 'Approximate tree counts', 'Visible canopy', 'Overhanging branches', 'Vegetation obstructing signs'],
+  },
+  {
+    id: 'accessibility',
+    label: 'Accessibility',
+    visual: 'accessibility',
+    meaning: 'Evaluate pedestrian accessibility.',
+    detectable: ['Sidewalks', 'Wheelchair ramps', 'Obstructed footpaths', 'Pedestrian crossings', 'Missing curb ramps', 'Visible accessibility barriers'],
+  },
+  {
+    id: 'infrastructure-condition',
+    label: 'Infrastructure Condition',
+    visual: 'infrastructure-condition',
+    meaning: 'Assess the visible condition of public infrastructure.',
+    detectable: ['Damaged streetlights', 'Leaning poles', 'Broken signboards', 'Damaged electrical cabinets', 'Damaged street furniture'],
+  },
+  {
+    id: 'gap-analysis',
+    label: 'Infrastructure Gap Analysis',
+    visual: 'gap-analysis',
+    meaning: 'Identify locations where infrastructure may be missing.',
+    detectable: ['Streets without visible streetlights', 'Missing pedestrian crossings', 'Areas without visible dustbins', 'Apparent gaps in sidewalks'],
+  },
+  {
+    id: 'maintenance',
+    label: 'Maintenance',
+    visual: 'maintenance',
+    meaning: 'Identify infrastructure that may require maintenance.',
+    detectable: ['Overgrown vegetation', 'Overflowing bins', 'Damaged signs', 'Debris', 'Blocked drains', 'Visibly deteriorated infrastructure'],
+  },
+  {
+    id: 'field-verification',
+    label: 'Field Verification',
+    visual: 'field-verification',
+    meaning: 'Compare AI observations with existing municipal records.',
+    detectable: ['Visibly present recorded assets', 'Possible missing assets', 'Potential record mismatches'],
+  },
 ]
 
 const characteristicCategories: Array<{ id: VisualKind; label: string }> = [
   { id: 'building-usage', label: 'Residential' },
+  { id: 'commercial', label: 'Commercial' },
   { id: 'mixed-use', label: 'Residential + Commercial' },
   { id: 'floors', label: 'Visible Floors' },
-  { id: 'commercial', label: 'Commercial Frontage' },
+  { id: 'air-conditioner', label: 'Air Conditioner' },
   { id: 'education', label: 'Educational' },
   { id: 'government-building', label: 'Government' },
   { id: 'religious-place', label: 'Religious' },
@@ -202,6 +275,7 @@ const characteristicCategories: Array<{ id: VisualKind; label: string }> = [
 
 const satelliteCategories: Array<{ id: VisualKind; label: string; description: string }> = [
   { id: 'solar', label: 'Solar Potential', description: 'Estimate rooftop solar capacity and average monthly generation across the study area.' },
+  { id: 'rooftop', label: 'Rooftop', description: 'Review rooftop areas and roof-related building context.' },
   { id: 'parking', label: 'Parking', description: 'Visible parking areas and parking-related land-use observations.' },
   { id: 'open-space', label: 'Open Space & Land Use', description: 'Visible open areas, vegetation and broad land-use observations.' },
 ]
@@ -232,6 +306,12 @@ function VisualIcon({ kind }: { kind: VisualKind }) {
     case 'streetlight':
       drawing = <><path d="M14 43h15M21 43V13c0-5 4-8 9-8h7" /><path d="M34 5h7l-2 6h-8z" /><path d="M35 14l-2 4M40 14l2 4" /></>
       break
+    case 'transformer':
+      drawing = <><rect x="12" y="13" width="24" height="25" rx="3" /><path d="M18 13V8h12v5M18 20h12M18 26h12M19 38v5M29 38v5M8 43h32" /><circle cx="18" cy="32" r="2" /><circle cx="30" cy="32" r="2" /></>
+      break
+    case 'trees':
+      drawing = <><path d="M24 43V29M17 43h14" /><path d="M24 7c-7 0-11 5-10 11-5 2-6 9-2 13 3 3 8 3 12 0 4 3 9 3 12 0 4-4 3-11-2-13 1-6-3-11-10-11z" /></>
+      break
     case 'utility':
       drawing = <><circle cx="14" cy="14" r="5" /><circle cx="35" cy="12" r="5" /><circle cx="28" cy="35" r="6" /><path d="M18 16l12-2M16 18l9 12M34 17l-4 12M6 39h36" /></>
       break
@@ -252,6 +332,9 @@ function VisualIcon({ kind }: { kind: VisualKind }) {
       break
     case 'floors':
       drawing = <><path d="M11 43V7h26v36M11 18h26M11 30h26" /><path d="M17 12h5M27 12h5M17 23h5M27 23h5M17 35h5M27 35h5" /></>
+      break
+    case 'air-conditioner':
+      drawing = <><rect x="8" y="13" width="32" height="24" rx="4" /><circle cx="24" cy="25" r="7" /><path d="M24 18v14M17 25h14M19 20l10 10M29 20L19 30M13 42h22M16 37v5M32 37v5" /></>
       break
     case 'building-type':
       drawing = <><path d="M6 43V24l10-8 10 8v19M26 43V15l8-7 8 7v28" /><path d="M12 29h7M31 20h6M31 27h6M31 34h6" /></>
@@ -427,14 +510,6 @@ function UrbanAssetInventoryPanel({
         <EmptyState
           title="No saved detections are available for this selection."
           text="Only saved detection results are displayed."
-        />
-      )}
-      {state === 'ready' && !category && total > 0 && (
-        <EmptyState
-          title={analysisStreet ? `Showing all ${total} saved street observations.` : 'Select one of the five asset types to display its study-area markers.'}
-          text={analysisStreet
-            ? 'Choose an asset type to narrow the map, or click any marker to inspect its saved evidence.'
-            : 'Study-area totals are available above; markers load for the selected asset type.'}
         />
       )}
       {detailState === 'loading' && (
@@ -885,9 +960,9 @@ function UrbanModule({
     mapCallbacks.onClearMapResults('urban')
   }
 
-  const emptyLabel = selectedAnalysis
-    ? `No ${urbanAnalysisCategories.find((item) => item.id === selectedAnalysis)?.label.toLowerCase()} analysis available yet.`
-    : 'No urban analysis available yet.'
+  const selectedAnalysisDefinition = urbanAnalysisCategories.find(
+    (item) => item.id === selectedAnalysis,
+  )
 
   return (
     <>
@@ -898,14 +973,16 @@ function UrbanModule({
             <h2>Street asset observations</h2>
             <p>{analysisStreet ? `Showing saved observations for ${analysisStreet.display_name} only.` : 'Showing study-area totals. Choose an asset to display its markers, or analyze a street for street-only results.'}</p>
           </div>
-          <span>5 asset types</span>
+          <span>6 asset types</span>
         </div>
         <div className="visual-card-grid compact-five-grid">
-          {assetCategories.map((category) => (
+          {streetAssetCategories.map((category) => {
+            const active = inventoryCategory === category.assetType
+            return (
             <button
               aria-label={category.label}
-              aria-pressed={inventoryCategory === category.assetType}
-              className={inventoryCategory === category.assetType ? 'is-active' : ''}
+              aria-pressed={active}
+              className={active ? 'is-active' : ''}
               key={category.id}
               onClick={() => selectAsset(category.assetType)}
               title={category.label}
@@ -915,24 +992,9 @@ function UrbanModule({
               <strong>{category.label}</strong>
               <small>{inventoryCounts[category.assetType]} observed</small>
             </button>
-          ))}
+          )})}
         </div>
       </section>
-
-      <UrbanAssetInventoryPanel
-        scopeLabel={inventoryScopeLabel}
-        analysisStreet={analysisStreet}
-        category={inventoryCategory}
-        modelProvider={inventoryModelProvider}
-        modelCounts={inventoryCountsByModel}
-        counts={inventoryCounts}
-        detail={inventoryDetail}
-        detailState={inventoryDetailState}
-        error={inventoryError}
-        evidenceNotice={inventoryEvidenceNotice}
-        state={inventoryState}
-        total={inventoryObservationTotal}
-      />
 
       <section className="visual-analysis-section urban-analysis-section">
         <h2>Urban Analysis</h2>
@@ -954,8 +1016,47 @@ function UrbanModule({
         </div>
       </section>
 
-      {selectedAnalysis && (
-        <EmptyState title={emptyLabel} text="Future results will filter the map and update the dashboard below." />
+      {selectedAnalysisDefinition && (
+        <section className="urban-analysis-detail" aria-live="polite">
+          <header>
+            <span><VisualIcon kind={selectedAnalysisDefinition.visual} /></span>
+            <div>
+              <small>Urban analysis capability</small>
+              <strong>{selectedAnalysisDefinition.label}</strong>
+            </div>
+          </header>
+          <div className="urban-analysis-detail__meaning">
+            <span>What it means</span>
+            <p>{selectedAnalysisDefinition.meaning}</p>
+          </div>
+          <div className="urban-analysis-detail__indicators">
+            <span>Visible indicators from Street View</span>
+            <ul>
+              {selectedAnalysisDefinition.detectable.map((indicator) => (
+                <li key={indicator}>{indicator}</li>
+              ))}
+            </ul>
+          </div>
+          <p className="urban-analysis-detail__notice">
+            This capability describes visible evidence only. It does not confirm asset condition, absence, ownership, or a municipal record mismatch without officer review.
+          </p>
+        </section>
+      )}
+      {inventoryCategory && (
+        <UrbanAssetInventoryPanel
+          scopeLabel={inventoryScopeLabel}
+          analysisStreet={analysisStreet}
+          category={inventoryCategory}
+          modelProvider={inventoryModelProvider}
+          modelCounts={inventoryCountsByModel}
+          counts={inventoryCounts}
+          detail={inventoryDetail}
+          detailState={inventoryDetailState}
+          error={inventoryError}
+          evidenceNotice={inventoryEvidenceNotice}
+          state={inventoryState}
+          total={inventoryObservationTotal}
+        />
       )}
       <UrbanObservationDashboard
         address={analysisAddress}
@@ -1048,9 +1149,14 @@ function PropertyModule({
     : null
   const propertyCounts = characteristicCategories.map((category) => ({
     ...category,
-    count: observations.filter((observation) => (
-      matchesBuildingCharacteristic(observation, category.id)
-    )).length,
+    count: category.id === 'air-conditioner'
+      ? observations.reduce((total, observation) => {
+          const detections = observation.attributes.air_conditioners
+          return total + (Array.isArray(detections) ? detections.length : 0)
+        }, 0)
+      : observations.filter((observation) => (
+          matchesBuildingCharacteristic(observation, category.id)
+        )).length,
   }))
   const largestPropertyCount = Math.max(1, ...propertyCounts.map(({ count }) => count))
   const observationPageCount = Math.ceil(filteredObservations.length / observationsPerPage)
@@ -1090,8 +1196,14 @@ function PropertyModule({
           ))}
         </div>
         <section className="building-review-dashboard" aria-label="Building review dashboard">
+        <div className="building-review-panel">
         <div className="building-review-heading">
           <h2>Building property analysis</h2>
+          {selectedCharacteristic && (
+            <button onClick={() => selectCharacteristic(selectedCharacteristic)} type="button">
+              Clear filter
+            </button>
+          )}
         </div>
         <BuildingAreaBatch onRunChange={onAreaRunChange} />
         {batchError && <p className="building-analysis-error" role="alert">{batchError}</p>}
@@ -1120,13 +1232,6 @@ function PropertyModule({
           </div>
         )}
         <section className="building-review-groups" aria-label="Building results by property">
-          {selectedCharacteristic && (
-            <header>
-              <button onClick={() => selectCharacteristic(selectedCharacteristic)} type="button">
-                Clear filter
-              </button>
-            </header>
-          )}
           {observationState === 'ready'
             && (areaRunId == null || areaObservationState === 'ready')
             && observations.length === 0 && (
@@ -1161,6 +1266,7 @@ function PropertyModule({
             })}
           </div>
         </section>
+        </div>
         </section>
         <section
           className="building-observation-list"
@@ -1322,7 +1428,7 @@ function SatelliteModule({
   | 'onSolarPotentialChange'
 >) {
   const [selectedAnalysis, setSelectedAnalysis] = useState('')
-  const activeAnalysis = solarPotentialSelected ? 'solar' : selectedAnalysis
+  const activeAnalysis = selectedAnalysis
   const selectedLabel = satelliteCategories.find((item) => item.id === activeAnalysis)?.label
   const potentialBuildings = solarScan?.status === 'completed' ? solarScan.buildings : []
   const totalCapacityKw = potentialBuildings.reduce(
@@ -1342,6 +1448,17 @@ function SatelliteModule({
   const unknownCount = potentialBuildings.filter(
     (building) => building.building_type === 'unknown',
   ).length
+  const rooftopBuildings = potentialBuildings.filter(
+    (building) => building.roof_segment_count > 0,
+  )
+  const totalRoofSegments = rooftopBuildings.reduce(
+    (total, building) => total + building.roof_segment_count,
+    0,
+  )
+  const totalRoofAreaM2 = rooftopBuildings.reduce(
+    (total, building) => total + building.roof_area_m2,
+    0,
+  )
   const scanInProgress = solarScan
     && ['queued', 'loading_footprints', 'running'].includes(solarScan.status)
   return (
@@ -1357,8 +1474,10 @@ function SatelliteModule({
               key={category.id}
               onClick={() => {
                 const nextAnalysis = activeAnalysis === category.id ? '' : category.id
-                setSelectedAnalysis(nextAnalysis === 'solar' ? '' : nextAnalysis)
-                onSolarPotentialChange(nextAnalysis === 'solar')
+                setSelectedAnalysis(nextAnalysis)
+                onSolarPotentialChange(
+                  nextAnalysis === 'solar' || nextAnalysis === 'rooftop',
+                )
                 mapCallbacks.onClearMapResults('satellite')
               }}
               title={category.description}
@@ -1370,17 +1489,21 @@ function SatelliteModule({
           ))}
         </div>
         <p className="satellite-observation-note">
-          Selecting Solar Potential analyzes up to 15 evenly distributed buildings from study-area OpenStreetMap footprints using Google Solar API; API usage may be billable. Other satellite layers are not connected yet.
+          Solar Potential and Rooftop analyze up to 15 evenly distributed study-area building footprints using satellite-derived Google Solar API data; API usage may be billable. Parking and Open Space are not connected yet.
         </p>
       </section>
-      {solarPotentialSelected ? (
+      {solarPotentialSelected && (activeAnalysis === 'solar' || activeAnalysis === 'rooftop') ? (
         <section className="solar-potential-dashboard" aria-live="polite" aria-busy={Boolean(scanInProgress || solarScanStarting)}>
           <header>
             <div>
-              <strong>Study-area solar potential</strong>
-              <span>Building-level modeled rooftop estimates</span>
+              <strong>{activeAnalysis === 'rooftop' ? 'Study-area rooftop detections' : 'Study-area solar potential'}</strong>
+              <span>{activeAnalysis === 'rooftop' ? 'Satellite-derived visible roof segments' : 'Building-level modeled rooftop estimates'}</span>
             </div>
-            {solarScan?.status === 'completed' && <b>{solarScan.potential_buildings.toLocaleString()} buildings</b>}
+            {solarScan?.status === 'completed' && (
+              <b>{activeAnalysis === 'rooftop'
+                ? `${rooftopBuildings.length.toLocaleString()} rooftops`
+                : `${solarScan.potential_buildings.toLocaleString()} buildings`}</b>
+            )}
           </header>
           {(solarScanStarting || solarScan?.status === 'queued') && (
             <EmptyState title="Starting study-area scan..." text="Preparing OpenStreetMap building footprints before requesting Google Solar estimates." />
@@ -1420,15 +1543,24 @@ function SatelliteModule({
           {solarScan?.status === 'completed' && (
             <>
               <div className="solar-potential-kpis">
-                <div
-                  title="Count of OpenStreetMap building footprints available for rooftop analysis; this is not a roof-feature detection count."
-                >
-                  <span>Rooftop footprints</span>
-                  <strong>{solarScan.available_buildings.toLocaleString()}</strong>
-                </div>
-                <div><span>Buildings with potential</span><strong>{solarScan.potential_buildings.toLocaleString()}</strong></div>
-                <div><span>Estimated capacity</span><strong>{totalCapacityKw.toLocaleString(undefined, { maximumFractionDigits: 2 })} kW</strong></div>
-                <div><span>Total estimated monthly generation</span><strong>{totalMonthlyGeneration.toLocaleString(undefined, { maximumFractionDigits: 1 })} kWh</strong></div>
+                {activeAnalysis === 'rooftop' ? (
+                  <>
+                    <div><span>Rooftops detected</span><strong>{rooftopBuildings.length.toLocaleString()}</strong></div>
+                    <div><span>Roof segments</span><strong>{totalRoofSegments.toLocaleString()}</strong></div>
+                    <div><span>Detected roof area</span><strong>{totalRoofAreaM2.toLocaleString(undefined, { maximumFractionDigits: 1 })} m²</strong></div>
+                    <div><span>Satellite buildings checked</span><strong>{solarScan.completed_buildings.toLocaleString()}</strong></div>
+                  </>
+                ) : (
+                  <>
+                    <div title="Count of OpenStreetMap building footprints available for rooftop analysis; this is not a roof-feature detection count.">
+                      <span>Rooftop footprints</span>
+                      <strong>{solarScan.available_buildings.toLocaleString()}</strong>
+                    </div>
+                    <div><span>Buildings with potential</span><strong>{solarScan.potential_buildings.toLocaleString()}</strong></div>
+                    <div><span>Estimated capacity</span><strong>{totalCapacityKw.toLocaleString(undefined, { maximumFractionDigits: 2 })} kW</strong></div>
+                    <div><span>Total estimated monthly generation</span><strong>{totalMonthlyGeneration.toLocaleString(undefined, { maximumFractionDigits: 1 })} kWh</strong></div>
+                  </>
+                )}
               </div>
               <div className="solar-potential-uses">
                 <span>Residential <b>{residentialCount.toLocaleString()}</b></span>
@@ -1460,7 +1592,9 @@ function SatelliteModule({
             </>
           )}
           <p className="solar-potential-disclaimer">
-            Estimates describe modeled rooftop potential, not confirmed installed panels. Monthly generation is an annual estimate divided by 12.
+            {activeAnalysis === 'rooftop'
+              ? 'Rooftop results are satellite-derived roof segments returned by Google Solar API and should be verified before use as an official building inventory.'
+              : 'Estimates describe modeled rooftop potential, not confirmed installed panels. Monthly generation is an annual estimate divided by 12.'}
           </p>
           <small className="solar-potential-attribution">
             {solarScan?.attribution ?? 'Source: Google Solar API and OpenStreetMap contributors.'}

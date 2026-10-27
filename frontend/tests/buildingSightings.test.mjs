@@ -197,12 +197,23 @@ test('map characteristic filters match the result-card categories', () => {
     commercial_activity: 'shopfront',
     attributes: { signage_text: 'Bakery' },
   })
+  const buildingWithAirConditioner = sighting(
+    72,
+    0,
+    { x1: 0, y1: 0, x2: 200, y2: 200 },
+    { attributes: { air_conditioners: [{ confidence: 0.9 }] } },
+  )
 
   assert.equal(matchesBuildingCharacteristic(home, 'building-usage'), true)
   assert.equal(matchesBuildingCharacteristic(home, 'floors'), true)
   assert.equal(matchesBuildingCharacteristic(home, 'commercial'), false)
   assert.equal(matchesBuildingCharacteristic(shop, 'building-usage'), false)
   assert.equal(matchesBuildingCharacteristic(shop, 'commercial'), true)
+  assert.equal(
+    matchesBuildingCharacteristic(buildingWithAirConditioner, 'air-conditioner'),
+    true,
+  )
+  assert.equal(matchesBuildingCharacteristic(home, 'air-conditioner'), false)
 })
 
 test('maps visible floor counts to the requested marker colors', () => {

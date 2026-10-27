@@ -22,6 +22,7 @@ SUPPORTED_URBAN_ASSET_TYPES = (
     "road_sign",
     "electric_pole",
     "street_light",
+    "transformer",
     "dustbin",
     "street_board",
 )

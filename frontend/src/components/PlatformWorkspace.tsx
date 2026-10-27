@@ -125,6 +125,7 @@ const EMPTY_URBAN_ASSET_COUNTS: UrbanAssetCategoryCounts = {
   road_sign: 0,
   electric_pole: 0,
   street_light: 0,
+  transformer: 0,
   dustbin: 0,
   street_board: 0,
 }
@@ -793,6 +794,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
               road_sign: yoloCounts.counts.road_sign + novaCounts.counts.road_sign,
               electric_pole: yoloCounts.counts.electric_pole + novaCounts.counts.electric_pole,
               street_light: yoloCounts.counts.street_light + novaCounts.counts.street_light,
+              transformer: yoloCounts.counts.transformer + novaCounts.counts.transformer,
               dustbin: yoloCounts.counts.dustbin + novaCounts.counts.dustbin,
               street_board: yoloCounts.counts.street_board + novaCounts.counts.street_board,
             }

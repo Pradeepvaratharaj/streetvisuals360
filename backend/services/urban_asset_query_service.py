@@ -7,6 +7,7 @@ _ASSET_LABELS = {
     "road_sign": "road sign",
     "electric_pole": "electric pole",
     "street_light": "street light",
+    "transformer": "transformer",
     "dustbin": "dustbin",
     "street_board": "street board",
 }
@@ -18,6 +19,7 @@ _ASSET_CLASS_TERMS = {
     "street_light": {
         "street light", "street lights", "streetlight", "streetlights",
     },
+    "transformer": {"transformer", "transformers"},
     "dustbin": {
         "dustbin", "dustbins", "trash bin", "trash bins", "garbage bin",
         "garbage bins", "waste bin", "waste bins",
@@ -75,7 +77,7 @@ def query_urban_asset_inventory(
             "observations": [],
             "message": (
                 "I can currently search saved road signs, electric poles, street "
-                "lights, dustbins, and street boards."
+                "lights, transformers, dustbins, and street boards."
             ),
         }
 

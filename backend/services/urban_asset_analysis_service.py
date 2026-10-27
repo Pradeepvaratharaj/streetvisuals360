@@ -33,6 +33,7 @@ from services.nova_lite_inference_service import (
     NOVA_LITE_BUILDING_MODEL_NAME,
     NOVA_LITE_MODEL_NAME,
     NOVA_LITE_PROVIDER,
+    NOVA_LITE_URBAN_CLASSES,
     get_nova_lite_inference_service,
 )
 
@@ -414,6 +415,16 @@ def sanitized_failure_diagnostic(error: Exception) -> dict[str, str]:
         "Nova Lite building confidence is invalid": "invalid_confidence",
         "Nova Lite signage text is invalid": "invalid_signage",
         "Nova Lite visible indicators are invalid": "invalid_visible_indicators",
+        "Nova Lite air conditioner detections are invalid":
+            "invalid_air_conditioner_detections",
+        "Nova Lite air conditioner detection fields are invalid":
+            "invalid_air_conditioner_fields",
+        "Nova Lite air conditioner box is invalid":
+            "invalid_air_conditioner_box",
+        "Nova Lite air conditioner box is empty":
+            "empty_air_conditioner_box",
+        "Nova Lite air conditioner confidence is invalid":
+            "invalid_air_conditioner_confidence",
     }
     diagnostic = {
         "category": categories.get(message, "inference_error"),
@@ -650,14 +661,78 @@ def _validate_inference_result(
                 )
             ):
                 raise AnalysisJobValidationError("Building visible indicators are invalid")
+            air_conditioners = building.get("air_conditioners", [])
+            if not isinstance(air_conditioners, list) or len(air_conditioners) > 20:
+                raise AnalysisJobValidationError(
+                    "Building air conditioner detections are invalid"
+                )
+            for air_conditioner in air_conditioners:
+                if not isinstance(air_conditioner, dict):
+                    raise AnalysisJobValidationError(
+                        "Building air conditioner detection is invalid"
+                    )
+                if set(air_conditioner) != {
+                    "confidence", "bbox_pixels", "bbox_normalized"
+                }:
+                    raise AnalysisJobValidationError(
+                        "Building air conditioner detection fields are invalid"
+                    )
+                air_confidence = air_conditioner["confidence"]
+                if (
+                    isinstance(air_confidence, bool)
+                    or not isinstance(air_confidence, (int, float))
+                    or not math.isfinite(air_confidence)
+                    or not 0 <= air_confidence <= 1
+                ):
+                    raise AnalysisJobValidationError(
+                        "Building air conditioner confidence is invalid"
+                    )
+                for label, air_box, maximum_x, maximum_y in (
+                    ("pixel", air_conditioner["bbox_pixels"], image.width, image.height),
+                    ("normalized", air_conditioner["bbox_normalized"], 1.0, 1.0),
+                ):
+                    if (
+                        not isinstance(air_box, dict)
+                        or set(air_box) != {"x1", "y1", "x2", "y2"}
+                    ):
+                        raise AnalysisJobValidationError(
+                            f"Building air conditioner {label} box is invalid"
+                        )
+                    air_coordinates = [
+                        air_box[name] for name in ("x1", "y1", "x2", "y2")
+                    ]
+                    if any(
+                        isinstance(value, bool)
+                        or not isinstance(value, (int, float))
+                        or not math.isfinite(value)
+                        for value in air_coordinates
+                    ):
+                        raise AnalysisJobValidationError(
+                            f"Building air conditioner {label} box is invalid"
+                        )
+                    ax1, ay1, ax2, ay2 = air_coordinates
+                    if not (
+                        0 <= ax1 < ax2 <= maximum_x
+                        and 0 <= ay1 < ay2 <= maximum_y
+                    ):
+                        raise AnalysisJobValidationError(
+                            f"Building air conditioner {label} box is invalid"
+                        )
         return
 
+    model = result.get("model") or {}
+    expected_classes = (
+        NOVA_LITE_URBAN_CLASSES
+        if model.get("name") == NOVA_LITE_MODEL_NAME
+        else EXPECTED_CLASSES
+    )
+    supported_classes = frozenset(expected_classes.values())
     for detection in result.get("detections", []):
-        if detection.get("model_class") not in SUPPORTED_CLASSES:
+        if detection.get("model_class") not in supported_classes:
             raise AnalysisJobValidationError("Inference returned an unsupported asset class")
-        if detection.get("class_id") not in EXPECTED_CLASSES:
+        if detection.get("class_id") not in expected_classes:
             raise AnalysisJobValidationError("Inference returned an unsupported class ID")
-        if EXPECTED_CLASSES[detection["class_id"]] != detection["model_class"]:
+        if expected_classes[detection["class_id"]] != detection["model_class"]:
             raise AnalysisJobValidationError("Inference class ID and name do not match")
         confidence = detection.get("confidence")
         if (
@@ -931,6 +1006,7 @@ def ingest_completed_analysis_job(
                                 _json({
                                     "signage_text": detection["signage_text"],
                                     "visible_indicators": detection["visible_indicators"],
+                                    "air_conditioners": detection.get("air_conditioners", []),
                                     "bbox_pixels": detection["bbox_pixels"],
                                     "bbox_normalized": bbox,
                                     "image_width": image.width,

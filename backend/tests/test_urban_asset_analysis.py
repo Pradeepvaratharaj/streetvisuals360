@@ -141,7 +141,7 @@ def inference_result(detections=None):
     }
 
 
-def nova_lite_result(image):
+def nova_lite_result(image, detections=None):
     return {
         "status": "success",
         "persisted": False,
@@ -157,7 +157,7 @@ def nova_lite_result(image):
             "height": image.height,
             "format": "JPEG",
         },
-        "detections": [],
+        "detections": detections or [],
         "timings_ms": {"inference": 0},
         "usage": {"input_tokens": 1, "output_tokens": 1},
     }
@@ -520,6 +520,34 @@ class UrbanAssetTransactionalIngestionTests(unittest.TestCase):
         self.assertTrue(any("status = 'completed'" in sql for sql, _ in cursor.executions))
         self.assertFalse(any("INSERT INTO ai_observations" in sql for sql, _ in cursor.executions))
 
+    def test_nova_transformer_result_is_validated_and_persisted(self):
+        cursor = RecordingCursor()
+        connection = RecordingConnection(cursor)
+        image = authorized_image()
+        transformer = {
+            "class_id": 5,
+            "model_class": "transformer",
+            "confidence": 0.93,
+            "bbox_pixels": {"x1": 10, "y1": 5, "x2": 60, "y2": 30},
+            "bbox_normalized": {
+                "x1": 0.1, "y1": 0.1, "x2": 0.6, "y2": 0.6,
+            },
+        }
+
+        ids = ingest_completed_analysis_job(
+            job_claim(),
+            image,
+            None,
+            additional_inference_results=[nova_lite_result(image, [transformer])],
+            connection_factory=lambda: connection,
+        )
+
+        self.assertEqual(ids, [100])
+        self.assertTrue(any(
+            "INSERT INTO urban_observations" in sql
+            for sql, _ in cursor.executions
+        ))
+
     def test_failure_rolls_back_before_job_completion(self):
         cursor = RecordingCursor(fail_on="INSERT INTO observation_evidence")
         connection = RecordingConnection(cursor)
@@ -703,6 +731,13 @@ class UrbanAssetBatchWorkerTests(unittest.TestCase):
                 "frontage_type": "ground_floor_shop",
                 "signage_text": "",
                 "visible_indicators": ["shop sign"],
+                "air_conditioners": [{
+                    "confidence": 0.86,
+                    "bbox_pixels": {"x1": 60, "y1": 8, "x2": 80, "y2": 20},
+                    "bbox_normalized": {
+                        "x1": 0.6, "y1": 0.16, "x2": 0.8, "y2": 0.4,
+                    },
+                }],
             }],
         }
         _validate_inference_result(claim, image, result)

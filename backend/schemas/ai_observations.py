@@ -20,6 +20,7 @@ SupportedUrbanAssetType = Literal[
     "road_sign",
     "electric_pole",
     "street_light",
+    "transformer",
     "dustbin",
     "street_board",
 ]
@@ -231,6 +232,7 @@ class UrbanAssetCategoryCounts(ContractModel):
     road_sign: int = Field(ge=0)
     electric_pole: int = Field(ge=0)
     street_light: int = Field(ge=0)
+    transformer: int = Field(ge=0)
     dustbin: int = Field(ge=0)
     street_board: int = Field(ge=0)
 

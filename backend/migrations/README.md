@@ -72,3 +72,11 @@ DROP TABLE IF EXISTS urban_asset_analysis_jobs;
 
 Once jobs exist, export and review them before rollback. Use the verified full
 database backup for broader recovery when necessary.
+
+## Rooftop satellite detections
+
+Migration `007_rooftop_satellite_detections.sql` extends saved Google Solar
+building results with satellite-derived roof-segment count, area, and structured
+segment metadata. The solar-potential schema initializer applies it
+idempotently at backend startup. The migration does not call Google APIs or run
+inference.

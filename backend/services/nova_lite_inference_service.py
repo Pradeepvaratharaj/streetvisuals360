@@ -18,11 +18,18 @@ from services.urban_asset_inference_service import (
 NOVA_LITE_MODEL_NAME = "nova-lite-urban-assets"
 NOVA_LITE_PROVIDER = "amazon-bedrock"
 NOVA_LITE_MODEL_ID_DEFAULT = "apac.amazon.nova-lite-v1:0"
-NOVA_LITE_CONFIG_VERSION = "nova-lite-urban-assets-v1"
+NOVA_LITE_CONFIG_VERSION = "nova-lite-urban-assets-v2"
 NOVA_LITE_BUILDING_MODEL_NAME = "nova-lite-building-intelligence"
-NOVA_LITE_BUILDING_CONFIG_VERSION = "nova-lite-building-intelligence-v3"
+NOVA_LITE_BUILDING_CONFIG_VERSION = "nova-lite-building-intelligence-v4"
 NOVA_LITE_BUILDING_MAX_OUTPUT_TOKENS = 3000
-_CLASS_IDS = {asset_type: class_id for class_id, asset_type in EXPECTED_CLASSES.items()}
+NOVA_LITE_URBAN_CLASSES = {
+    **EXPECTED_CLASSES,
+    5: "transformer",
+}
+_CLASS_IDS = {
+    asset_type: class_id
+    for class_id, asset_type in NOVA_LITE_URBAN_CLASSES.items()
+}
 
 
 @dataclass(frozen=True)
@@ -120,7 +127,7 @@ class NovaLiteInferenceService:
                 "toolSpec": {
                     "name": "report_asset_detections",
                     "description": (
-                        "Return only clearly visible instances of the five allowed "
+                        "Return only clearly visible instances of the six allowed "
                         "urban-asset classes and their image bounding boxes."
                     ),
                     "inputSchema": {
@@ -195,7 +202,7 @@ class NovaLiteInferenceService:
                                     "type": "string",
                                     "enum": [
                                         "all", "road_sign", "electric_pole",
-                                        "street_light", "dustbin", "street_board",
+                                        "street_light", "transformer", "dustbin", "street_board",
                                         "unknown",
                                     ],
                                 },
@@ -411,6 +418,30 @@ class NovaLiteInferenceService:
                                                     "maxLength": 80,
                                                 },
                                             },
+                                            "air_conditioners": {
+                                                "type": "array",
+                                                "maxItems": 20,
+                                                "items": {
+                                                    "type": "object",
+                                                    "additionalProperties": False,
+                                                    "required": ["bbox_1000", "confidence"],
+                                                    "properties": {
+                                                        "bbox_1000": {
+                                                            "type": "object",
+                                                            "additionalProperties": False,
+                                                            "required": ["x1", "y1", "x2", "y2"],
+                                                            "properties": {
+                                                                "x1": coordinate, "y1": coordinate,
+                                                                "x2": coordinate, "y2": coordinate,
+                                                            },
+                                                        },
+                                                        "confidence": {
+                                                            "type": "number", "minimum": 0,
+                                                            "maximum": 1,
+                                                        },
+                                                    },
+                                                },
+                                            },
                                         },
                                     },
                                 },
@@ -493,7 +524,11 @@ class NovaLiteInferenceService:
                         "visually clear. Never infer ownership, "
                         "legal use, address, parcel identity, or property-record "
                         "matches. Transcribe signage only when legible. Describe "
-                        "commercial activity and condition only when visible. A "
+                        "commercial activity and condition only when visible. "
+                        "For each facade, report air_conditioners only for clearly "
+                        "visible exterior air-conditioning units; provide a tight "
+                        "box and confidence for every unit, and do not confuse "
+                        "windows, vents, fans, or electrical boxes with AC units. A "
                         "camera view is evidence of a sighting, not a surveyed "
                         "building footprint."
                     ),
@@ -579,6 +614,7 @@ class NovaLiteInferenceService:
                 "frontage_type": item.get("frontage_type", "unknown"),
                 "signage_text": item.get("signage_text", ""),
                 "visible_indicators": item.get("visible_indicators", []),
+                "air_conditioners": item.get("air_conditioners", []),
             }
             box = item["bbox_1000"]
             if not isinstance(box, dict) or set(box) != {"x1", "y1", "x2", "y2"}:
@@ -640,10 +676,73 @@ class NovaLiteInferenceService:
                 )
             ):
                 raise UrbanAssetInferenceError("Nova Lite visible indicators are invalid")
+            air_conditioners = item["air_conditioners"]
+            if not isinstance(air_conditioners, list) or len(air_conditioners) > 20:
+                raise UrbanAssetInferenceError(
+                    "Nova Lite air conditioner detections are invalid"
+                )
+            normalized_air_conditioners = []
+            for air_conditioner in air_conditioners:
+                if (
+                    not isinstance(air_conditioner, dict)
+                    or set(air_conditioner) != {"bbox_1000", "confidence"}
+                ):
+                    raise UrbanAssetInferenceError(
+                        "Nova Lite air conditioner detection fields are invalid"
+                    )
+                air_box = air_conditioner["bbox_1000"]
+                air_confidence = air_conditioner["confidence"]
+                if (
+                    not isinstance(air_box, dict)
+                    or set(air_box) != {"x1", "y1", "x2", "y2"}
+                ):
+                    raise UrbanAssetInferenceError(
+                        "Nova Lite air conditioner box is invalid"
+                    )
+                air_values = [air_box[key] for key in ("x1", "y1", "x2", "y2")]
+                if any(
+                    isinstance(value, bool) or not isinstance(value, int)
+                    or not 0 <= value <= 1000
+                    for value in air_values
+                ):
+                    raise UrbanAssetInferenceError(
+                        "Nova Lite air conditioner box is invalid"
+                    )
+                ax1, ay1, ax2, ay2 = air_values
+                if not ax1 < ax2 or not ay1 < ay2:
+                    raise UrbanAssetInferenceError(
+                        "Nova Lite air conditioner box is empty"
+                    )
+                if (
+                    isinstance(air_confidence, bool)
+                    or not isinstance(air_confidence, (int, float))
+                    or not 0 <= air_confidence <= 1
+                ):
+                    raise UrbanAssetInferenceError(
+                        "Nova Lite air conditioner confidence is invalid"
+                    )
+                if air_confidence < confidence_threshold:
+                    continue
+                normalized_air_conditioners.append({
+                    "confidence": round(float(air_confidence), 6),
+                    "bbox_pixels": {
+                        "x1": round(ax1 * width / 1000, 3),
+                        "y1": round(ay1 * height / 1000, 3),
+                        "x2": round(ax2 * width / 1000, 3),
+                        "y2": round(ay2 * height / 1000, 3),
+                    },
+                    "bbox_normalized": {
+                        "x1": round(ax1 / 1000, 6),
+                        "y1": round(ay1 / 1000, 6),
+                        "x2": round(ax2 / 1000, 6),
+                        "y2": round(ay2 / 1000, 6),
+                    },
+                })
             if item["confidence"] < confidence_threshold:
                 continue
             buildings.append({
                 **item,
+                "air_conditioners": normalized_air_conditioners,
                 "bbox_pixels": {
                     "x1": round(x1 * width / 1000, 3),
                     "y1": round(y1 * height / 1000, 3),
@@ -718,7 +817,7 @@ class NovaLiteInferenceService:
 
         prompt = (
             "Inspect this street image and detect only these exact asset_type values: "
-            "road_sign, electric_pole, street_light, dustbin, street_board. "
+            "road_sign, electric_pole, street_light, transformer, dustbin, street_board. "
             "Do not return any other classes. Include each clearly visible instance "
             "once. Do not infer objects hidden or too unclear to identify. "
             "For each detection, give a confidence estimate from 0 to 1 and "

@@ -69,6 +69,13 @@ def building_response(buildings=None):
                                 "frontage_type": "ground_floor_shop",
                                 "signage_text": "Textile Shop",
                                 "visible_indicators": ["shop signage", "open storefront"],
+                                "air_conditioners": [{
+                                    "bbox_1000": {
+                                        "x1": 700, "y1": 300,
+                                        "x2": 850, "y2": 450,
+                                    },
+                                    "confidence": 0.88,
+                                }],
                             }],
                         },
                     },
@@ -113,8 +120,23 @@ class NovaLiteInferenceTests(unittest.TestCase):
         self.assertEqual(
             request["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"]
             ["properties"]["detections"]["items"]["properties"]["asset_type"]["enum"],
-            ["road_sign", "electric_pole", "street_light", "dustbin", "street_board"],
+            [
+                "road_sign", "electric_pole", "street_light", "dustbin",
+                "street_board", "transformer",
+            ],
         )
+
+    def test_detects_transformer_as_nova_only_urban_class(self):
+        service, _ = self.service(response([{
+            "asset_type": "transformer",
+            "confidence": 0.91,
+            "bbox_1000": {"x1": 100, "y1": 100, "x2": 400, "y2": 700},
+        }]))
+
+        detection = service.infer(image_bytes(), "image/jpeg")["detections"][0]
+
+        self.assertEqual(detection["class_id"], 5)
+        self.assertEqual(detection["model_class"], "transformer")
 
     def test_skips_low_confidence_and_applies_existing_dustbin_threshold(self):
         service, _ = self.service(response([
@@ -232,6 +254,11 @@ class NovaLiteInferenceTests(unittest.TestCase):
             building["bbox_pixels"],
             {"x1": 20.0, "y1": 5.0, "x2": 180.0, "y2": 95.0},
         )
+        self.assertEqual(len(building["air_conditioners"]), 1)
+        self.assertEqual(
+            building["air_conditioners"][0]["bbox_pixels"],
+            {"x1": 140.0, "y1": 30.0, "x2": 170.0, "y2": 45.0},
+        )
         request = client.converse.call_args.kwargs
         self.assertEqual(request["inferenceConfig"]["maxTokens"], 3000)
         self.assertEqual(request["inferenceConfig"]["temperature"], 0)
@@ -294,6 +321,7 @@ class NovaLiteInferenceTests(unittest.TestCase):
         self.assertEqual(building["frontage_type"], "unknown")
         self.assertEqual(building["signage_text"], "")
         self.assertEqual(building["visible_indicators"], [])
+        self.assertEqual(building["air_conditioners"], [])
         self.assertNotIn("model_explanation", building)
         required = client.converse.call_args.kwargs["toolConfig"]["tools"][0][
             "toolSpec"

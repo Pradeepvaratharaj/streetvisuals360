@@ -77,6 +77,13 @@ class SolarPotentialServiceTests(unittest.TestCase):
                         {"panelsCount": 4, "yearlyEnergyDcKwh": 2100},
                         {"panelsCount": 8, "yearlyEnergyDcKwh": 4200},
                     ],
+                    "roofSegmentStats": [{
+                        "stats": {"areaMeters2": 82.75},
+                        "pitchDegrees": 18,
+                        "azimuthDegrees": 135,
+                        "planeHeightAtCenterMeters": 7.5,
+                        "center": {"latitude": 11.2, "longitude": 76.9},
+                    }],
                 },
             },
             {"latitude": 11.2, "longitude": 76.9},
@@ -92,6 +99,9 @@ class SolarPotentialServiceTests(unittest.TestCase):
         self.assertEqual(result["estimated_capacity_kw"], 3.2)
         self.assertEqual(result["estimated_monthly_generation_kwh"], 350.0)
         self.assertEqual(result["solar_status"], "potential")
+        self.assertEqual(result["roof_segment_count"], 1)
+        self.assertEqual(result["roof_area_m2"], 82.75)
+        self.assertEqual(result["roof_segments"][0]["pitch_degrees"], 18.0)
 
     def test_solar_capacity_returns_none_when_no_usable_configuration_exists(self):
         result = solar._solar_capacity(
@@ -297,7 +307,7 @@ class SolarPotentialFootprintTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             solar.SOLAR_SCAN_PROFILE_KEY,
-            "coimbatore-ward-29:spatial-farthest-point-v1:15",
+            "coimbatore-ward-29:spatial-farthest-point-v1:15:roof-segments-v1",
         )
         with (
             patch.dict(os.environ, {"GOOGLE_STREETVIEW_API_KEY": "test-key"}),

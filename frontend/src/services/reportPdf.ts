@@ -42,6 +42,7 @@ const URBAN_ASSET_TYPES: Array<{ type: UrbanAssetType; label: string }> = [
   { type: 'road_sign', label: 'Road Signs' },
   { type: 'electric_pole', label: 'Electric Poles' },
   { type: 'street_light', label: 'Street Lights' },
+  { type: 'transformer', label: 'Transformers' },
   { type: 'dustbin', label: 'Dustbins' },
   { type: 'street_board', label: 'Street & Name Boards' },
 ]

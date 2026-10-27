@@ -8,10 +8,9 @@ import psycopg
 from database import get_database_connection
 
 
-MIGRATION_PATH = (
-    Path(__file__).resolve().parents[1]
-    / "migrations"
-    / "005_solar_potential_observations.sql"
+MIGRATION_PATHS = (
+    Path(__file__).resolve().parents[1] / "migrations" / "005_solar_potential_observations.sql",
+    Path(__file__).resolve().parents[1] / "migrations" / "007_rooftop_satellite_detections.sql",
 )
 _schema_ready = False
 _schema_lock = Lock()
@@ -28,10 +27,10 @@ def ensure_solar_potential_schema() -> None:
     with _schema_lock:
         if _schema_ready:
             return
-        migration = MIGRATION_PATH.read_text(encoding="utf-8")
         with get_database_connection() as connection:
             with connection.cursor() as cursor:
-                cursor.execute(migration)
+                for migration_path in MIGRATION_PATHS:
+                    cursor.execute(migration_path.read_text(encoding="utf-8"))
         _schema_ready = True
 
 
@@ -69,7 +68,8 @@ def load_completed_solar_scan(profile_key: str) -> dict[str, Any] | None:
                     SELECT building_id AS id, latitude, longitude, building_type,
                         panels_count, estimated_capacity_kw,
                         estimated_monthly_generation_kwh, imagery_quality,
-                        solar_status
+                        solar_status, roof_segment_count, roof_area_m2,
+                        roof_segments
                     FROM solar_potential_observations
                     WHERE scan_id = %s
                     ORDER BY building_id
@@ -147,8 +147,12 @@ def persist_completed_solar_scan(
                         scan_id, building_id, latitude, longitude, building_type,
                         panels_count, estimated_capacity_kw,
                         estimated_monthly_generation_kwh, imagery_quality,
-                        solar_status
-                    ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        solar_status, roof_segment_count, roof_area_m2,
+                        roof_segments
+                    ) VALUES (
+                        %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                        %s, %s, %s::jsonb
+                    )
                     """,
                     [
                         (
@@ -157,6 +161,9 @@ def persist_completed_solar_scan(
                             building["panels_count"], building["estimated_capacity_kw"],
                             building["estimated_monthly_generation_kwh"],
                             building["imagery_quality"], building["solar_status"],
+                            building.get("roof_segment_count", 0),
+                            building.get("roof_area_m2", 0),
+                            json.dumps(building.get("roof_segments", [])),
                         )
                         for building in scan["buildings"]
                     ],
