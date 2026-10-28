@@ -55,14 +55,29 @@ import {
   type StreetRangeAnalysisResult,
   type StreetRangeDomain,
   type BuildingFootprintOverlay,
+  type BuildingUseFootprintOverlay,
   fetchBuildingFootprintOverlay,
+  fetchBuildingUseFootprintOverlay,
+  fetchRooftopBuildings,
+  fetchCoarseScreening,
+  type CoarseScreeningItem,
+  fetchOpenSpace,
+  type OpenSpaceResponse,
+  fetchRooftopStatistics,
+  type RooftopBuilding,
+  type RooftopStatistics,
 } from '../services/api'
 import type { IntelligenceMapCallbacks, MapFocusTarget } from '../types/intelligence'
+import {
+  buildingUsePopupSummaries,
+  type RooftopPopupSummary,
+} from '../utils/buildingFootprintOverlay'
 import {
   downloadStreetVisualsReport,
   type ReportSection,
 } from '../services/reportPdf'
 import {
+  mapProviderForModule,
   observationIsVisibleForModule,
   shouldShowUrbanInventory,
   type IntelligenceMapModule,
@@ -215,6 +230,13 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [streetRangeError, setStreetRangeError] = useState('')
   const [solarPotentialSelected, setSolarPotentialSelected] = useState(false)
   const [footprintOverlay, setFootprintOverlay] = useState<BuildingFootprintOverlay | null>(null)
+  const [buildingUseFootprintOverlay, setBuildingUseFootprintOverlay] = useState<BuildingUseFootprintOverlay | null>(null)
+  const [rooftopBuildings, setRooftopBuildings] = useState<RooftopBuilding[]>([])
+  const [rooftopStatistics, setRooftopStatistics] = useState<RooftopStatistics | null>(null)
+  const [rooftopReviewState, setRooftopReviewState] = useState<InventoryLoadState>('idle')
+  const [selectedRooftopBuildingId, setSelectedRooftopBuildingId] = useState<string | null>(null)
+  const [highlightedRooftopBuildingIds, setHighlightedRooftopBuildingIds] = useState<string[]>([])
+  const [rooftopRefreshRevision, setRooftopRefreshRevision] = useState(0)
   useEffect(() => {
     if (activeIntelligenceModule !== 'satellite' || footprintOverlay) return
     const controller = new AbortController()
@@ -223,6 +245,119 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       .catch(() => undefined)
     return () => controller.abort()
   }, [activeIntelligenceModule, footprintOverlay])
+  useEffect(() => {
+    if (!['property', 'satellite'].includes(activeIntelligenceModule) || buildingUseFootprintOverlay) return
+    const controller = new AbortController()
+    fetchBuildingUseFootprintOverlay(controller.signal)
+      .then(setBuildingUseFootprintOverlay)
+      .catch(() => undefined)
+    return () => controller.abort()
+  }, [activeIntelligenceModule, buildingUseFootprintOverlay])
+  const buildingUseSummaries = useMemo(
+    () => buildingUsePopupSummaries(buildingUseFootprintOverlay),
+    [buildingUseFootprintOverlay],
+  )
+  useEffect(() => {
+    if (activeIntelligenceModule !== 'satellite') return
+    const controller = new AbortController()
+    setRooftopReviewState('loading')
+    Promise.all([
+      fetchRooftopBuildings(controller.signal),
+      fetchRooftopStatistics(controller.signal),
+    ]).then(([buildings, statistics]) => {
+      setRooftopBuildings(buildings.items)
+      setRooftopStatistics(statistics)
+      setRooftopReviewState('ready')
+    }).catch((error: unknown) => {
+      if (error instanceof DOMException && error.name === 'AbortError') return
+      setRooftopReviewState('error')
+    })
+    return () => controller.abort()
+  }, [activeIntelligenceModule, rooftopRefreshRevision])
+  const [openSpace, setOpenSpace] = useState<OpenSpaceResponse | null>(null)
+  const [openSpaceVisible, setOpenSpaceVisible] = useState(false)
+  useEffect(() => {
+    if (activeIntelligenceModule !== 'satellite' || !openSpaceVisible) return
+    const controller = new AbortController()
+    fetchOpenSpace(controller.signal)
+      .then(setOpenSpace)
+      .catch(() => setOpenSpace(null))
+    return () => controller.abort()
+  }, [activeIntelligenceModule, openSpaceVisible])
+  const [coarseScreening, setCoarseScreening] = useState<CoarseScreeningItem[]>([])
+  useEffect(() => {
+    if (activeIntelligenceModule !== 'satellite') return
+    const controller = new AbortController()
+    fetchCoarseScreening(controller.signal)
+      .then((result) => setCoarseScreening(result.items))
+      .catch(() => setCoarseScreening([]))
+    return () => controller.abort()
+  }, [activeIntelligenceModule])
+  const screenedFootprintIds = useMemo(
+    () => coarseScreening.map((item) => item.building_id),
+    [coarseScreening],
+  )
+  const screeningMarkers = useMemo(
+    () => coarseScreening.flatMap((item) => (
+      item.latitude != null && item.longitude != null
+        ? [{
+          building_id: item.building_id,
+          screening_id: item.screening_id,
+          latitude: item.latitude,
+          longitude: item.longitude,
+          footprint_area_m2: item.footprint_area_m2,
+        }]
+        : []
+    )),
+    [coarseScreening],
+  )
+  const rooftopSummaries = useMemo(() => {
+    const summaries: Record<string, RooftopPopupSummary> = {}
+    const empty = (): RooftopPopupSummary => ({
+      roofShape: null, roofMaterial: null, aiMaterialGuess: null, solarStatus: null, panelCount: null,
+    })
+    coarseScreening.forEach((item) => {
+      summaries[item.building_id] = {
+        ...empty(),
+        aiMaterialGuess: item.material_guess,
+        aiSuitability: item.structural_suitability,
+        aiEvidence: item.evidence,
+        screeningId: item.screening_id,
+      }
+    })
+    rooftopBuildings.forEach((building) => {
+      const roof = building.rooftop_observation
+      const solar = building.solar_observation
+      if (!roof && !solar) return
+      summaries[building.building_id] = {
+        ...(summaries[building.building_id] ?? empty()),
+        roofShape: roof?.roof_shape ?? null,
+        roofMaterial: roof?.roof_material ?? null,
+        solarStatus: solar?.solar_status ?? null,
+        panelCount: solar?.approximate_panel_count ?? null,
+      }
+    })
+    return summaries
+  }, [coarseScreening, rooftopBuildings])
+  const selectedRooftopBuilding = rooftopBuildings.find(
+    (building) => building.building_id === selectedRooftopBuildingId,
+  ) ?? null
+  const handleRooftopBuildingSelect = useCallback((buildingId: string) => {
+    setSelectedRooftopBuildingId(buildingId)
+    setHighlightedRooftopBuildingIds([buildingId])
+    const building = rooftopBuildings.find((item) => item.building_id === buildingId)
+    if (building) {
+      setMapFocusTarget({
+        domain: 'satellite',
+        recordId: building.building_id,
+        latitude: building.latitude,
+        longitude: building.longitude,
+        streetId: building.street_id ?? undefined,
+        streetName: building.street_name,
+        zoom: 20,
+      })
+    }
+  }, [rooftopBuildings])
   const [solarScan, setSolarScan] = useState<SolarPotentialScan | null>(null)
   const [solarScanError, setSolarScanError] = useState('')
   const [solarScanStarting, setSolarScanStarting] = useState(false)
@@ -1446,7 +1581,10 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     streetViewPosition,
   ])
 
-  const ActiveStudyAreaMap = mapProvider === 'google' ? GoogleStudyAreaMap : MapLibreStudyAreaMap
+  const effectiveMapProvider = mapProviderForModule(activeIntelligenceModule, mapProvider)
+  const ActiveStudyAreaMap = effectiveMapProvider === 'google'
+    ? GoogleStudyAreaMap
+    : MapLibreStudyAreaMap
 
   return (
     <main className="workspace">
@@ -1484,7 +1622,21 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
             ? mapBuildingObservations
             : []}
           solarPotentialVisible={solarPotentialSelected}
+          openSpaceAreas={openSpaceVisible ? openSpace?.items : undefined}
           footprintOverlay={activeIntelligenceModule === 'satellite' ? footprintOverlay : null}
+          buildingUseFootprintOverlay={buildingUseFootprintOverlay}
+          buildingUseFilter={selectedBuildingCharacteristic === 'building-usage'
+            ? 'residential'
+            : selectedBuildingCharacteristic === 'commercial'
+              ? 'commercial'
+              : null}
+          selectedFootprintId={selectedRooftopBuildingId}
+          highlightedFootprintIds={highlightedRooftopBuildingIds}
+          onFootprintSelect={handleRooftopBuildingSelect}
+          rooftopSummaries={rooftopSummaries}
+          buildingUseSummaries={buildingUseSummaries}
+          screeningMarkers={screeningMarkers}
+          screenedFootprintIds={screenedFootprintIds}
           solarPotentialBuildings={solarPotentialBuildings}
           buildingFloorColorMode={
             activeIntelligenceModule === 'property'
@@ -1537,10 +1689,14 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
                 Map
                 <select
                   aria-label="Map provider"
+                  disabled={activeIntelligenceModule === 'satellite'}
                   onChange={(event) => setMapProvider(
                     event.target.value === 'maplibre' ? 'maplibre' : 'google',
                   )}
-                  value={mapProvider}
+                  title={activeIntelligenceModule === 'satellite'
+                    ? 'Satellite Intelligence uses Google satellite imagery.'
+                    : 'Choose the study-area map provider.'}
+                  value={effectiveMapProvider}
                 >
                   <option value="google">Google Maps</option>
                   <option value="maplibre">MapLibre</option>
@@ -1597,6 +1753,10 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           mapCallbacks={mapCallbacks}
           onObservationsChange={setResultObservations}
           onUrbanQueryResults={setUrbanQueryObservations}
+          onSatelliteQueryResults={(buildingIds) => {
+            setHighlightedRooftopBuildingIds(buildingIds)
+            if (buildingIds[0]) handleRooftopBuildingSelect(buildingIds[0])
+          }}
           onPrimaryModuleChange={handlePrimaryModuleChange}
           streetRangeDrawing={streetRangeDrawing}
           streetRangeBusy={streetRangeBusy}
@@ -1610,6 +1770,21 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           solarScanError={solarScanError}
           solarScanStarting={solarScanStarting}
           onSolarPotentialChange={handleSolarPotentialChange}
+          openSpace={openSpace}
+          onOpenSpaceChange={setOpenSpaceVisible}
+          rooftopBuildings={rooftopBuildings}
+          rooftopStatistics={rooftopStatistics}
+          rooftopReviewState={rooftopReviewState}
+          selectedRooftopBuilding={selectedRooftopBuilding}
+          onRooftopBuildingSelect={handleRooftopBuildingSelect}
+          onRooftopBuildingsHighlight={setHighlightedRooftopBuildingIds}
+          onRooftopReviewSaved={(building) => {
+            setRooftopBuildings((current) => current.map((item) => (
+              item.building_id === building.building_id ? building : item
+            )))
+            setSelectedRooftopBuildingId(building.building_id)
+            setRooftopRefreshRevision((revision) => revision + 1)
+          }}
           onAnalyzeCurrentLocation={handleAnalyzeCurrentLocation}
           onRetryAssetBatch={handleRetryAssetBatch}
           onStartAssetBatch={handleStartAssetBatch}

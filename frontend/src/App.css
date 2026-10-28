@@ -5125,6 +5125,76 @@
   line-height: 1.4;
 }
 
+.satellite-map-type-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #5f716c;
+  font-size: 0.54rem;
+  font-weight: 700;
+}
+
+.satellite-map-type-control select {
+  border: 1px solid #cdd9d3;
+  border-radius: 6px;
+  padding: 4px 6px;
+  color: #274f47;
+  background: #fff;
+  font-size: 0.56rem;
+}
+
+.rooftop-review { display: grid; gap: 11px; margin-bottom: 14px; }
+.rooftop-review__heading,
+.rooftop-review__form > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.rooftop-review__heading > div,
+.rooftop-review__form > header > div { display: grid; gap: 3px; }
+.rooftop-review__heading strong { color: #24534a; font-size: 0.68rem; }
+.rooftop-review__heading span { color: #75847f; font-size: 0.51rem; line-height: 1.4; }
+.rooftop-review__heading b { color: #17705d; font-size: 0.6rem; white-space: nowrap; }
+.rooftop-review__section,
+.rooftop-review__streets,
+.rooftop-review__form,
+.rooftop-review__selector { border: 1px solid #dde7e2; border-radius: 10px; padding: 10px; background: #fff; }
+.rooftop-review h3 { margin: 0 0 8px; color: #315650; font-size: 0.64rem; }
+.rooftop-review__kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.rooftop-review__kpis > div { display: grid; gap: 2px; border-radius: 7px; padding: 7px; background: #f3f8f5; }
+.rooftop-review__kpis span { color: #74837e; font-size: 0.48rem; }
+.rooftop-review__kpis strong { color: #244e46; font-size: 0.78rem; }
+.rooftop-review__chart { display: grid; gap: 5px; margin-top: 9px; }
+.rooftop-review__chart button { display: grid; grid-template-columns: 70px 1fr 28px; align-items: center; gap: 6px; border: 0; border-radius: 5px; padding: 4px; color: #536963; background: transparent; font-size: 0.5rem; text-align: left; cursor: pointer; }
+.rooftop-review__chart button:hover { background: #eef7f3; }
+.rooftop-review__chart i { overflow: hidden; height: 7px; border-radius: 99px; background: #e5ece8; }
+.rooftop-review__chart em { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #16836f, #55b69d); }
+.rooftop-review__chart b { text-align: right; }
+.rooftop-review__caution { margin: 8px 0 0; color: #8a6927; font-size: 0.5rem; line-height: 1.45; }
+.rooftop-review__streets { display: grid; gap: 5px; }
+.rooftop-review__streets button { display: grid; gap: 2px; border: 1px solid #e2e9e5; border-radius: 6px; padding: 6px 8px; color: #3e5b55; background: #fafcfb; text-align: left; cursor: pointer; }
+.rooftop-review__streets button:disabled { cursor: default; opacity: 0.65; }
+.rooftop-review__streets span { font-size: 0.53rem; font-weight: 700; }
+.rooftop-review__streets small { color: #7a8984; font-size: 0.46rem; }
+.rooftop-review__selector label,
+.rooftop-review__fields label { display: grid; gap: 4px; color: #536a64; font-size: 0.5rem; font-weight: 700; }
+.rooftop-review select,
+.rooftop-review input,
+.rooftop-review textarea { min-width: 0; border: 1px solid #cddbd4; border-radius: 6px; padding: 6px; color: #294b44; background: #fff; font: inherit; font-weight: 500; }
+.rooftop-review__form > header > span { border-radius: 999px; padding: 3px 6px; color: #6c5b2e; background: #fff2cf; font-size: 0.46rem; }
+.rooftop-review__form dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; margin: 9px 0; }
+.rooftop-review__form dl > div { display: flex; justify-content: space-between; gap: 5px; border-bottom: 1px solid #eef2ef; padding: 3px; font-size: 0.48rem; }
+.rooftop-review__form dd { margin: 0; color: #344f49; text-align: right; }
+.rooftop-review__fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; }
+.rooftop-review__fields .is-wide { grid-column: 1 / -1; }
+.rooftop-review__actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; margin-top: 9px; }
+.rooftop-review__actions button { border: 1px solid #1b7a66; border-radius: 7px; padding: 7px; color: #fff; background: #1b7a66; font-size: 0.51rem; font-weight: 800; cursor: pointer; }
+.rooftop-review__actions button:disabled { cursor: wait; opacity: 0.55; }
+.rooftop-review__form > p { margin: 7px 0 0; color: #526a64; font-size: 0.5rem; }
+
+@container (max-width: 300px) {
+  .rooftop-review__kpis,
+  .rooftop-review__fields,
+  .rooftop-review__actions { grid-template-columns: 1fr; }
+  .rooftop-review__fields .is-wide { grid-column: auto; }
+}
+
 .solar-potential-dashboard {
   margin-top: 10px;
   padding: 11px;
@@ -5280,28 +5350,68 @@
 }
 
 .solar-potential-info-window {
-  min-width: 210px;
-  max-width: 280px;
-  padding: 4px;
+  min-width: 300px;
+  max-width: 360px;
+  padding: 2px 4px 6px;
   color: #334b47;
   font: 13px/1.4 Arial, sans-serif;
 }
 
-.solar-potential-info-window > strong {
+.building-footprint-popup > header {
+  border-bottom: 1px solid #dce8e3;
+  padding: 0 2px 6px;
+  margin-top: -6px;
+}
+
+.building-footprint-popup > header > div {
+  display: grid;
+  gap: 2px;
+}
+
+.building-footprint-popup > header strong {
   color: #0f766e;
-  font-size: 14px;
+  font-size: 15px;
+}
+
+.building-footprint-popup > header span {
+  color: #72827d;
+  font-size: 11px;
+}
+
+.building-footprint-popup section {
+  margin-top: 10px;
+  border: 1px solid #dfe9e4;
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: #fbfdfc;
+}
+
+.building-footprint-popup h4 {
+  margin: 0 0 7px;
+  color: #245f55;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
 }
 
 .solar-potential-info-window dl {
   display: grid;
-  gap: 5px;
-  margin: 8px 0;
+  gap: 0;
+  margin: 0;
 }
 
 .solar-potential-info-window dl > div {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
+  display: grid;
+  grid-template-columns: minmax(105px, 0.85fr) minmax(0, 1.35fr);
+  gap: 14px;
+  border-top: 1px solid #edf2ef;
+  padding: 5px 0;
+}
+
+.solar-potential-info-window dl > div:first-child {
+  border-top: 0;
+  padding-top: 0;
 }
 
 .solar-potential-info-window dt {
@@ -5310,14 +5420,28 @@
 
 .solar-potential-info-window dd {
   margin: 0;
+  overflow-wrap: anywhere;
   font-weight: 700;
-  text-align: right;
+  line-height: 1.35;
+  text-align: left;
 }
 
 .solar-potential-info-window p {
   margin: 8px 0 0;
   color: #687b76;
   font-size: 11px;
+}
+
+@media (max-width: 420px) {
+  .solar-potential-info-window {
+    min-width: 250px;
+    max-width: 290px;
+  }
+
+  .solar-potential-info-window dl > div {
+    grid-template-columns: 96px minmax(0, 1fr);
+    gap: 9px;
+  }
 }
 
 .property-result-card {
@@ -5511,3 +5635,18 @@
 .area-asset-analysis__streets { max-height: 300px; overflow: auto; }
 .area-asset-analysis__streets details { padding: 8px 0; border-bottom: 1px solid #c8ded7; }
 .area-asset-analysis summary { cursor: pointer; }
+
+.rooftop-review__ai-card {
+  display: grid;
+  gap: 6px;
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px dashed #b7791f;
+  border-radius: 8px;
+  background: rgba(183, 121, 31, 0.08);
+}
+
+.rooftop-review__ai-card > span {
+  font-size: 0.8rem;
+  opacity: 0.85;
+}

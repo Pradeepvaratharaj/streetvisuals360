@@ -872,6 +872,31 @@ export type BuildingUseClass = 'residential' | 'commercial' | 'other' | 'unclass
 
 export type BuildingFootprintOverlay = {
   type: 'FeatureCollection'
+  features: Array<{
+    type: 'Feature'
+    geometry: { type: 'Polygon' | 'MultiPolygon'; coordinates: unknown }
+    properties: {
+      source: 'open_buildings' | 'osm'
+      footprint_id: string
+      status: 'open_matched' | 'open_only' | 'osm_matched' | 'osm_only'
+      area_m2: number | null
+      confidence: number | null
+    }
+  }>
+}
+
+export async function fetchBuildingFootprintOverlay(
+  signal: AbortSignal,
+): Promise<BuildingFootprintOverlay> {
+  const response = await fetchWithAnalysisSession(
+    `${API_BASE_URL}/intelligence/satellite/building-footprints/overlay`,
+    signal,
+  )
+  return batchResponse<BuildingFootprintOverlay>(response)
+}
+
+export type BuildingUseFootprintOverlay = {
+  type: 'FeatureCollection'
   counts: Record<BuildingUseClass, number>
   features: Array<{
     type: 'Feature'
@@ -887,14 +912,277 @@ export type BuildingFootprintOverlay = {
   }>
 }
 
-export async function fetchBuildingFootprintOverlay(
+export async function fetchBuildingUseFootprintOverlay(
   signal: AbortSignal,
-): Promise<BuildingFootprintOverlay> {
+): Promise<BuildingUseFootprintOverlay> {
   const response = await fetchWithAnalysisSession(
     `${API_BASE_URL}/intelligence/satellite/building-footprints/use-overlay`,
     signal,
   )
-  return batchResponse<BuildingFootprintOverlay>(response)
+  return batchResponse<BuildingUseFootprintOverlay>(response)
+}
+
+export type RooftopShape = 'flat' | 'sloped' | 'complex' | 'unknown'
+export type RooftopMaterial = 'concrete' | 'metal' | 'tile' | 'other' | 'unknown'
+export type SolarObservationStatus = 'visible' | 'not_visible' | 'uncertain' | 'not_analyzed'
+export type SatelliteReviewStatus = 'reviewed' | 'needs_review' | 'draft'
+
+export type RooftopObservation = {
+  id: number
+  roof_shape: RooftopShape
+  roof_material: RooftopMaterial
+  review_status: SatelliteReviewStatus
+  reviewer_id: string
+  confidence: number | null
+  notes: string | null
+  observation_date: string
+  created_at: string
+  observation_source: 'human_review'
+}
+
+export type SolarObservation = {
+  id: number
+  solar_status: SolarObservationStatus
+  approximate_panel_count: number | null
+  approximate_coverage_percent: number | null
+  review_status: SatelliteReviewStatus
+  reviewer_id: string
+  confidence: number | null
+  notes: string | null
+  observation_date: string
+  imagery_acquisition_date: string | null
+  created_at: string
+  observation_source: 'human_review'
+}
+
+export type RooftopBuilding = {
+  building_id: string
+  source_dataset: 'open_buildings' | 'osm'
+  source_identifier: string
+  original_dataset: string | null
+  approximate_area_m2: number | null
+  source_confidence: number | null
+  reconciliation_status: 'matched' | 'source_only' | 'not_evaluated'
+  street_id: string | null
+  street_name: string | null
+  latitude: number
+  longitude: number
+  geometry: { type: 'Polygon' | 'MultiPolygon'; coordinates: unknown }
+  rooftop_observation: RooftopObservation | null
+  solar_observation: SolarObservation | null
+  review_history?: Array<{
+    observation_type: 'rooftop' | 'solar'
+    observation_id: number
+    reviewer_id: string
+    action: 'created' | 'superseded'
+    review_status: SatelliteReviewStatus
+    notes: string | null
+    created_at: string
+  }>
+}
+
+export type RooftopStatistics = {
+  rooftop: {
+    total_mapped_buildings: number
+    buildings_reviewed: number
+    flat: number
+    sloped: number
+    complex: number
+    unknown: number
+  }
+  solar: {
+    buildings_reviewed: number
+    visible: number
+    not_visible: number
+    uncertain: number
+    not_analyzed: number
+  }
+  streets: Array<{
+    street_id: string | null
+    street_name: string
+    total_mapped_buildings: number
+    rooftops_reviewed: number
+    solar_reviewed: number
+    solar_visible: number
+    solar_not_visible: number
+    solar_uncertain: number
+  }>
+  observation_label: 'Human-reviewed visual observations'
+}
+
+export type RooftopReviewInput = {
+  roof_shape: RooftopShape
+  roof_material: RooftopMaterial
+  review_status: SatelliteReviewStatus
+  confidence: number | null
+  notes: string | null
+  observation_date: string
+}
+
+export type SolarReviewInput = {
+  solar_status: SolarObservationStatus
+  approximate_panel_count: number | null
+  approximate_coverage_percent: number | null
+  review_status: SatelliteReviewStatus
+  confidence: number | null
+  notes: string | null
+  observation_date: string
+  imagery_acquisition_date: string | null
+}
+
+function buildingPath(buildingId: string): string {
+  return buildingId.split('/').map(encodeURIComponent).join('/')
+}
+
+export async function fetchRooftopBuildings(
+  signal?: AbortSignal,
+  filters: { roofShape?: RooftopShape; solarStatus?: SolarObservationStatus; reviewed?: boolean; streetId?: string } = {},
+): Promise<{ items: RooftopBuilding[]; total: number; limit: number; offset: number }> {
+  const query = new URLSearchParams()
+  if (filters.roofShape) query.set('roof_shape', filters.roofShape)
+  if (filters.solarStatus) query.set('solar_status', filters.solarStatus)
+  if (filters.reviewed != null) query.set('reviewed', String(filters.reviewed))
+  if (filters.streetId) query.set('street_id', filters.streetId)
+  const suffix = query.size ? `?${query.toString()}` : ''
+  return batchResponse(await fetchWithAnalysisSession(
+    `${API_BASE_URL}/intelligence/satellite/rooftops${suffix}`,
+    signal,
+  ))
+}
+
+export async function fetchRooftopBuilding(
+  buildingId: string,
+  signal?: AbortSignal,
+): Promise<RooftopBuilding> {
+  return batchResponse(await fetchWithAnalysisSession(
+    `${API_BASE_URL}/intelligence/satellite/rooftops/${buildingPath(buildingId)}`,
+    signal,
+  ))
+}
+
+export type CoarseScreeningItem = {
+  screening_id: string
+  building_id: string
+  source_dataset: 'open_buildings' | 'osm'
+  source_identifier: string
+  latitude: number | null
+  longitude: number | null
+  footprint_area_m2: number | null
+  material_guess: string | null
+  structural_suitability: 'HIGH' | 'MODERATE' | 'LOW'
+  evidence: string | null
+  analyzed_at: string
+  data_source_type: 'SENTINEL_2_COARSE'
+  model_id: string | null
+  imagery_scene_count: number
+}
+
+export type CoarseScreeningResponse = {
+  items: CoarseScreeningItem[]
+  total: number
+  label: string
+  limitations: string
+}
+
+export type OpenSpaceItem = {
+  id: string
+  land_cover_class: string
+  area_m2: number
+  latitude: number
+  longitude: number
+  nearest_building_m: number | null
+  likely_use: string
+  reason: string
+  data_source: string
+  imagery_window: string
+  geometry: { type: 'Polygon'; coordinates: number[][][] }
+  detected_at: string
+}
+
+export type OpenSpaceResponse = {
+  items: OpenSpaceItem[]
+  total: number
+  min_area_m2: number
+  label: string
+  limitations: string
+}
+
+export async function fetchOpenSpace(signal?: AbortSignal): Promise<OpenSpaceResponse> {
+  return batchResponse(await fetchWithAnalysisSession(
+    `${API_BASE_URL}/intelligence/satellite/open-space`,
+    signal,
+  ))
+}
+
+export async function fetchCoarseScreening(signal?: AbortSignal): Promise<CoarseScreeningResponse> {
+  return batchResponse(await fetchWithAnalysisSession(
+    `${API_BASE_URL}/intelligence/satellite/coarse-screening`,
+    signal,
+  ))
+}
+
+export async function fetchRooftopStatistics(signal?: AbortSignal): Promise<RooftopStatistics> {
+  return batchResponse(await fetchWithAnalysisSession(
+    `${API_BASE_URL}/intelligence/satellite/rooftop-statistics`,
+    signal,
+  ))
+}
+
+async function saveSatelliteReview<T>(url: string, body: unknown): Promise<T> {
+  const request = (csrf: string) => fetch(url, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json', 'X-SV360-CSRF-Token': csrf },
+    body: JSON.stringify(body),
+  })
+  let response = await request(await ensureAnalysisSession())
+  if (response.status === 401 || response.status === 403) {
+    response = await request(await ensureAnalysisSession(true))
+  }
+  return batchResponse<T>(response)
+}
+
+export async function saveRooftopReview(
+  buildingId: string,
+  input: RooftopReviewInput,
+): Promise<RooftopBuilding> {
+  return saveSatelliteReview(
+    `${API_BASE_URL}/intelligence/satellite/rooftops/${buildingPath(buildingId)}/review`,
+    { ...input, imagery_provider: 'google_maps_human_view', authorization_basis: 'human_visual_review_only' },
+  )
+}
+
+export async function saveSolarReview(
+  buildingId: string,
+  input: SolarReviewInput,
+): Promise<RooftopBuilding> {
+  return saveSatelliteReview(
+    `${API_BASE_URL}/intelligence/satellite/solar/${buildingPath(buildingId)}/review`,
+    { ...input, imagery_provider: 'google_maps_human_view', authorization_basis: 'human_visual_review_only' },
+  )
+}
+
+export type SatelliteReviewQueryResponse = {
+  status: 'success' | 'no_observations'
+  result_count: number
+  items: RooftopBuilding[]
+  matched_building_ids: string[]
+  message: string
+  observation_label: 'Human-reviewed visual observations'
+  inference_triggered: false
+}
+
+export async function querySavedSatelliteReviews(
+  query: string,
+): Promise<SatelliteReviewQueryResponse> {
+  const csrf = await ensureAnalysisSession()
+  const response = await fetch(`${API_BASE_URL}/intelligence/satellite/query`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json', 'X-SV360-CSRF-Token': csrf },
+    body: JSON.stringify({ query }),
+  })
+  return batchResponse<SatelliteReviewQueryResponse>(response)
 }
 
 function isRoadCollection(value: unknown): value is RoadCollection {

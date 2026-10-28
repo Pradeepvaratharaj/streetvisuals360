@@ -1,4 +1,18 @@
 export type IntelligenceMapModule = 'urban' | 'property' | 'satellite'
+export type StudyAreaMapProvider = 'google' | 'maplibre'
+
+export function mapProviderForModule(
+  module: IntelligenceMapModule,
+  preferredProvider: StudyAreaMapProvider,
+): StudyAreaMapProvider {
+  return module === 'satellite' ? 'google' : preferredProvider
+}
+
+export function googleMapTypeForModule(
+  module: IntelligenceMapModule,
+): 'roadmap' | 'satellite' {
+  return module === 'satellite' ? 'satellite' : 'roadmap'
+}
 
 export function shouldShowUrbanInventory(
   module: IntelligenceMapModule,

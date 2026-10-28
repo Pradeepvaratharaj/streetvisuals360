@@ -3,7 +3,6 @@ import {
   fetchBuildingFootprintComparison,
   type BuildingFootprintComparison as FootprintComparison,
 } from '../services/api'
-import { FOOTPRINT_USE_STYLE } from '../utils/buildingFootprintOverlay'
 
 type LoadState = 'loading' | 'ready' | 'error'
 
@@ -38,16 +37,20 @@ export default function BuildingFootprintComparison() {
         </div>
       </header>
       <ul className="footprint-use-legend" aria-label="Map colours">
-        {(['residential', 'commercial', 'other', 'unclassified'] as const).map((key) => (
+        {([
+          ['open-buildings', 'Google Open Buildings', '#16a34a'],
+          ['osm', 'OpenStreetMap buildings', '#f97316'],
+          ['selected', 'Selected or filtered buildings', '#facc15'],
+        ] as const).map(([key, label, color]) => (
           <li key={key}>
             <span
               aria-hidden="true"
               style={{
                 display: 'inline-block', width: 12, height: 12, marginRight: 6,
-                background: FOOTPRINT_USE_STYLE[key].color, borderRadius: 2,
+                background: color, borderRadius: 2,
               }}
             />
-            {FOOTPRINT_USE_STYLE[key].label}
+            {label}
           </li>
         ))}
       </ul>

@@ -86,6 +86,25 @@ def building_response(buildings=None):
     }
 
 
+def rooftop_response(solar_status="visible"):
+    return {
+        "stopReason": "tool_use",
+        "output": {"message": {"content": [{"toolUse": {
+            "name": "report_rooftop_observation",
+            "input": {
+                "roof_shape": "flat",
+                "roof_material": "concrete",
+                "solar_status": solar_status,
+                "approximate_visible_panel_count": 8,
+                "approximate_coverage_percent": 24.5,
+                "confidence": 0.82,
+                "visible_evidence": ["rectangular panel-like modules"],
+            },
+        }}]}},
+        "usage": {"inputTokens": 200, "outputTokens": 50},
+    }
+
+
 class NovaLiteInferenceTests(unittest.TestCase):
     def service(self, result=None):
         client = Mock()
@@ -379,6 +398,23 @@ class NovaLiteInferenceTests(unittest.TestCase):
                 self.assertIn(
                     "never infer denomination", request["system"][0]["text"]
                 )
+
+    def test_rooftop_analysis_is_separate_and_requires_human_review(self):
+        service, client = self.service(rooftop_response())
+        result = service.analyze_rooftop_image(image_bytes(), "image/jpeg")
+        self.assertEqual(result["observation"]["solar_status"], "visible")
+        self.assertEqual(result["observation_type"], "ai_authorized_imagery_suggestion")
+        self.assertTrue(result["human_review_required"])
+        request = client.converse.call_args.kwargs
+        self.assertLessEqual(request["inferenceConfig"]["maxTokens"], 700)
+        self.assertIn("non-Google", request["system"][0]["text"])
+        self.assertNotIn("capacity", result["observation"])
+
+    def test_rooftop_not_visible_clears_panel_estimates(self):
+        service, _ = self.service(rooftop_response("not_visible"))
+        result = service.analyze_rooftop_image(image_bytes(), "image/jpeg")
+        self.assertIsNone(result["observation"]["approximate_visible_panel_count"])
+        self.assertIsNone(result["observation"]["approximate_coverage_percent"])
 
 
 if __name__ == "__main__":

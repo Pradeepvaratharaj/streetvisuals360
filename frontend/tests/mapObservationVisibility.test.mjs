@@ -14,9 +14,24 @@ const js = ts.transpileModule(source, {
   },
 }).outputText
 const {
+  googleMapTypeForModule,
+  mapProviderForModule,
   observationIsVisibleForModule,
   shouldShowUrbanInventory,
 } = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`)
+
+test('satellite intelligence exclusively uses the Google satellite basemap', () => {
+  assert.equal(mapProviderForModule('satellite', 'maplibre'), 'google')
+  assert.equal(mapProviderForModule('satellite', 'google'), 'google')
+  assert.equal(googleMapTypeForModule('satellite'), 'satellite')
+  assert.equal(googleMapTypeForModule('urban'), 'roadmap')
+  assert.equal(googleMapTypeForModule('property'), 'roadmap')
+})
+
+test('non-satellite modules preserve the officer preferred map provider', () => {
+  assert.equal(mapProviderForModule('urban', 'maplibre'), 'maplibre')
+  assert.equal(mapProviderForModule('property', 'google'), 'google')
+})
 
 test('urban inventory markers require the urban module and an explicit asset selection or query', () => {
   assert.equal(shouldShowUrbanInventory('urban', false, false), false)

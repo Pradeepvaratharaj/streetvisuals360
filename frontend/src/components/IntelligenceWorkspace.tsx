@@ -3,6 +3,7 @@ import { assetSymbolDrawing } from '../services/assetSymbols'
 import AssetIdentityReview from './AssetIdentityReview'
 import BuildingAreaBatch from './BuildingAreaBatch'
 import BuildingFootprintComparison from './BuildingFootprintComparison'
+import RooftopSolarReview from './RooftopSolarReview'
 import PreAiWorkspace from './PreAiWorkspace'
 import type {
   BuildingObservation as SavedBuildingObservation,
@@ -15,6 +16,9 @@ import type {
   ResolvedStreet,
   RoadFeature,
   SolarPotentialScan,
+  OpenSpaceResponse,
+  RooftopBuilding,
+  RooftopStatistics,
   StreetPreparation,
   UrbanAssetCategoryCounts,
   UrbanAssetBatchProgress,
@@ -92,7 +96,7 @@ type VisualKind =
   | 'field-verification'
   | 'satellite'
   | 'solar'
-  | 'parking'
+  | 'solar-detection'
   | 'rooftop'
   | 'open-space'
 
@@ -147,6 +151,7 @@ type IntelligenceWorkspaceProps = {
   ) => void
   onObservationsChange: (observations: PreAiObservation[]) => void
   onUrbanQueryResults: (observations: UrbanAssetInventoryItem[] | null) => void
+  onSatelliteQueryResults: (buildingIds: string[]) => void
   onPrimaryModuleChange: (module: PrimaryModule) => void
   streetRangeDrawing: boolean
   streetRangeBusy: boolean
@@ -171,6 +176,15 @@ type IntelligenceWorkspaceProps = {
   solarScanError: string
   solarScanStarting: boolean
   onSolarPotentialChange: (selected: boolean) => void
+  openSpace: OpenSpaceResponse | null
+  onOpenSpaceChange: (selected: boolean) => void
+  rooftopBuildings: RooftopBuilding[]
+  rooftopStatistics: RooftopStatistics | null
+  rooftopReviewState: 'idle' | 'loading' | 'ready' | 'error'
+  selectedRooftopBuilding: RooftopBuilding | null
+  onRooftopBuildingSelect: (buildingId: string) => void
+  onRooftopBuildingsHighlight: (buildingIds: string[]) => void
+  onRooftopReviewSaved: (building: RooftopBuilding) => void
 }
 
 const assetCategories: Array<{ id: VisualKind; label: string; assetType: UrbanAssetType }> = [
@@ -275,8 +289,8 @@ const characteristicCategories: Array<{ id: VisualKind; label: string }> = [
 
 const satelliteCategories: Array<{ id: VisualKind; label: string; description: string }> = [
   { id: 'solar', label: 'Solar Potential', description: 'Estimate rooftop solar capacity and average monthly generation across the study area.' },
+  { id: 'solar-detection', label: 'Solar Detection', description: 'Visible rooftop solar panels recorded through human review; AI results are labeled separately.' },
   { id: 'rooftop', label: 'Rooftop', description: 'Review rooftop areas and roof-related building context.' },
-  { id: 'parking', label: 'Parking', description: 'Visible parking areas and parking-related land-use observations.' },
   { id: 'open-space', label: 'Open Space & Land Use', description: 'Visible open areas, vegetation and broad land-use observations.' },
 ]
 
@@ -384,8 +398,8 @@ function VisualIcon({ kind }: { kind: VisualKind }) {
     case 'solar':
       drawing = <><circle cx="36" cy="12" r="6" /><path d="M36 2v3M36 19v3M26 12h3M43 12h3M7 24h27l5 18H12zM13 30h21M15 36h21M20 24l-2 18M29 24l3 18" /></>
       break
-    case 'parking':
-      drawing = <><rect x="7" y="5" width="34" height="38" rx="4" /><path d="M18 35V13h9a7 7 0 010 14h-9M18 27h9" /></>
+    case 'solar-detection':
+      drawing = <><path d="M5 22h26l4 16H9zM11 28h21M13 34h21M18 22l-2 16M26 22l2 16" /><circle cx="35" cy="14" r="7" /><path d="M40 19l5 5M32 14l2 2 4-4" /></>
       break
     case 'rooftop':
       drawing = <><path d="M5 24L24 8l19 16M10 21v21h28V21" /><path d="M16 28h16v9H16zM20 28v9M28 28v9" /></>
@@ -917,6 +931,7 @@ function UrbanModule({
   | 'onResolvedStreetChange'
   | 'onObservationsChange'
   | 'onUrbanQueryResults'
+  | 'onSatelliteQueryResults'
   | 'onPrimaryModuleChange'
   | 'streetRangeDrawing'
   | 'streetRangeBusy'
@@ -930,6 +945,15 @@ function UrbanModule({
   | 'solarScanError'
   | 'solarScanStarting'
   | 'onSolarPotentialChange'
+  | 'openSpace'
+  | 'onOpenSpaceChange'
+  | 'rooftopBuildings'
+  | 'rooftopStatistics'
+  | 'rooftopReviewState'
+  | 'selectedRooftopBuilding'
+  | 'onRooftopBuildingSelect'
+  | 'onRooftopBuildingsHighlight'
+  | 'onRooftopReviewSaved'
   | 'buildingBatch'
   | 'buildingBatchState'
   | 'buildingBatchError'
@@ -1418,6 +1442,15 @@ function SatelliteModule({
   solarScanError,
   solarScanStarting,
   onSolarPotentialChange,
+  openSpace,
+  onOpenSpaceChange,
+  rooftopBuildings,
+  rooftopStatistics,
+  rooftopReviewState,
+  selectedRooftopBuilding,
+  onRooftopBuildingSelect,
+  onRooftopBuildingsHighlight,
+  onRooftopReviewSaved,
 }: Pick<
   IntelligenceWorkspaceProps,
   | 'mapCallbacks'
@@ -1426,6 +1459,15 @@ function SatelliteModule({
   | 'solarScanError'
   | 'solarScanStarting'
   | 'onSolarPotentialChange'
+  | 'openSpace'
+  | 'onOpenSpaceChange'
+  | 'rooftopBuildings'
+  | 'rooftopStatistics'
+  | 'rooftopReviewState'
+  | 'selectedRooftopBuilding'
+  | 'onRooftopBuildingSelect'
+  | 'onRooftopBuildingsHighlight'
+  | 'onRooftopReviewSaved'
 >) {
   const [selectedAnalysis, setSelectedAnalysis] = useState('')
   const activeAnalysis = selectedAnalysis
@@ -1448,17 +1490,6 @@ function SatelliteModule({
   const unknownCount = potentialBuildings.filter(
     (building) => building.building_type === 'unknown',
   ).length
-  const rooftopBuildings = potentialBuildings.filter(
-    (building) => building.roof_segment_count > 0,
-  )
-  const totalRoofSegments = rooftopBuildings.reduce(
-    (total, building) => total + building.roof_segment_count,
-    0,
-  )
-  const totalRoofAreaM2 = rooftopBuildings.reduce(
-    (total, building) => total + building.roof_area_m2,
-    0,
-  )
   const scanInProgress = solarScan
     && ['queued', 'loading_footprints', 'running'].includes(solarScan.status)
   return (
@@ -1475,9 +1506,8 @@ function SatelliteModule({
               onClick={() => {
                 const nextAnalysis = activeAnalysis === category.id ? '' : category.id
                 setSelectedAnalysis(nextAnalysis)
-                onSolarPotentialChange(
-                  nextAnalysis === 'solar' || nextAnalysis === 'rooftop',
-                )
+                onSolarPotentialChange(nextAnalysis === 'solar')
+                onOpenSpaceChange(nextAnalysis === 'open-space')
                 mapCallbacks.onClearMapResults('satellite')
               }}
               title={category.description}
@@ -1489,20 +1519,66 @@ function SatelliteModule({
           ))}
         </div>
         <p className="satellite-observation-note">
-          Solar Potential and Rooftop analyze up to 15 evenly distributed study-area building footprints using satellite-derived Google Solar API data; API usage may be billable. Parking and Open Space are not connected yet.
+          Solar Potential and Rooftop analyze up to 15 evenly distributed study-area building footprints using satellite-derived Google Solar API data; API usage may be billable. Solar Detection records human-reviewed visual observations only. Open Space is satellite-derived land cover (Google Dynamic World, 10 m).
         </p>
       </section>
-      {solarPotentialSelected && (activeAnalysis === 'solar' || activeAnalysis === 'rooftop') ? (
+      <RooftopSolarReview
+        buildings={rooftopBuildings}
+        key={selectedRooftopBuilding?.building_id ?? 'no-rooftop-selection'}
+        onBuildingSelect={onRooftopBuildingSelect}
+        onBuildingsHighlight={onRooftopBuildingsHighlight}
+        onReviewSaved={onRooftopReviewSaved}
+        onStreetSelect={(streetId) => mapCallbacks.onFocusStreet(streetId, 'satellite')}
+        selectedBuilding={selectedRooftopBuilding}
+        state={rooftopReviewState}
+        statistics={rooftopStatistics}
+      />
+      {activeAnalysis === 'open-space' ? (
+        <section className="solar-potential-dashboard">
+          <header>
+            <div>
+              <strong>Open space</strong>
+              <span>{openSpace?.label ?? 'Satellite-derived land cover'}</span>
+            </div>
+            {openSpace && <b>{`${openSpace.total} areas ≥ ${openSpace.min_area_m2} m²`}</b>}
+          </header>
+          {!openSpace && <EmptyState title="Loading open space..." text="Fetching detected open-space areas." />}
+          {openSpace && openSpace.total === 0 && (
+            <EmptyState title="No open space found" text={`No non-built area of at least ${openSpace.min_area_m2} m² was detected.`} />
+          )}
+          {openSpace?.items.map((item) => (
+            <article className="rooftop-review__ai-card" key={item.id}>
+              <strong>{`${item.id} · ${item.likely_use}`}</strong>
+              <p>{`${Math.round(item.area_m2).toLocaleString()} m² · ${item.land_cover_class.replaceAll('_', ' ')}`}</p>
+              <p>{item.reason}</p>
+            </article>
+          ))}
+          {openSpace && <p className="solar-potential-disclaimer">{openSpace.limitations}</p>}
+        </section>
+      ) : activeAnalysis === 'rooftop' ? (
+        <section className="solar-potential-dashboard">
+          <header>
+            <div>
+              <strong>Rooftop screening</strong>
+              <span>Magenta-outlined buildings on the map</span>
+            </div>
+          </header>
+          <p className="solar-potential-disclaimer">
+            The 25 magenta-outlined buildings are the AI-assisted coarse-screening batch
+            (Sentinel-2, ~10 m, not human-reviewed). Click one to see its material guess and
+            suitability. Rooftop type and solar yes/no appear only after a human review is saved.
+            The teal solar-potential markers belong to the Solar Potential layer and are not shown here.
+          </p>
+        </section>
+      ) : solarPotentialSelected && activeAnalysis === 'solar' ? (
         <section className="solar-potential-dashboard" aria-live="polite" aria-busy={Boolean(scanInProgress || solarScanStarting)}>
           <header>
             <div>
-              <strong>{activeAnalysis === 'rooftop' ? 'Study-area rooftop detections' : 'Study-area solar potential'}</strong>
-              <span>{activeAnalysis === 'rooftop' ? 'Satellite-derived visible roof segments' : 'Building-level modeled rooftop estimates'}</span>
+              <strong>Study-area solar potential</strong>
+              <span>Building-level modeled rooftop estimates</span>
             </div>
             {solarScan?.status === 'completed' && (
-              <b>{activeAnalysis === 'rooftop'
-                ? `${rooftopBuildings.length.toLocaleString()} rooftops`
-                : `${solarScan.potential_buildings.toLocaleString()} buildings`}</b>
+              <b>{`${solarScan.potential_buildings.toLocaleString()} buildings`}</b>
             )}
           </header>
           {(solarScanStarting || solarScan?.status === 'queued') && (
@@ -1543,24 +1619,13 @@ function SatelliteModule({
           {solarScan?.status === 'completed' && (
             <>
               <div className="solar-potential-kpis">
-                {activeAnalysis === 'rooftop' ? (
-                  <>
-                    <div><span>Rooftops detected</span><strong>{rooftopBuildings.length.toLocaleString()}</strong></div>
-                    <div><span>Roof segments</span><strong>{totalRoofSegments.toLocaleString()}</strong></div>
-                    <div><span>Detected roof area</span><strong>{totalRoofAreaM2.toLocaleString(undefined, { maximumFractionDigits: 1 })} m²</strong></div>
-                    <div><span>Satellite buildings checked</span><strong>{solarScan.completed_buildings.toLocaleString()}</strong></div>
-                  </>
-                ) : (
-                  <>
-                    <div title="Count of OpenStreetMap building footprints available for rooftop analysis; this is not a roof-feature detection count.">
-                      <span>Rooftop footprints</span>
-                      <strong>{solarScan.available_buildings.toLocaleString()}</strong>
-                    </div>
-                    <div><span>Buildings with potential</span><strong>{solarScan.potential_buildings.toLocaleString()}</strong></div>
-                    <div><span>Estimated capacity</span><strong>{totalCapacityKw.toLocaleString(undefined, { maximumFractionDigits: 2 })} kW</strong></div>
-                    <div><span>Total estimated monthly generation</span><strong>{totalMonthlyGeneration.toLocaleString(undefined, { maximumFractionDigits: 1 })} kWh</strong></div>
-                  </>
-                )}
+                <div title="Count of OpenStreetMap building footprints available for rooftop analysis; this is not a roof-feature detection count.">
+                  <span>Rooftop footprints</span>
+                  <strong>{solarScan.available_buildings.toLocaleString()}</strong>
+                </div>
+                <div><span>Buildings with potential</span><strong>{solarScan.potential_buildings.toLocaleString()}</strong></div>
+                <div><span>Estimated capacity</span><strong>{totalCapacityKw.toLocaleString(undefined, { maximumFractionDigits: 2 })} kW</strong></div>
+                <div><span>Total estimated monthly generation</span><strong>{totalMonthlyGeneration.toLocaleString(undefined, { maximumFractionDigits: 1 })} kWh</strong></div>
               </div>
               <div className="solar-potential-uses">
                 <span>Residential <b>{residentialCount.toLocaleString()}</b></span>
@@ -1592,9 +1657,7 @@ function SatelliteModule({
             </>
           )}
           <p className="solar-potential-disclaimer">
-            {activeAnalysis === 'rooftop'
-              ? 'Rooftop results are satellite-derived roof segments returned by Google Solar API and should be verified before use as an official building inventory.'
-              : 'Estimates describe modeled rooftop potential, not confirmed installed panels. Monthly generation is an annual estimate divided by 12.'}
+            Estimates describe modeled rooftop potential, not confirmed installed panels. Monthly generation is an annual estimate divided by 12.
           </p>
           <small className="solar-potential-attribution">
             {solarScan?.attribution ?? 'Source: Google Solar API and OpenStreetMap contributors.'}
@@ -1656,6 +1719,7 @@ function IntelligenceWorkspace({
   onResolvedStreetChange,
   onObservationsChange,
   onUrbanQueryResults,
+  onSatelliteQueryResults,
   onPrimaryModuleChange,
   streetRangeDrawing,
   streetRangeBusy,
@@ -1669,6 +1733,15 @@ function IntelligenceWorkspace({
   solarScanError,
   solarScanStarting,
   onSolarPotentialChange,
+  openSpace,
+  onOpenSpaceChange,
+  rooftopBuildings,
+  rooftopStatistics,
+  rooftopReviewState,
+  selectedRooftopBuilding,
+  onRooftopBuildingSelect,
+  onRooftopBuildingsHighlight,
+  onRooftopReviewSaved,
   inventoryCategory,
   inventoryModelProvider,
   inventoryCounts,
@@ -1731,6 +1804,7 @@ function IntelligenceWorkspace({
         }}
         onObservationsChange={onObservationsChange}
         onUrbanQueryResults={onUrbanQueryResults}
+        onSatelliteQueryResults={onSatelliteQueryResults}
         onReviewEvidence={onReviewEvidence}
         inventoryModelProvider={inventoryModelProvider}
         onDoAnalysisCurrentLocation={async () => {
@@ -1924,6 +1998,15 @@ function IntelligenceWorkspace({
               solarScanError={solarScanError}
               solarScanStarting={solarScanStarting}
               onSolarPotentialChange={onSolarPotentialChange}
+              openSpace={openSpace}
+              onOpenSpaceChange={onOpenSpaceChange}
+              rooftopBuildings={rooftopBuildings}
+              rooftopStatistics={rooftopStatistics}
+              rooftopReviewState={rooftopReviewState}
+              selectedRooftopBuilding={selectedRooftopBuilding}
+              onRooftopBuildingSelect={onRooftopBuildingSelect}
+              onRooftopBuildingsHighlight={onRooftopBuildingsHighlight}
+              onRooftopReviewSaved={onRooftopReviewSaved}
             />
           )}
         <p className="inspector-footnote">Inventory views use saved observations only and never trigger model inference. No detections or property records are fabricated.</p>

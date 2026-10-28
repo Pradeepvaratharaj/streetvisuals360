@@ -781,6 +781,103 @@ class NovaLiteInferenceService:
             },
         }
 
+    @staticmethod
+    def _rooftop_tool_config() -> dict[str, Any]:
+        return {
+            "tools": [{"toolSpec": {
+                "name": "report_rooftop_observation",
+                "description": "Report only rooftop and solar characteristics visibly supported by the authorized image.",
+                "inputSchema": {"json": {
+                    "type": "object", "additionalProperties": False,
+                    "required": ["roof_shape", "roof_material", "solar_status", "confidence", "visible_evidence"],
+                    "properties": {
+                        "roof_shape": {"type": "string", "enum": ["flat", "sloped", "complex", "unknown"]},
+                        "roof_material": {"type": "string", "enum": ["concrete", "metal", "tile", "other", "unknown"]},
+                        "solar_status": {"type": "string", "enum": ["visible", "not_visible", "uncertain"]},
+                        "approximate_visible_panel_count": {"type": "integer", "minimum": 0},
+                        "approximate_coverage_percent": {"type": "number", "minimum": 0, "maximum": 100},
+                        "confidence": {"type": "number", "minimum": 0, "maximum": 1},
+                        "visible_evidence": {"type": "array", "maxItems": 8, "items": {"type": "string", "minLength": 1, "maxLength": 120}},
+                    },
+                }},
+            }}],
+            "toolChoice": {"tool": {"name": "report_rooftop_observation"}},
+        }
+
+    def analyze_rooftop_image(self, image_bytes: bytes, content_type: str) -> dict[str, Any]:
+        image_format = ALLOWED_CONTENT_TYPES.get(content_type.lower())
+        if image_format not in {"JPEG", "PNG", "WEBP"} or not image_bytes:
+            raise InferenceInputError("Nova Lite requires a non-empty JPEG, PNG, or WEBP image")
+        try:
+            from PIL import Image, UnidentifiedImageError
+            with Image.open(io.BytesIO(image_bytes)) as image:
+                if (image.format or "").upper() != image_format:
+                    raise InferenceInputError("Image content does not match its declared content type")
+                width, height = image.size
+                if width <= 0 or height <= 0 or width * height > 40_000_000:
+                    raise InferenceInputError("Image dimensions are invalid or too large")
+                image.verify()
+        except InferenceInputError:
+            raise
+        except (ImportError, UnidentifiedImageError, OSError, ValueError) as error:
+            raise InferenceInputError("Uploaded content is not a valid supported image") from error
+
+        started = time.perf_counter()
+        try:
+            from botocore.exceptions import BotoCoreError, ClientError
+            response = self._get_client().converse(
+                modelId=self.settings.model_id,
+                system=[{"text": (
+                    "Analyze only this explicitly authorized non-Google rooftop image. "
+                    "Report visible evidence, not property facts. Use unknown when roof "
+                    "shape or material is unclear. 'not_visible' means panels are not "
+                    "visually observable in this image and never proves they are absent. "
+                    "Panel count and coverage are optional visual approximations only. "
+                    "Never estimate installed capacity, energy generation, ownership, or exact roof area."
+                )}],
+                messages=[{"role": "user", "content": [
+                    {"text": "Return the visible rooftop observation."},
+                    {"image": {"format": image_format.lower(), "source": {"bytes": image_bytes}}},
+                ]}],
+                toolConfig=self._rooftop_tool_config(),
+                inferenceConfig={"maxTokens": min(self.settings.max_tokens, 700), "temperature": 0},
+                additionalModelRequestFields={"inferenceConfig": {"topK": 1}},
+            )
+        except (BotoCoreError, ClientError) as error:
+            raise UrbanAssetInferenceError("Nova Lite rooftop analysis failed") from error
+
+        blocks = response.get("output", {}).get("message", {}).get("content", [])
+        calls = [block["toolUse"] for block in blocks if "toolUse" in block]
+        if response.get("stopReason") != "tool_use" or len(calls) != 1 or calls[0].get("name") != "report_rooftop_observation":
+            raise UrbanAssetInferenceError("Nova Lite returned no valid rooftop observation")
+        payload = calls[0].get("input")
+        required = {"roof_shape", "roof_material", "solar_status", "confidence", "visible_evidence"}
+        if not isinstance(payload, dict) or not required.issubset(payload):
+            raise UrbanAssetInferenceError("Nova Lite returned an invalid rooftop payload")
+        if payload["roof_shape"] not in {"flat", "sloped", "complex", "unknown"}:
+            raise UrbanAssetInferenceError("Nova Lite roof shape is invalid")
+        if payload["roof_material"] not in {"concrete", "metal", "tile", "other", "unknown"}:
+            raise UrbanAssetInferenceError("Nova Lite roof material is invalid")
+        if payload["solar_status"] not in {"visible", "not_visible", "uncertain"}:
+            raise UrbanAssetInferenceError("Nova Lite solar status is invalid")
+        confidence = payload["confidence"]
+        if isinstance(confidence, bool) or not isinstance(confidence, (int, float)) or not 0 <= confidence <= 1:
+            raise UrbanAssetInferenceError("Nova Lite rooftop confidence is invalid")
+        if payload["solar_status"] == "not_visible":
+            payload["approximate_visible_panel_count"] = None
+            payload["approximate_coverage_percent"] = None
+        return {
+            "status": "success", "persisted": False,
+            "observation_type": "ai_authorized_imagery_suggestion",
+            "human_review_required": True,
+            "model": {"name": "nova-lite-rooftop-intelligence", "version": self.settings.model_id,
+                      "provider": NOVA_LITE_PROVIDER, "region": self.settings.region},
+            "image": {"sha256": hashlib.sha256(image_bytes).hexdigest(), "width": width,
+                      "height": height, "format": image_format},
+            "observation": payload, "usage": response.get("usage", {}),
+            "timings_ms": {"inference": round((time.perf_counter() - started) * 1000, 3)},
+        }
+
     def infer(
         self,
         image_bytes: bytes,

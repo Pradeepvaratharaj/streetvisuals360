@@ -13,6 +13,7 @@ import {
   type ResolvedStreet,
   type StreetPreparation,
   querySavedUrbanAssets,
+  querySavedSatelliteReviews,
   type UrbanAssetInventoryItem,
   type UrbanAssetModelView,
 } from '../services/api'
@@ -33,6 +34,7 @@ type PreAiWorkspaceProps = {
   ) => void
   onObservationsChange: (observations: PreAiObservation[]) => void
   onUrbanQueryResults: (observations: UrbanAssetInventoryItem[] | null) => void
+  onSatelliteQueryResults: (buildingIds: string[]) => void
   onReviewEvidence: (observationId: number) => void
   inventoryModelProvider: UrbanAssetModelView
   onDomainChange: (
@@ -59,6 +61,7 @@ function PreAiWorkspace({
   onResolvedStreetChange,
   onObservationsChange,
   onUrbanQueryResults,
+  onSatelliteQueryResults,
   onReviewEvidence,
   inventoryModelProvider,
   onDomainChange,
@@ -86,6 +89,24 @@ function PreAiWorkspace({
     const value = query.trim()
     if (!value) return
     setLoadState('loading')
+    const satelliteQuestion = /\b(rooftops?|solar|panels?)\b/i.test(value)
+    if (satelliteQuestion) {
+      setNotice('Searching saved human-reviewed rooftop and solar observations…')
+      setUrbanQuery(null)
+      onUrbanQueryResults(null)
+      try {
+        const result = await querySavedSatelliteReviews(value)
+        onSatelliteQueryResults(result.matched_building_ids)
+        onDomainChange('satellite_intelligence')
+        setNotice(result.message)
+        setLoadState('ready')
+      } catch (error) {
+        onSatelliteQueryResults([])
+        setNotice(error instanceof Error ? error.message : 'Satellite review search failed.')
+        setLoadState('error')
+      }
+      return
+    }
     const hasStreetContext = Boolean(analysisStreet || currentLocation)
     setNotice(analysisStreet
       ? 'Asking Nova Lite about saved urban asset observations...'

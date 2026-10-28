@@ -6,6 +6,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from routers.health import router as health_router
 from routers.analysis_auth import router as analysis_auth_router
 from routers.building_footprint_comparison import router as building_footprint_comparison_router
+from routers.earth_engine import router as earth_engine_router
+from routers.rooftop_solar_reviews import router as rooftop_solar_reviews_router
 from routers.area_analysis import router as area_analysis_router, building_router as building_area_analysis_router
 from routers.intelligence import router as intelligence_router
 from routers.locations import router as locations_router
@@ -53,6 +55,8 @@ app.include_router(study_area_router)
 app.include_router(roads_router)
 app.include_router(solar_potential_router)
 app.include_router(building_footprint_comparison_router)
+app.include_router(earth_engine_router)
+app.include_router(rooftop_solar_reviews_router)
 app.include_router(streetview_router)
 
 
