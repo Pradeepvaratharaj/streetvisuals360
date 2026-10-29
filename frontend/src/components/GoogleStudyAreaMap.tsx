@@ -347,6 +347,7 @@ function GoogleStudyAreaMap({
     marker: google.maps.Marker
     infoWindow: google.maps.InfoWindow
   }>>([])
+  const buildingFootprintInfoWindowRef = useRef<google.maps.InfoWindow | null>(null)
   const corridorFeaturesRef = useRef<CorridorCollection['features']>([])
   const activeCorridorIdRef = useRef<string | null>(null)
   const selectedMarkerRef = useRef<google.maps.Marker | null>(null)
@@ -863,7 +864,12 @@ function GoogleStudyAreaMap({
           rooftopEnabled: true,
           rooftopSummary: rooftopSummaries?.[item.building_id],
           buildingUseSummary: buildingUseSummaries?.[item.building_id],
-          solarPotential: matchSolarPotential(solarPotentialBuildings, null, position),
+          solarPotential: matchSolarPotential(
+            solarPotentialBuildings,
+            null,
+            position,
+            item.building_id,
+          ),
           solarScanAvailable: solarPotentialBuildings.length > 0,
         }))
         infoWindow.open({ anchor: marker, map })
@@ -937,7 +943,9 @@ function GoogleStudyAreaMap({
         clickable: true,
       }
     })
-    const infoWindow = new google.maps.InfoWindow()
+    const infoWindow = buildingFootprintInfoWindowRef.current
+      ?? new google.maps.InfoWindow()
+    buildingFootprintInfoWindowRef.current = infoWindow
     dataLayer.addListener('click', (event: google.maps.Data.MouseEvent) => {
       infoWindow.setContent(footprintInfoContent({
         use_class: event.feature.getProperty('use_class'),
@@ -955,6 +963,7 @@ function GoogleStudyAreaMap({
             solarPotentialBuildings,
             outerRingOf(event.feature.getGeometry()),
             event.latLng ? { lat: event.latLng.lat(), lng: event.latLng.lng() } : null,
+            buildingId,
           ),
           solarScanAvailable: solarPotentialBuildings.length > 0,
           buildingUseSummary: buildingUseSummaries?.[buildingId],
@@ -970,7 +979,6 @@ function GoogleStudyAreaMap({
       if (event.latLng) map.panTo(event.latLng)
     })
     return () => {
-      infoWindow.close()
       google.maps.event.clearInstanceListeners(dataLayer)
       dataLayer.setMap(null)
     }
@@ -989,6 +997,15 @@ function GoogleStudyAreaMap({
     selectedFootprintId,
     solarPotentialBuildings,
   ])
+
+  useEffect(() => () => {
+    buildingFootprintInfoWindowRef.current?.close()
+    buildingFootprintInfoWindowRef.current = null
+  }, [])
+
+  useEffect(() => {
+    buildingFootprintInfoWindowRef.current?.close()
+  }, [activeModule, buildingUseFilter])
 
   useEffect(() => {
     boundaryLayerRef.current?.setMap(layers.studyArea ? mapRef.current : null)

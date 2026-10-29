@@ -16,6 +16,16 @@ MIGRATION_PATH = (
     / "migrations"
     / "008_rooftop_solar_human_reviews.sql"
 )
+PILOT_SOLAR_STATUS_MIGRATION_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "010_satellite_pilot_solar_status.sql"
+)
+LARGE_SOLAR_SCREENING_MIGRATION_PATH = (
+    Path(__file__).resolve().parents[1]
+    / "migrations"
+    / "011_large_solar_candidate_screening.sql"
+)
 METRIC_SRID = 32643
 MATCH_OVERLAP_RATIO = 0.5
 _schema_ready = False
@@ -37,11 +47,16 @@ def ensure_schema() -> None:
     with _schema_lock:
         if _schema_ready:
             return
-        migration = MIGRATION_PATH.read_text(encoding="utf-8")
         try:
             with get_database_connection() as connection:
                 with connection.cursor() as cursor:
-                    cursor.execute(migration)
+                    cursor.execute(MIGRATION_PATH.read_text(encoding="utf-8"))
+                    cursor.execute(
+                        PILOT_SOLAR_STATUS_MIGRATION_PATH.read_text(encoding="utf-8")
+                    )
+                    cursor.execute(
+                        LARGE_SOLAR_SCREENING_MIGRATION_PATH.read_text(encoding="utf-8")
+                    )
                     _synchronize_buildings(cursor)
         except psycopg.Error as error:
             raise RooftopSolarReviewError(
@@ -490,6 +505,7 @@ def statistics() -> dict[str, Any]:
 
 def list_coarse_screening_results() -> dict[str, Any]:
     """Saved Sentinel-2 AI-assisted screening rows joined to the approved manifest."""
+    ensure_schema()
     try:
         with get_database_connection() as connection:
             rows = connection.execute(
@@ -500,9 +516,56 @@ def list_coarse_screening_results() -> dict[str, Any]:
                        r.analyzed_at, r.data_source_type,
                        (SELECT l.payload_metadata FROM gee_nova_request_logs l
                          WHERE l.building_id = m.building_id
-                           AND l.step = 'NOVA_INFERENCE' LIMIT 1)
-                FROM coarse_screening_results r
-                JOIN coarse_screening_manifest m USING (building_id)
+                           AND l.step = 'NOVA_INFERENCE' LIMIT 1),
+                       potential.building_id, potential.panels_count,
+                       potential.estimated_capacity_kw,
+                       potential.estimated_monthly_generation_kwh,
+                       potential.imagery_quality,
+                       roof.id, roof.roof_shape, roof.roof_material,
+                       roof.review_status,
+                       solar.id, solar.solar_status,
+                       solar.approximate_panel_count, solar.review_status,
+                       solar.observation_date,
+                       pilot.status, pilot.checked_at, pilot.expires_at,
+                       detection.status,
+                       (SELECT l.status FROM gee_nova_request_logs l
+                         WHERE l.building_id=m.building_id
+                           AND l.step='GEE_EXTRACTION' LIMIT 1),
+                       (SELECT l.status FROM gee_nova_request_logs l
+                         WHERE l.building_id=m.building_id
+                           AND l.step='NOVA_INFERENCE' LIMIT 1),
+                       large_solar.classification, large_solar.confidence,
+                       large_solar.evidence, large_solar.analyzed_at
+                FROM coarse_screening_manifest m
+                LEFT JOIN coarse_screening_results r USING (building_id)
+                LEFT JOIN rooftop_observations roof
+                  ON roof.building_key=m.canonical_building_id AND roof.is_active
+                LEFT JOIN solar_observations solar
+                  ON solar.building_key=m.canonical_building_id AND solar.is_active
+                LEFT JOIN satellite_pilot_solar_potential_status pilot
+                  ON pilot.building_id=m.building_id AND pilot.expires_at > NOW()
+                LEFT JOIN satellite_pilot_solar_detection_status detection
+                  ON detection.building_id=m.building_id
+                LEFT JOIN large_solar_screening_results large_solar
+                  ON large_solar.building_id=m.building_id
+                LEFT JOIN LATERAL (
+                    SELECT observation.building_id, observation.panels_count,
+                           observation.estimated_capacity_kw,
+                           observation.estimated_monthly_generation_kwh,
+                           observation.imagery_quality
+                    FROM solar_potential_observations observation
+                    JOIN solar_potential_scans scan
+                      ON scan.scan_id=observation.scan_id
+                    WHERE (m.source='osm'
+                           AND observation.building_id=m.original_source_id)
+                       OR (m.source='open_buildings'
+                           AND COALESCE(
+                               m.entry->'matched_reconciled_source_ids'->'osm',
+                               '[]'::jsonb
+                           ) ? observation.building_id)
+                    ORDER BY scan.completed_at DESC
+                    LIMIT 1
+                ) potential ON TRUE
                 ORDER BY m.building_id
                 """
             ).fetchall()
@@ -518,6 +581,17 @@ def list_coarse_screening_results() -> dict[str, Any]:
             pass
         entry = row[4] or {}
         log = row[10] or {}
+        solar_detection_status = row[21] or row[28] or "not_analyzed"
+        solar_potential_status = (
+            "modeled" if row[11] is not None else row[25] or "not_analyzed"
+        )
+        rooftop_status = (
+            "human_reviewed" if row[16] is not None
+            else "coarse_screened" if row[6] is not None
+            else "extraction_failed" if row[29] == "FAILED"
+            else "inference_failed" if row[30] == "FAILED"
+            else "not_analyzed"
+        )
         items.append({
             "screening_id": row[0],
             "building_id": row[1],
@@ -529,14 +603,81 @@ def list_coarse_screening_results() -> dict[str, Any]:
             "material_guess": row[5],
             "structural_suitability": row[6],
             "evidence": evidence,
-            "analyzed_at": row[8].isoformat(),
-            "data_source_type": row[9],
+            "analyzed_at": row[8].isoformat() if row[8] else None,
+            "data_source_type": row[9] or "SENTINEL_2_COARSE",
             "model_id": log.get("model_id"),
             "imagery_scene_count": len(log.get("scene_system_ids") or []),
+            "rooftop_analysis": {
+                "status": rooftop_status,
+                "roof_shape": row[17],
+                "roof_material": row[18],
+                "review_status": row[19],
+            },
+            "solar_potential": (
+                {
+                    "status": "modeled",
+                    "panels_modeled": row[12],
+                    "estimated_capacity_kw": row[13],
+                    "estimated_monthly_generation_kwh": row[14],
+                    "imagery_quality": row[15],
+                }
+                if row[11] is not None
+                else {
+                    "status": solar_potential_status,
+                    "checked_at": row[26].isoformat() if row[26] else None,
+                    "expires_at": row[27].isoformat() if row[27] else None,
+                }
+            ),
+            "solar_detection": {
+                "status": solar_detection_status,
+                "message": (
+                    "Solar is already installed"
+                    if solar_detection_status == "visible"
+                    else "No solar panels visible in reviewed imagery"
+                    if solar_detection_status == "not_visible"
+                    else "Solar installation is uncertain"
+                    if solar_detection_status == "uncertain"
+                    else "Installed-solar detection coverage unavailable"
+                    if solar_detection_status == "coverage_unavailable"
+                    else "Not analyzed for installed solar"
+                ),
+                "approximate_panel_count": row[22],
+                "review_status": row[23],
+                "observation_date": row[24].isoformat() if row[24] else None,
+            },
+            "large_solar_screening": {
+                "status": row[31] or "not_analyzed",
+                "confidence": row[32],
+                "evidence": row[33],
+                "analyzed_at": row[34].isoformat() if row[34] else None,
+                "label": "Coarse Sentinel-2 candidate; requires higher-resolution or field verification",
+            },
         })
+    rooftop_completed = sum(
+        item["rooftop_analysis"]["status"] in {"coarse_screened", "human_reviewed"}
+        for item in items
+    )
+    potential_completed = sum(
+        item["solar_potential"]["status"] != "not_analyzed" for item in items
+    )
+    potential_modeled = sum(
+        item["solar_potential"]["status"] == "modeled" for item in items
+    )
+    detection_completed = sum(
+        item["solar_detection"]["status"] != "not_analyzed" for item in items
+    )
     return {
         "items": items,
         "total": len(items),
+        "use_case_progress": {
+            "rooftop": {"completed": rooftop_completed, "total": len(items)},
+            "solar_potential": {
+                "completed": potential_completed,
+                "modeled": potential_modeled,
+                "total": len(items),
+            },
+            "solar_detection": {"completed": detection_completed, "total": len(items)},
+        },
         "label": "AI-assisted coarse screening (Sentinel-2, ~10 m). Not human-reviewed.",
         "limitations": (
             "Footprints cover only a few 10 m pixels; values are low-confidence indicators. "

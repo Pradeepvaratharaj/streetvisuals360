@@ -30,7 +30,6 @@ import {
   retryBuildingStreetBatch,
   startUrbanAssetStreetBatch,
   startBuildingStreetBatch,
-  startSolarPotentialScan,
   BatchAnalysisApiError,
   type CurrentLocationContext,
   type BuildingObservation,
@@ -51,6 +50,7 @@ import {
   type ClickedStreetViewResult,
   type RoadFeature,
   type RoadSummary,
+  type SolarPotentialBuilding,
   type SolarPotentialScan,
   type StreetRangeAnalysisResult,
   type StreetRangeDomain,
@@ -319,9 +319,17 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     coarseScreening.forEach((item) => {
       summaries[item.building_id] = {
         ...empty(),
+        roofShape: item.rooftop_analysis.roof_shape,
+        roofMaterial: item.rooftop_analysis.roof_material,
+        solarStatus: item.solar_detection.status,
+        panelCount: item.solar_detection.approximate_panel_count,
         aiMaterialGuess: item.material_guess,
         aiSuitability: item.structural_suitability,
         aiEvidence: item.evidence,
+        aiScreeningStatus: item.rooftop_analysis.status,
+        largeSolarStatus: item.large_solar_screening.status,
+        largeSolarConfidence: item.large_solar_screening.confidence,
+        largeSolarEvidence: item.large_solar_screening.evidence,
         screeningId: item.screening_id,
       }
     })
@@ -359,9 +367,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     }
   }, [rooftopBuildings])
   const [solarScan, setSolarScan] = useState<SolarPotentialScan | null>(null)
-  const [solarScanError, setSolarScanError] = useState('')
-  const [solarScanStarting, setSolarScanStarting] = useState(false)
-  const solarScanStartPendingRef = useRef(false)
+  const [solarScanError] = useState('')
+  const [solarScanStarting] = useState(false)
   const [reportDialogOpen, setReportDialogOpen] = useState(false)
   const [reportDownloading, setReportDownloading] = useState(false)
   const [reportError, setReportError] = useState('')
@@ -401,9 +408,32 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     ),
     [selectedBuildingCharacteristic, streetRangeBuildingObservations],
   )
-  const solarPotentialBuildings = solarScan?.status === 'completed'
-    ? solarScan.buildings
-    : []
+  const solarPotentialBuildings = useMemo<SolarPotentialBuilding[]>(
+    () => coarseScreening.flatMap((building) => {
+      const potential = building.solar_potential
+      if (potential.status !== 'modeled'
+        || building.latitude == null
+        || building.longitude == null
+        || potential.panels_modeled == null
+        || potential.estimated_capacity_kw == null
+        || potential.estimated_monthly_generation_kwh == null) return []
+      return [{
+        id: building.building_id,
+        latitude: building.latitude,
+        longitude: building.longitude,
+        building_type: 'unknown',
+        panels_count: potential.panels_modeled,
+        estimated_capacity_kw: potential.estimated_capacity_kw,
+        estimated_monthly_generation_kwh: potential.estimated_monthly_generation_kwh,
+        imagery_quality: potential.imagery_quality ?? 'unknown',
+        solar_status: 'potential',
+        roof_segment_count: 0,
+        roof_area_m2: 0,
+        roof_segments: [],
+      }]
+    }),
+    [coarseScreening],
+  )
 
   const handlePrimaryModuleChange = useCallback((module: IntelligenceMapModule) => {
     setActiveIntelligenceModule(module)
@@ -452,28 +482,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
 
   const handleSolarPotentialChange = useCallback((selected: boolean) => {
     setSolarPotentialSelected(selected)
-    if (!selected) return
-    if (solarScan?.status === 'completed'
-      || solarScanStartPendingRef.current
-      || (solarScan && ['queued', 'loading_footprints', 'running'].includes(solarScan.status))) {
-      return
-    }
-
-    solarScanStartPendingRef.current = true
-    setSolarScanError('')
-    setSolarScanStarting(true)
-    void startSolarPotentialScan()
-      .then((scan) => setSolarScan(scan))
-      .catch((error: unknown) => {
-        setSolarScanError(error instanceof Error
-          ? error.message
-          : 'Solar Potential scan could not be started.')
-      })
-      .finally(() => {
-        solarScanStartPendingRef.current = false
-        setSolarScanStarting(false)
-      })
-  }, [solarScan])
+  }, [])
 
   useEffect(() => {
     const scanId = solarScan?.scan_id
@@ -1772,6 +1781,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           onSolarPotentialChange={handleSolarPotentialChange}
           openSpace={openSpace}
           onOpenSpaceChange={setOpenSpaceVisible}
+          coarseScreening={coarseScreening}
           rooftopBuildings={rooftopBuildings}
           rooftopStatistics={rooftopStatistics}
           rooftopReviewState={rooftopReviewState}

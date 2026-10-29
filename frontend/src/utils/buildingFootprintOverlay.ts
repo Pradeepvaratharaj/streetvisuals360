@@ -41,10 +41,14 @@ export type RooftopPopupSummary = {
   roofShape: string | null
   roofMaterial: string | null
   aiMaterialGuess: string | null
-  solarStatus: 'visible' | 'not_visible' | 'uncertain' | 'not_analyzed' | null
+  solarStatus: 'visible' | 'not_visible' | 'uncertain' | 'not_analyzed' | 'coverage_unavailable' | null
   panelCount: number | null
   aiSuitability?: string | null
   aiEvidence?: string | null
+  aiScreeningStatus?: string | null
+  largeSolarStatus?: string | null
+  largeSolarConfidence?: number | null
+  largeSolarEvidence?: string | null
   screeningId?: string | null
 }
 
@@ -81,13 +85,18 @@ function pointInRing(point: LatLngPoint, ring: LatLngPoint[]): boolean {
   return inside
 }
 
-// Solar API results carry no footprint id, so match by location: inside the polygon, else nearest within 20 m.
+// Pilot results carry a canonical footprint id. Older results fall back to polygon/location matching.
 export function matchSolarPotential(
   buildings: SolarPotentialBuilding[],
   ring: LatLngPoint[] | null,
   center: LatLngPoint | null,
+  buildingId: string | null = null,
 ): SolarPotentialBuilding | null {
   if (!buildings.length) return null
+  if (buildingId) {
+    const exact = buildings.find((building) => building.id === buildingId)
+    if (exact) return exact
+  }
   if (ring && ring.length >= 3) {
     const inside = buildings.find((b) => pointInRing({ lat: b.latitude, lng: b.longitude }, ring))
     if (inside) return inside
@@ -124,13 +133,37 @@ export function rooftopSummaryRows(
     ['Rooftop type', humanType ?? 'Not determined – needs human review (10 m imagery cannot show roof shape)'],
     ['Roof material', material ?? 'Not determined – needs human review'],
   ]
+  if (summary?.aiScreeningStatus === 'extraction_failed') {
+    rows.push(['Rooftop screening', 'Earth Engine crop extraction failed; not inferred'])
+  } else if (summary?.aiScreeningStatus === 'inference_failed') {
+    rows.push(['Rooftop screening', 'AI inference failed; no rooftop result saved'])
+  }
+  rows.push(['Installed solar', summary?.solarStatus === 'visible'
+    ? 'Solar is already installed (visible in reviewed imagery)'
+    : summary?.solarStatus === 'not_visible'
+      ? 'No solar panels visible in reviewed imagery'
+      : summary?.solarStatus === 'uncertain'
+        ? 'Uncertain – needs human verification'
+        : summary?.solarStatus === 'coverage_unavailable'
+          ? 'Coverage unavailable for installed-solar detection'
+        : 'Not analyzed'])
+  rows.push(['Large solar-array screen', summary?.largeSolarStatus === 'large_array_candidate'
+    ? `Candidate detected${summary.largeSolarConfidence == null ? '' : ` (${Math.round(summary.largeSolarConfidence * 100)}% confidence)`} – needs verification`
+    : summary?.largeSolarStatus === 'no_large_array_evidence'
+      ? 'No large-array evidence at 10 m; small arrays are not observable'
+      : summary?.largeSolarStatus === 'indeterminate'
+        ? 'Indeterminate at 10 m'
+        : 'Not analyzed'])
+  if (summary?.largeSolarEvidence) rows.push(['Large-array evidence', summary.largeSolarEvidence])
   if (solar) {
     rows.push(
       ['Solar potential', `${solar.estimated_capacity_kw.toLocaleString()} kW modeled`],
       ['Est. monthly generation', `${solar.estimated_monthly_generation_kwh.toLocaleString()} kWh/month`],
       ['Panels modeled', String(solar.panels_count)],
-      ['Usable roof area', `${solar.roof_area_m2.toLocaleString()} m² (${solar.roof_segment_count} segments)`],
     )
+    if (solar.roof_area_m2 > 0) {
+      rows.push(['Usable roof area', `${solar.roof_area_m2.toLocaleString()} m² (${solar.roof_segment_count} segments)`])
+    }
   } else {
     rows.push(['Solar potential', solarScanAvailable
       ? 'No solar potential result for this building'

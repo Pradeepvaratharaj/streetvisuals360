@@ -57,6 +57,7 @@ def load_completed_solar_scan(profile_key: str) -> dict[str, Any] | None:
                         error, status
                     FROM solar_potential_scans
                     WHERE profile_key = %s AND status = 'completed'
+                      AND (expires_at IS NULL OR expires_at > NOW())
                     """,
                     (profile_key,),
                 )
@@ -121,7 +122,8 @@ def persist_completed_solar_scan(
                         failure_reasons = EXCLUDED.failure_reasons,
                         error = EXCLUDED.error,
                         status = EXCLUDED.status,
-                        completed_at = NOW()
+                        completed_at = NOW(),
+                        expires_at = NOW() + INTERVAL '30 days'
                     RETURNING scan_id
                     """,
                     (

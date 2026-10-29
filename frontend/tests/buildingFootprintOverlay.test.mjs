@@ -18,6 +18,8 @@ const {
   buildingUsePolygonIsVisible,
   FOOTPRINT_USE_STYLE,
   INITIAL_SATELLITE_FOOTPRINT_SOURCES,
+  matchSolarPotential,
+  rooftopSummaryRows,
   satelliteFootprintIsVisible,
 } = await import(
   `data:text/javascript;base64,${Buffer.from(js).toString('base64')}`
@@ -71,4 +73,70 @@ test('matched OSM polygons are hidden while OSM-only gaps remain visible', () =>
   assert.equal(satelliteFootprintIsVisible('open_buildings', 'open_only', enabled), true)
   assert.equal(satelliteFootprintIsVisible('osm', 'osm_matched', enabled), false)
   assert.equal(satelliteFootprintIsVisible('osm', 'osm_only', enabled), true)
+})
+
+test('verified visible solar is presented as already installed', () => {
+  const rows = rooftopSummaryRows({
+    roofShape: null,
+    roofMaterial: null,
+    aiMaterialGuess: null,
+    solarStatus: 'visible',
+    panelCount: 4,
+  })
+  assert.deepEqual(
+    rows.find(([label]) => label === 'Installed solar'),
+    ['Installed solar', 'Solar is already installed (visible in reviewed imagery)'],
+  )
+})
+
+test('missing solar evidence remains not analyzed', () => {
+  const rows = rooftopSummaryRows({
+    roofShape: null,
+    roofMaterial: null,
+    aiMaterialGuess: null,
+    solarStatus: 'not_analyzed',
+    panelCount: null,
+  })
+  assert.deepEqual(
+    rows.find(([label]) => label === 'Installed solar'),
+    ['Installed solar', 'Not analyzed'],
+  )
+})
+
+test('solar potential is bound to the exact canonical pilot building before spatial fallback', () => {
+  const buildings = [
+    {
+      id: 'open_buildings:7', latitude: 11.03, longitude: 76.98,
+      building_type: 'unknown', panels_count: 3, estimated_capacity_kw: 1.2,
+      estimated_monthly_generation_kwh: 150, imagery_quality: 'BASE',
+      solar_status: 'potential', roof_segment_count: 0, roof_area_m2: 0, roof_segments: [],
+    },
+    {
+      id: 'open_buildings:19', latitude: 11.03001, longitude: 76.98001,
+      building_type: 'unknown', panels_count: 6, estimated_capacity_kw: 2.4,
+      estimated_monthly_generation_kwh: 300, imagery_quality: 'BASE',
+      solar_status: 'potential', roof_segment_count: 0, roof_area_m2: 0, roof_segments: [],
+    },
+  ]
+  assert.equal(
+    matchSolarPotential(buildings, null, { lat: 11.03, lng: 76.98 }, 'open_buildings:19')?.id,
+    'open_buildings:19',
+  )
+})
+
+test('large solar screening remains a candidate rather than an installed-solar claim', () => {
+  const rows = rooftopSummaryRows({
+    roofShape: null,
+    roofMaterial: null,
+    aiMaterialGuess: null,
+    solarStatus: 'coverage_unavailable',
+    panelCount: null,
+    largeSolarStatus: 'large_array_candidate',
+    largeSolarConfidence: 0.72,
+    largeSolarEvidence: 'Coherent multi-pixel dark rectangular pattern.',
+  })
+  assert.deepEqual(
+    rows.find(([label]) => label === 'Large solar-array screen'),
+    ['Large solar-array screen', 'Candidate detected (72% confidence) – needs verification'],
+  )
 })

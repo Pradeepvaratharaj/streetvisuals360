@@ -10,6 +10,7 @@ import type {
   BuildingAreaProgress,
   BuildingStreetBatchProgress,
   ClickedStreetViewResult,
+  CoarseScreeningItem,
   CurrentLocationContext,
   LocationAddress,
   PreAiObservation,
@@ -178,6 +179,7 @@ type IntelligenceWorkspaceProps = {
   onSolarPotentialChange: (selected: boolean) => void
   openSpace: OpenSpaceResponse | null
   onOpenSpaceChange: (selected: boolean) => void
+  coarseScreening: CoarseScreeningItem[]
   rooftopBuildings: RooftopBuilding[]
   rooftopStatistics: RooftopStatistics | null
   rooftopReviewState: 'idle' | 'loading' | 'ready' | 'error'
@@ -947,6 +949,7 @@ function UrbanModule({
   | 'onSolarPotentialChange'
   | 'openSpace'
   | 'onOpenSpaceChange'
+  | 'coarseScreening'
   | 'rooftopBuildings'
   | 'rooftopStatistics'
   | 'rooftopReviewState'
@@ -1438,12 +1441,10 @@ function PropertyModule({
 function SatelliteModule({
   mapCallbacks,
   solarPotentialSelected,
-  solarScan,
-  solarScanError,
-  solarScanStarting,
   onSolarPotentialChange,
   openSpace,
   onOpenSpaceChange,
+  coarseScreening,
   rooftopBuildings,
   rooftopStatistics,
   rooftopReviewState,
@@ -1455,12 +1456,10 @@ function SatelliteModule({
   IntelligenceWorkspaceProps,
   | 'mapCallbacks'
   | 'solarPotentialSelected'
-  | 'solarScan'
-  | 'solarScanError'
-  | 'solarScanStarting'
   | 'onSolarPotentialChange'
   | 'openSpace'
   | 'onOpenSpaceChange'
+  | 'coarseScreening'
   | 'rooftopBuildings'
   | 'rooftopStatistics'
   | 'rooftopReviewState'
@@ -1472,7 +1471,29 @@ function SatelliteModule({
   const [selectedAnalysis, setSelectedAnalysis] = useState('')
   const activeAnalysis = selectedAnalysis
   const selectedLabel = satelliteCategories.find((item) => item.id === activeAnalysis)?.label
-  const potentialBuildings = solarScan?.status === 'completed' ? solarScan.buildings : []
+  const potentialBuildings = coarseScreening.flatMap((building) => {
+    const potential = building.solar_potential
+    if (potential.status !== 'modeled'
+      || building.latitude == null
+      || building.longitude == null
+      || potential.panels_modeled == null
+      || potential.estimated_capacity_kw == null
+      || potential.estimated_monthly_generation_kwh == null) return []
+    return [{
+      id: building.building_id,
+      latitude: building.latitude,
+      longitude: building.longitude,
+      building_type: 'unknown' as const,
+      panels_count: potential.panels_modeled,
+      estimated_capacity_kw: potential.estimated_capacity_kw,
+      estimated_monthly_generation_kwh: potential.estimated_monthly_generation_kwh,
+      imagery_quality: potential.imagery_quality ?? 'unknown',
+      solar_status: 'potential' as const,
+      roof_segment_count: 0,
+      roof_area_m2: 0,
+      roof_segments: [],
+    }]
+  })
   const totalCapacityKw = potentialBuildings.reduce(
     (total, building) => total + building.estimated_capacity_kw,
     0,
@@ -1481,17 +1502,85 @@ function SatelliteModule({
     (total, building) => total + building.estimated_monthly_generation_kwh,
     0,
   )
-  const residentialCount = potentialBuildings.filter(
-    (building) => building.building_type === 'residential',
+  const residentialCount = 0
+  const commercialCount = 0
+  const unknownCount = potentialBuildings.length
+  const pilotRooftopCompleted = coarseScreening.filter(
+    (building) => ['coarse_screened', 'human_reviewed'].includes(building.rooftop_analysis.status),
   ).length
-  const commercialCount = potentialBuildings.filter(
-    (building) => building.building_type === 'commercial',
+  const pilotPotentialChecked = coarseScreening.filter(
+    (building) => building.solar_potential.status !== 'not_analyzed',
   ).length
-  const unknownCount = potentialBuildings.filter(
-    (building) => building.building_type === 'unknown',
+  const pilotPotentialModeled = coarseScreening.filter(
+    (building) => building.solar_potential.status === 'modeled',
   ).length
-  const scanInProgress = solarScan
-    && ['queued', 'loading_footprints', 'running'].includes(solarScan.status)
+  const pilotDetectionCompleted = coarseScreening.filter(
+    (building) => building.solar_detection.status !== 'not_analyzed',
+  ).length
+  const pilotInstalled = coarseScreening.filter(
+    (building) => building.solar_detection.status === 'visible',
+  ).length
+  const largeSolarScreened = coarseScreening.filter(
+    (building) => building.large_solar_screening.status !== 'not_analyzed',
+  ).length
+  const largeSolarCandidates = coarseScreening.filter(
+    (building) => building.large_solar_screening.status === 'large_array_candidate',
+  ).length
+  const pilotUnavailable = coarseScreening.filter(
+    (building) => building.solar_potential.status === 'unavailable',
+  ).length
+  const solarScan: SolarPotentialScan = {
+    scan_id: 'satellite-pilot-25',
+    status: 'completed',
+    available_buildings: coarseScreening.length,
+    total_buildings: coarseScreening.length,
+    completed_buildings: pilotPotentialChecked,
+    potential_buildings: pilotPotentialModeled,
+    unavailable_buildings: pilotUnavailable,
+    failed_buildings: coarseScreening.filter(
+      (building) => building.solar_potential.status === 'api_error',
+    ).length,
+    failure_reasons: {},
+    error: null,
+    buildings: potentialBuildings,
+    attribution: 'Source: Google Solar API; pilot buildings from Google Open Buildings and OpenStreetMap.',
+  }
+  const solarScanError = ''
+  const solarScanStarting = false
+  const scanInProgress = false
+  const pilotBuildingIds = new Set(coarseScreening.map((building) => building.building_id))
+  const pilotRooftopBuildings = rooftopBuildings.filter(
+    (building) => pilotBuildingIds.has(building.building_id),
+  )
+  const roofObservations = pilotRooftopBuildings.flatMap(
+    (building) => building.rooftop_observation ? [building.rooftop_observation] : [],
+  )
+  const solarObservations = pilotRooftopBuildings.flatMap(
+    (building) => building.solar_observation ? [building.solar_observation] : [],
+  )
+  const pilotStatistics: RooftopStatistics | null = rooftopStatistics ? {
+    rooftop: {
+      total_mapped_buildings: coarseScreening.length,
+      buildings_reviewed: roofObservations.length,
+      flat: roofObservations.filter((observation) => observation.roof_shape === 'flat').length,
+      sloped: roofObservations.filter((observation) => observation.roof_shape === 'sloped').length,
+      complex: roofObservations.filter((observation) => observation.roof_shape === 'complex').length,
+      unknown: roofObservations.filter((observation) => observation.roof_shape === 'unknown').length,
+    },
+    solar: {
+      buildings_reviewed: solarObservations.length,
+      visible: solarObservations.filter((observation) => observation.solar_status === 'visible').length,
+      not_visible: solarObservations.filter((observation) => observation.solar_status === 'not_visible').length,
+      uncertain: solarObservations.filter((observation) => observation.solar_status === 'uncertain').length,
+      not_analyzed: coarseScreening.length - solarObservations.length,
+    },
+    streets: [],
+    observation_label: 'Human-reviewed visual observations',
+  } : null
+  const selectedPilotBuilding = selectedRooftopBuilding
+    && pilotBuildingIds.has(selectedRooftopBuilding.building_id)
+    ? selectedRooftopBuilding
+    : null
   return (
     <>
       <section className="visual-analysis-section satellite-analysis-section">
@@ -1519,20 +1608,80 @@ function SatelliteModule({
           ))}
         </div>
         <p className="satellite-observation-note">
-          Solar Potential and Rooftop analyze up to 15 evenly distributed study-area building footprints using satellite-derived Google Solar API data; API usage may be billable. Solar Detection records human-reviewed visual observations only. Open Space is satellite-derived land cover (Google Dynamic World, 10 m).
+          The same registered buildings are tracked across Rooftop, Solar Potential, and Solar Detection. Missing evidence stays Not analyzed. Solar Detection records verified visual observations only; modeled panel placements are never treated as installed solar. Open Space uses Google Dynamic World land cover at 10 m.
         </p>
       </section>
       <RooftopSolarReview
-        buildings={rooftopBuildings}
-        key={selectedRooftopBuilding?.building_id ?? 'no-rooftop-selection'}
+        buildings={pilotRooftopBuildings}
+        key={selectedPilotBuilding?.building_id ?? 'no-rooftop-selection'}
         onBuildingSelect={onRooftopBuildingSelect}
         onBuildingsHighlight={onRooftopBuildingsHighlight}
         onReviewSaved={onRooftopReviewSaved}
         onStreetSelect={(streetId) => mapCallbacks.onFocusStreet(streetId, 'satellite')}
-        selectedBuilding={selectedRooftopBuilding}
+        selectedBuilding={selectedPilotBuilding}
         state={rooftopReviewState}
-        statistics={rooftopStatistics}
+        statistics={pilotStatistics}
       />
+      {['rooftop', 'solar', 'solar-detection'].includes(activeAnalysis) && (
+        <section className="solar-potential-dashboard satellite-pilot-dashboard">
+          <header>
+            <div>
+              <strong>{coarseScreening.length}-building satellite register</strong>
+              <span>One building register shared by all three analyses</span>
+            </div>
+            <b>{coarseScreening.length.toLocaleString()} buildings</b>
+          </header>
+          <div className="solar-potential-kpis">
+            <div><span>Rooftop screened</span><strong>{pilotRooftopCompleted}/{coarseScreening.length}</strong></div>
+            <div><span>Solar potential checked</span><strong>{pilotPotentialChecked}/{coarseScreening.length}</strong></div>
+            <div><span>Usable potential returned</span><strong>{pilotPotentialModeled}</strong></div>
+            <div><span>Installed-solar status checked</span><strong>{pilotDetectionCompleted}/{coarseScreening.length}</strong></div>
+            <div><span>Solar already installed</span><strong>{pilotInstalled}</strong></div>
+            <div><span>Large-array screen</span><strong>{largeSolarScreened}/{coarseScreening.length}</strong></div>
+            <div><span>Large-array candidates</span><strong>{largeSolarCandidates}</strong></div>
+          </div>
+          <p className="solar-potential-disclaimer">
+            Sentinel-2 at approximately 10 m supports coarse rooftop screening, but cannot verify individual solar panels. “Solar is already installed” appears only after panels are visibly verified and saved.
+          </p>
+          <div className="rooftop-review__streets satellite-pilot-dashboard__buildings">
+            {coarseScreening.map((building) => {
+              const detail = activeAnalysis === 'rooftop'
+                ? building.rooftop_analysis.status === 'extraction_failed'
+                  ? 'Earth Engine extraction failed · rooftop not inferred'
+                  : building.rooftop_analysis.status === 'inference_failed'
+                    ? 'AI inference failed · no rooftop result saved'
+                    : building.rooftop_analysis.status === 'not_analyzed'
+                      ? 'Rooftop not analyzed'
+                      : `${building.material_guess ?? 'Material undetermined'} · ${building.structural_suitability ?? 'unknown'} suitability · screened`
+                : activeAnalysis === 'solar'
+                  ? building.solar_potential.status === 'modeled'
+                    ? `${building.solar_potential.estimated_capacity_kw?.toLocaleString()} kW modeled potential`
+                    : building.solar_potential.status === 'unavailable'
+                      ? 'Solar potential unavailable from Google Solar API'
+                      : building.solar_potential.status === 'api_error'
+                        ? 'Solar potential request failed'
+                        : 'Solar potential not analyzed'
+                  : building.large_solar_screening.status === 'large_array_candidate'
+                    ? `Large solar-array candidate · ${Math.round((building.large_solar_screening.confidence ?? 0) * 100)}% · needs verification`
+                    : building.large_solar_screening.status === 'no_large_array_evidence'
+                      ? 'No large-array evidence at 10 m · small arrays not observable'
+                      : building.large_solar_screening.status === 'indeterminate'
+                        ? 'Large-array screening indeterminate at 10 m'
+                        : building.solar_detection.message
+              return (
+                <button
+                  key={`${activeAnalysis}-${building.screening_id}`}
+                  onClick={() => onRooftopBuildingSelect(building.building_id)}
+                  type="button"
+                >
+                  <span>{building.screening_id} · {building.building_id}</span>
+                  <small>{detail}</small>
+                </button>
+              )
+            })}
+          </div>
+        </section>
+      )}
       {activeAnalysis === 'open-space' ? (
         <section className="solar-potential-dashboard">
           <header>
@@ -1564,7 +1713,7 @@ function SatelliteModule({
             </div>
           </header>
           <p className="solar-potential-disclaimer">
-            The 25 magenta-outlined buildings are the AI-assisted coarse-screening batch
+            The {coarseScreening.length} magenta-outlined buildings are the registered AI-assisted coarse-screening batches
             (Sentinel-2, ~10 m, not human-reviewed). Click one to see its material guess and
             suitability. Rooftop type and solar yes/no appear only after a human review is saved.
             The teal solar-potential markers belong to the Solar Potential layer and are not shown here.
@@ -1729,12 +1878,10 @@ function IntelligenceWorkspace({
   onStartStreetRange,
   onCancelStreetRange,
   solarPotentialSelected,
-  solarScan,
-  solarScanError,
-  solarScanStarting,
   onSolarPotentialChange,
   openSpace,
   onOpenSpaceChange,
+  coarseScreening,
   rooftopBuildings,
   rooftopStatistics,
   rooftopReviewState,
@@ -1994,12 +2141,10 @@ function IntelligenceWorkspace({
             <SatelliteModule
               mapCallbacks={mapCallbacks}
               solarPotentialSelected={solarPotentialSelected}
-              solarScan={solarScan}
-              solarScanError={solarScanError}
-              solarScanStarting={solarScanStarting}
               onSolarPotentialChange={onSolarPotentialChange}
               openSpace={openSpace}
               onOpenSpaceChange={onOpenSpaceChange}
+              coarseScreening={coarseScreening}
               rooftopBuildings={rooftopBuildings}
               rooftopStatistics={rooftopStatistics}
               rooftopReviewState={rooftopReviewState}

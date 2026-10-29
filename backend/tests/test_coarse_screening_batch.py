@@ -89,15 +89,29 @@ class CoarseScreeningTests(unittest.TestCase):
         with self.assertRaises(service.BatchExecutionError):
             executor(FakeLedger(), FakeClient()).run(make_manifest())
 
-    def test_rejects_tampered_or_wrong_size_manifest(self):
+    def test_rejects_tampered_or_out_of_bounds_manifest(self):
         tampered = copy.deepcopy(make_manifest())
         tampered["entries"][0]["source"] = "osm"
         with self.assertRaises(service.BatchExecutionError):
             service.load_manifest(tampered)
         short = make_manifest()
-        short["entries"].pop()
+        short["entries"] = short["entries"][:1]
+        short["manifest_id"] = service.compute_manifest_id(short["entries"])
         with self.assertRaises(service.BatchExecutionError):
             service.load_manifest(short)
+        long_entries = [
+            {
+                "canonical_building_id": f"open_buildings:{index}",
+                "source": "open_buildings",
+                "original_source_id": str(index),
+            }
+            for index in range(101)
+        ]
+        with self.assertRaises(service.BatchExecutionError):
+            service.load_manifest({
+                "manifest_id": service.compute_manifest_id(long_entries),
+                "entries": long_entries,
+            })
 
     def test_success_processes_all_25_with_pending_before_call(self):
         ledger, client = FakeLedger(), FakeClient()
@@ -138,6 +152,16 @@ class CoarseScreeningTests(unittest.TestCase):
         self.assertEqual(len(set(ids.values())), 25)
         self.assertEqual(min(ids.values()), "CBE-ROOF-001")
         self.assertEqual(max(ids.values()), "CBE-ROOF-025")
+
+    def test_manifest_assigned_ids_continue_an_existing_batch(self):
+        manifest = make_manifest()
+        for index, entry in enumerate(manifest["entries"], 26):
+            entry["building_id"] = f"CBE-ROOF-{index:03d}"
+        manifest["manifest_id"] = service.compute_manifest_id(manifest["entries"])
+        loaded = service.load_manifest(manifest)
+        ids = service.stable_building_ids(loaded["entries"])
+        self.assertEqual(min(ids.values()), "CBE-ROOF-026")
+        self.assertEqual(max(ids.values()), "CBE-ROOF-050")
 
     def test_migration_declares_isolated_tables_and_immutable_ledger(self):
         sql = service.MIGRATION_PATH.read_text(encoding="utf-8").upper()

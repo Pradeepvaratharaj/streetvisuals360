@@ -121,7 +121,9 @@ export default function RooftopSolarReview({
         imagery_acquisition_date: imageryDate || null,
       })
       onReviewSaved(result)
-      setMessage('Solar visibility observation saved. It is not an installed-capacity claim.')
+      setMessage(solarStatus === 'visible'
+        ? 'Solar observation saved: Solar is already installed (visible in reviewed imagery).'
+        : 'Solar visibility observation saved. It is not an installed-capacity claim.')
     } catch {
       setMessage('Solar observation could not be saved.')
     } finally {
@@ -143,7 +145,7 @@ export default function RooftopSolarReview({
     ['unknown', 'Unknown', statistics.rooftop.unknown],
   ]
   const solarSegments: Array<[SolarObservationStatus, string, number]> = [
-    ['visible', 'Visible', statistics.solar.visible],
+    ['visible', 'Solar already installed', statistics.solar.visible],
     ['not_visible', 'Not visible', statistics.solar.not_visible],
     ['uncertain', 'Uncertain', statistics.solar.uncertain],
     ['not_analyzed', 'Not analyzed', statistics.solar.not_analyzed],
@@ -230,7 +232,11 @@ export default function RooftopSolarReview({
                 type="button"
               >
                 <span>{item.screening_id} · {item.building_id}</span>
-                <small>{item.material_guess ?? 'material unknown'} · {item.structural_suitability} suitability</small>
+                <small>{item.rooftop_analysis.status === 'extraction_failed'
+                  ? 'Earth Engine extraction failed · not inferred'
+                  : item.rooftop_analysis.status === 'inference_failed'
+                    ? 'AI inference failed · no result saved'
+                    : `${item.material_guess ?? 'material unknown'} · ${item.structural_suitability ?? 'unknown'} suitability`}</small>
               </button>
             ))}
           </div>
@@ -284,12 +290,14 @@ export default function RooftopSolarReview({
           {selectedScreening && (
             <div className="rooftop-review__ai-card" aria-label="AI-assisted coarse screening result">
               <strong>AI-assisted coarse screening · {selectedScreening.screening_id}</strong>
-              <span>Sentinel-2 (~10 m) via Google Earth Engine, analysed by Nova Lite. Not human-reviewed; low confidence.</span>
+              <span>{selectedScreening.rooftop_analysis.status === 'coarse_screened'
+                ? 'Sentinel-2 (~10 m) via Google Earth Engine, analysed by Nova Lite. Not human-reviewed; low confidence.'
+                : 'No rooftop inference result is available for this registered building.'}</span>
               <dl>
                 <div><dt>Material guess</dt><dd>{selectedScreening.material_guess ?? 'Undeterminable'}</dd></div>
-                <div><dt>Structural suitability</dt><dd>{selectedScreening.structural_suitability}</dd></div>
+                <div><dt>Structural suitability</dt><dd>{selectedScreening.structural_suitability ?? 'Not available'}</dd></div>
                 <div><dt>Model note</dt><dd>{selectedScreening.evidence ?? '—'}</dd></div>
-                <div><dt>Analysed</dt><dd>{new Date(selectedScreening.analyzed_at).toLocaleString()}</dd></div>
+                <div><dt>Analysed</dt><dd>{selectedScreening.analyzed_at ? new Date(selectedScreening.analyzed_at).toLocaleString() : 'Not completed'}</dd></div>
                 <div><dt>Imagery</dt><dd>{selectedScreening.imagery_scene_count} cloud-filtered scenes, median composite</dd></div>
               </dl>
             </div>
@@ -298,7 +306,7 @@ export default function RooftopSolarReview({
             <label>Roof shape<select value={roofShape} onChange={(event) => setRoofShape(event.target.value as RooftopShape)}><option value="flat">Flat</option><option value="sloped">Sloped</option><option value="complex">Complex</option><option value="unknown">Unknown</option></select></label>
             <label>Roof material<select value={roofMaterial} onChange={(event) => setRoofMaterial(event.target.value as RooftopMaterial)}><option value="concrete">Concrete</option><option value="metal">Metal</option><option value="tile">Tile</option><option value="other">Other</option><option value="unknown">Unknown</option></select></label>
             <label>Roof review status<select value={roofStatus} onChange={(event) => setRoofStatus(event.target.value as SatelliteReviewStatus)}><option value="reviewed">Reviewed</option><option value="needs_review">Needs review</option><option value="draft">Draft</option></select></label>
-            <label>Solar panel status<select value={solarStatus} onChange={(event) => setSolarStatus(event.target.value as SolarObservationStatus)}><option value="visible">Visible</option><option value="not_visible">Not visible</option><option value="uncertain">Uncertain</option><option value="not_analyzed">Not analyzed</option></select></label>
+            <label>Solar panel status<select value={solarStatus} onChange={(event) => setSolarStatus(event.target.value as SolarObservationStatus)}><option value="visible">Solar is already installed</option><option value="not_visible">No panels visible in reviewed imagery</option><option value="uncertain">Uncertain</option><option value="not_analyzed">Not analyzed</option></select></label>
             <label>Approx. visible panel count<input disabled={!['visible', 'uncertain'].includes(solarStatus)} min="0" onChange={(event) => setPanelCount(event.target.value)} type="number" value={panelCount} /></label>
             <label>Approx. coverage (%)<input disabled={!['visible', 'uncertain'].includes(solarStatus)} max="100" min="0" onChange={(event) => setCoverage(event.target.value)} step="0.1" type="number" value={coverage} /></label>
             <label>Solar review status<select value={reviewStatus} onChange={(event) => setReviewStatus(event.target.value as SatelliteReviewStatus)}><option value="reviewed">Reviewed</option><option value="needs_review">Needs review</option><option value="draft">Draft</option></select></label>

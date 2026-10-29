@@ -1069,17 +1069,51 @@ export type CoarseScreeningItem = {
   longitude: number | null
   footprint_area_m2: number | null
   material_guess: string | null
-  structural_suitability: 'HIGH' | 'MODERATE' | 'LOW'
+  structural_suitability: 'HIGH' | 'MODERATE' | 'LOW' | null
   evidence: string | null
-  analyzed_at: string
+  analyzed_at: string | null
   data_source_type: 'SENTINEL_2_COARSE'
   model_id: string | null
   imagery_scene_count: number
+  rooftop_analysis: {
+    status: 'coarse_screened' | 'human_reviewed' | 'extraction_failed' | 'inference_failed' | 'not_analyzed'
+    roof_shape: RooftopShape | null
+    roof_material: RooftopMaterial | null
+    review_status: SatelliteReviewStatus | null
+  }
+  solar_potential: {
+    status: 'modeled' | 'unavailable' | 'api_error' | 'not_analyzed'
+    panels_modeled?: number
+    estimated_capacity_kw?: number
+    estimated_monthly_generation_kwh?: number
+    imagery_quality?: string
+    checked_at?: string | null
+    expires_at?: string | null
+  }
+  solar_detection: {
+    status: SolarObservationStatus | 'coverage_unavailable'
+    message: string
+    approximate_panel_count: number | null
+    review_status: SatelliteReviewStatus | null
+    observation_date: string | null
+  }
+  large_solar_screening: {
+    status: 'large_array_candidate' | 'no_large_array_evidence' | 'indeterminate' | 'not_analyzed'
+    confidence: number | null
+    evidence: string | null
+    analyzed_at: string | null
+    label: string
+  }
 }
 
 export type CoarseScreeningResponse = {
   items: CoarseScreeningItem[]
   total: number
+  use_case_progress: {
+    rooftop: { completed: number; total: number }
+    solar_potential: { completed: number; modeled: number; total: number }
+    solar_detection: { completed: number; total: number }
+  }
   label: string
   limitations: string
 }

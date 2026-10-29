@@ -14,13 +14,14 @@ from typing import Any, Callable, Protocol
 
 DATA_SOURCE_TYPE = "SENTINEL_2_COARSE"
 SUITABILITY_VALUES = ("HIGH", "MODERATE", "LOW")
-MANIFEST_SIZE = 25
+MIN_MANIFEST_SIZE = 2
+MAX_MANIFEST_SIZE = 100
 MIGRATION_PATH = (
     Path(__file__).resolve().parents[1] / "migrations" / "009_coarse_screening_batch.sql"
 )
 
 NOVA_PROMPT = (
-    "Context: this crop is one rooftop footprint from a 25-building pilot batch. Everything "
+    "Context: this crop is one rooftop footprint from an approved municipal pilot batch. Everything "
     "outside the footprint is masked black. The source is Sentinel-2 at roughly 10 m per "
     "pixel, so the footprint covers only a few pixels; judge only what is visible and say "
     "so when detail is insufficient. Do not estimate installed solar capacity or panel "
@@ -66,17 +67,33 @@ def load_manifest(source: dict[str, Any] | str | Path) -> dict[str, Any]:
     manifest = source.get("manifest", source)
     entries = manifest.get("entries")
     manifest_id = manifest.get("manifest_id")
-    if not isinstance(entries, list) or len(entries) != MANIFEST_SIZE:
-        raise BatchExecutionError(f"Manifest must contain exactly {MANIFEST_SIZE} entries")
+    if not isinstance(entries, list) or not MIN_MANIFEST_SIZE <= len(entries) <= MAX_MANIFEST_SIZE:
+        raise BatchExecutionError(
+            f"Manifest must contain between {MIN_MANIFEST_SIZE} and {MAX_MANIFEST_SIZE} entries"
+        )
     ids = [entry["canonical_building_id"] for entry in entries]
     if len(set(ids)) != len(ids):
         raise BatchExecutionError("Manifest contains duplicate canonical building IDs")
+    assigned_ids = [entry.get("building_id") for entry in entries]
+    if any(assigned_ids):
+        if not all(
+            isinstance(building_id, str)
+            and building_id.startswith("CBE-ROOF-")
+            and building_id.removeprefix("CBE-ROOF-").isdigit()
+            for building_id in assigned_ids
+        ) or len(set(assigned_ids)) != len(assigned_ids):
+            raise BatchExecutionError("Manifest contains invalid or duplicate building IDs")
     if compute_manifest_id(entries) != manifest_id:
         raise BatchExecutionError("Manifest hash does not match its entries")
     return {"manifest_id": manifest_id, "entries": entries}
 
 
 def stable_building_ids(entries: list[dict[str, Any]]) -> dict[str, str]:
+    if all(entry.get("building_id") for entry in entries):
+        return {
+            entry["canonical_building_id"]: entry["building_id"]
+            for entry in entries
+        }
     ordered = sorted(entry["canonical_building_id"] for entry in entries)
     return {canonical: f"CBE-ROOF-{index:03d}" for index, canonical in enumerate(ordered, 1)}
 
@@ -393,7 +410,7 @@ def main(argv: list[str] | None = None) -> int:
     import argparse
 
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("manifest", help="Path to the approved 25-building manifest JSON")
+    parser.add_argument("manifest", help="Path to an approved 2-100 building manifest JSON")
     parser.add_argument("--confirm-billable", action="store_true")
     args = parser.parse_args(argv)
     ledger = PostgresLedger()
