@@ -647,6 +647,25 @@ export type SolarPotentialBuilding = {
   }>
 }
 
+export type SolarPotentialMapBuilding = {
+  id: string
+  latitude: number
+  longitude: number
+  building_type: 'residential' | 'commercial' | 'unknown'
+  analysis_status: 'modeled' | 'unavailable' | 'api_error'
+  panels_count: number | null
+  estimated_capacity_kw: number | null
+  estimated_monthly_generation_kwh: number | null
+  imagery_quality: string
+  roof_segment_count: number
+  roof_area_m2: number
+  estimated_monthly_bill_savings_min_inr: number | null
+  estimated_monthly_bill_savings_max_inr: number | null
+  tariff_min_inr_per_kwh: number | null
+  tariff_max_inr_per_kwh: number | null
+  tariff_reference: string | null
+}
+
 export type SolarPotentialScan = {
   scan_id: string
   status: 'queued' | 'loading_footprints' | 'running' | 'completed' | 'failed'
@@ -1087,6 +1106,13 @@ export type CoarseScreeningItem = {
     estimated_capacity_kw?: number
     estimated_monthly_generation_kwh?: number
     imagery_quality?: string
+    roof_area_m2?: number
+    roof_segment_count?: number
+    estimated_monthly_bill_savings_min_inr?: number
+    estimated_monthly_bill_savings_max_inr?: number
+    tariff_min_inr_per_kwh?: number
+    tariff_max_inr_per_kwh?: number
+    tariff_reference?: string
     checked_at?: string | null
     expires_at?: string | null
   }

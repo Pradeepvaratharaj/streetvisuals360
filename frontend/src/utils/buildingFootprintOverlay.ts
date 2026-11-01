@@ -1,4 +1,4 @@
-import type { BuildingUseClass, BuildingUseFootprintOverlay, SolarPotentialBuilding } from '../services/api'
+import type { BuildingUseClass, BuildingUseFootprintOverlay, SolarPotentialMapBuilding } from '../services/api'
 
 export const INITIAL_SATELLITE_FOOTPRINT_SOURCES = {
   open_buildings: true,
@@ -87,11 +87,11 @@ function pointInRing(point: LatLngPoint, ring: LatLngPoint[]): boolean {
 
 // Pilot results carry a canonical footprint id. Older results fall back to polygon/location matching.
 export function matchSolarPotential(
-  buildings: SolarPotentialBuilding[],
+  buildings: SolarPotentialMapBuilding[],
   ring: LatLngPoint[] | null,
   center: LatLngPoint | null,
   buildingId: string | null = null,
-): SolarPotentialBuilding | null {
+): SolarPotentialMapBuilding | null {
   if (!buildings.length) return null
   if (buildingId) {
     const exact = buildings.find((building) => building.id === buildingId)
@@ -102,7 +102,7 @@ export function matchSolarPotential(
     if (inside) return inside
   }
   if (!center) return null
-  let best: SolarPotentialBuilding | null = null
+  let best: SolarPotentialMapBuilding | null = null
   let bestMeters = 20
   buildings.forEach((b) => {
     const dLat = (b.latitude - center.lat) * 111_320
@@ -118,7 +118,7 @@ export function matchSolarPotential(
 
 export function rooftopSummaryRows(
   summary: RooftopPopupSummary | undefined,
-  solar?: SolarPotentialBuilding | null,
+  solar?: SolarPotentialMapBuilding | null,
   solarScanAvailable = false,
 ): Array<[string, string]> {
   const humanType = summary?.roofShape && summary.roofShape !== 'unknown'
@@ -156,11 +156,28 @@ export function rooftopSummaryRows(
         : 'Not analyzed'])
   if (summary?.largeSolarEvidence) rows.push(['Large-array evidence', summary.largeSolarEvidence])
   if (solar) {
-    rows.push(
-      ['Solar potential', `${solar.estimated_capacity_kw.toLocaleString()} kW modeled`],
-      ['Est. monthly generation', `${solar.estimated_monthly_generation_kwh.toLocaleString()} kWh/month`],
-      ['Panels modeled', String(solar.panels_count)],
-    )
+    const hasModeledValues = solar.analysis_status === 'modeled'
+      && solar.estimated_capacity_kw != null
+      && solar.estimated_monthly_generation_kwh != null
+      && solar.panels_count != null
+    if (hasModeledValues) {
+      rows.push(
+        ['Solar potential', `${solar.estimated_capacity_kw!.toLocaleString()} kW modeled`],
+        ['Est. monthly generation', `${solar.estimated_monthly_generation_kwh!.toLocaleString()} kWh/month`],
+        ['Panels modeled', String(solar.panels_count)],
+      )
+      if (solar.estimated_monthly_bill_savings_min_inr != null
+        && solar.estimated_monthly_bill_savings_max_inr != null) {
+        rows.push(['Indicative monthly bill offset',
+          `₹${solar.estimated_monthly_bill_savings_min_inr.toLocaleString()}–₹${solar.estimated_monthly_bill_savings_max_inr.toLocaleString()}`])
+      }
+    } else {
+      rows.push(['Solar potential', solar.analysis_status === 'unavailable'
+        ? 'Examined; Solar API coverage unavailable'
+        : solar.analysis_status === 'api_error'
+          ? 'Examined; Solar API request failed'
+          : 'Examined; numeric potential values are not available'])
+    }
     if (solar.roof_area_m2 > 0) {
       rows.push(['Usable roof area', `${solar.roof_area_m2.toLocaleString()} m² (${solar.roof_segment_count} segments)`])
     }
@@ -182,7 +199,7 @@ export function footprintInfoContent(properties: {
 }, popup?: {
   rooftopEnabled: boolean
   rooftopSummary?: RooftopPopupSummary
-  solarPotential?: SolarPotentialBuilding | null
+  solarPotential?: SolarPotentialMapBuilding | null
   solarScanAvailable?: boolean
   buildingUseSummary?: BuildingUsePopupSummary
 }): HTMLElement {

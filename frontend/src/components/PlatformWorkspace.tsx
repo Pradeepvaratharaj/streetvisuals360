@@ -50,7 +50,7 @@ import {
   type ClickedStreetViewResult,
   type RoadFeature,
   type RoadSummary,
-  type SolarPotentialBuilding,
+  type SolarPotentialMapBuilding,
   type SolarPotentialScan,
   type StreetRangeAnalysisResult,
   type StreetRangeDomain,
@@ -410,28 +410,31 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     ),
     [selectedBuildingCharacteristic, streetRangeBuildingObservations],
   )
-  const solarPotentialBuildings = useMemo<SolarPotentialBuilding[]>(
+  const solarPotentialBuildings = useMemo<SolarPotentialMapBuilding[]>(
     () => coarseScreening.flatMap((building) => {
       const potential = building.solar_potential
-      if (potential.status !== 'modeled'
+      if (potential.status === 'not_analyzed'
         || building.latitude == null
-        || building.longitude == null
-        || potential.panels_modeled == null
-        || potential.estimated_capacity_kw == null
-        || potential.estimated_monthly_generation_kwh == null) return []
+        || building.longitude == null) return []
       return [{
         id: building.building_id,
         latitude: building.latitude,
         longitude: building.longitude,
         building_type: 'unknown',
-        panels_count: potential.panels_modeled,
-        estimated_capacity_kw: potential.estimated_capacity_kw,
-        estimated_monthly_generation_kwh: potential.estimated_monthly_generation_kwh,
+        analysis_status: potential.status,
+        panels_count: potential.panels_modeled ?? null,
+        estimated_capacity_kw: potential.estimated_capacity_kw ?? null,
+        estimated_monthly_generation_kwh: potential.estimated_monthly_generation_kwh ?? null,
         imagery_quality: potential.imagery_quality ?? 'unknown',
-        solar_status: 'potential',
-        roof_segment_count: 0,
-        roof_area_m2: 0,
-        roof_segments: [],
+        roof_segment_count: potential.roof_segment_count ?? 0,
+        roof_area_m2: potential.roof_area_m2 ?? 0,
+        estimated_monthly_bill_savings_min_inr:
+          potential.estimated_monthly_bill_savings_min_inr ?? null,
+        estimated_monthly_bill_savings_max_inr:
+          potential.estimated_monthly_bill_savings_max_inr ?? null,
+        tariff_min_inr_per_kwh: potential.tariff_min_inr_per_kwh ?? null,
+        tariff_max_inr_per_kwh: potential.tariff_max_inr_per_kwh ?? null,
+        tariff_reference: potential.tariff_reference ?? null,
       }]
     }),
     [coarseScreening],
@@ -1674,7 +1677,10 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           screeningMarkers={['rooftop', 'solar-detection'].includes(satelliteAnalysis)
             ? screeningMarkers
             : undefined}
-          screenedFootprintIds={['rooftop', 'solar-detection'].includes(satelliteAnalysis)
+          screeningMarkerMode={satelliteAnalysis === 'solar-detection'
+            ? 'solar-detection'
+            : 'rooftop'}
+          screenedFootprintIds={satelliteAnalysis === 'rooftop'
             ? screenedFootprintIds
             : undefined}
           solarPotentialBuildings={satelliteAnalysis === 'solar' ? solarPotentialBuildings : []}

@@ -28,6 +28,12 @@ LARGE_SOLAR_SCREENING_MIGRATION_PATH = (
 )
 METRIC_SRID = 32643
 MATCH_OVERLAP_RATIO = 0.5
+# TNERC T.O. No. 6 of 2025 LT-IA approved energy-charge range, effective
+# 2025-07-01 and still the latest verified base schedule on 2026-11-01.
+# Actual consumer bills depend on slab, subsidy, self-consumption and export credit.
+TN_DOMESTIC_TARIFF_MIN_INR_PER_KWH = 4.95
+TN_DOMESTIC_TARIFF_MAX_INR_PER_KWH = 12.15
+TN_TARIFF_REFERENCE = "TNERC T.O. No. 6 of 2025; verified 2026-11-01"
 _schema_ready = False
 _schema_lock = Lock()
 
@@ -38,6 +44,14 @@ class RooftopSolarReviewError(RuntimeError):
 
 class ReviewBuildingNotFoundError(RooftopSolarReviewError):
     pass
+
+
+def solar_bill_value_range(monthly_generation_kwh: float) -> tuple[float, float]:
+    """Indicative gross energy value, not an exact bill or export-credit forecast."""
+    return (
+        round(monthly_generation_kwh * TN_DOMESTIC_TARIFF_MIN_INR_PER_KWH, 2),
+        round(monthly_generation_kwh * TN_DOMESTIC_TARIFF_MAX_INR_PER_KWH, 2),
+    )
 
 
 def ensure_schema() -> None:
@@ -535,7 +549,8 @@ def list_coarse_screening_results() -> dict[str, Any]:
                          WHERE l.building_id=m.building_id
                            AND l.step='NOVA_INFERENCE' LIMIT 1),
                        large_solar.classification, large_solar.confidence,
-                       large_solar.evidence, large_solar.analyzed_at
+                       large_solar.evidence, large_solar.analyzed_at,
+                       potential.roof_area_m2, potential.roof_segment_count
                 FROM coarse_screening_manifest m
                 LEFT JOIN coarse_screening_results r USING (building_id)
                 LEFT JOIN rooftop_observations roof
@@ -552,11 +567,14 @@ def list_coarse_screening_results() -> dict[str, Any]:
                     SELECT observation.building_id, observation.panels_count,
                            observation.estimated_capacity_kw,
                            observation.estimated_monthly_generation_kwh,
-                           observation.imagery_quality
+                           observation.imagery_quality,
+                           observation.roof_area_m2,
+                           observation.roof_segment_count
                     FROM solar_potential_observations observation
                     JOIN solar_potential_scans scan
                       ON scan.scan_id=observation.scan_id
-                    WHERE (m.source='osm'
+                    WHERE observation.building_id=m.canonical_building_id
+                       OR (m.source='osm'
                            AND observation.building_id=m.original_source_id)
                        OR (m.source='open_buildings'
                            AND COALESCE(
@@ -592,6 +610,11 @@ def list_coarse_screening_results() -> dict[str, Any]:
             else "inference_failed" if row[30] == "FAILED"
             else "not_analyzed"
         )
+        savings_range = (
+            solar_bill_value_range(float(row[14]))
+            if row[11] is not None and row[14] is not None
+            else None
+        )
         items.append({
             "screening_id": row[0],
             "building_id": row[1],
@@ -620,6 +643,13 @@ def list_coarse_screening_results() -> dict[str, Any]:
                     "estimated_capacity_kw": row[13],
                     "estimated_monthly_generation_kwh": row[14],
                     "imagery_quality": row[15],
+                    "roof_area_m2": row[35],
+                    "roof_segment_count": row[36],
+                    "estimated_monthly_bill_savings_min_inr": savings_range[0],
+                    "estimated_monthly_bill_savings_max_inr": savings_range[1],
+                    "tariff_min_inr_per_kwh": TN_DOMESTIC_TARIFF_MIN_INR_PER_KWH,
+                    "tariff_max_inr_per_kwh": TN_DOMESTIC_TARIFF_MAX_INR_PER_KWH,
+                    "tariff_reference": TN_TARIFF_REFERENCE,
                 }
                 if row[11] is not None
                 else {

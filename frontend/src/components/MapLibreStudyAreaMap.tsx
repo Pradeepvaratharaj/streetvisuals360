@@ -312,7 +312,14 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
         source: 'solar-potential',
         paint: {
           'circle-radius': 5,
-          'circle-color': '#0d9488',
+          'circle-color': [
+            'match',
+            ['get', 'analysis_status'],
+            'modeled', '#0d9488',
+            'unavailable', '#64748b',
+            'api_error', '#f97316',
+            '#64748b',
+          ],
           'circle-stroke-color': '#ffffff',
           'circle-stroke-width': 1.5,
         },
@@ -509,13 +516,41 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
         heading.textContent = 'Solar potential'
         content.append(heading)
         const details = document.createElement('dl')
+        const status = String(properties?.analysis_status ?? '')
         const rows: Array<[string, string]> = [
           ['Building type', String(properties?.building_type ?? '').replaceAll('_', ' ')],
-          ['Estimated capacity', `${Number(properties?.estimated_capacity_kw).toLocaleString()} kW`],
-          ['Average monthly generation', `${Number(properties?.estimated_monthly_generation_kwh).toLocaleString()} kWh/month`],
-          ['Solar panels modeled', String(properties?.panels_count ?? '')],
+          ['Analysis status', status === 'modeled'
+            ? 'Examined — modeled potential'
+            : status === 'unavailable'
+              ? 'Examined — coverage unavailable'
+              : 'Examined — API error'],
           ['Imagery quality', String(properties?.imagery_quality ?? '').replaceAll('_', ' ')],
         ]
+        if (Number(properties?.roof_area_m2) > 0) {
+          rows.push(['Identified roof space', `${Number(properties?.roof_area_m2).toLocaleString()} m²`])
+        }
+        if (properties?.estimated_capacity_kw != null) {
+          rows.push(['Estimated capacity', `${Number(properties.estimated_capacity_kw).toLocaleString()} kW`])
+        }
+        if (properties?.estimated_monthly_generation_kwh != null) {
+          rows.push(['Average monthly generation', `${Number(properties.estimated_monthly_generation_kwh).toLocaleString()} kWh/month`])
+        }
+        if (properties?.panels_count != null) {
+          rows.push(['Solar panels modeled', String(properties.panels_count)])
+        }
+        if (properties?.estimated_monthly_bill_savings_min_inr != null
+          && properties?.estimated_monthly_bill_savings_max_inr != null) {
+          rows.push(['Indicative monthly bill offset',
+            `₹${Number(properties.estimated_monthly_bill_savings_min_inr).toLocaleString()}–₹${Number(properties.estimated_monthly_bill_savings_max_inr).toLocaleString()}`])
+        }
+        if (properties?.tariff_min_inr_per_kwh != null
+          && properties?.tariff_max_inr_per_kwh != null) {
+          rows.push(['Tamil Nadu tariff basis',
+            `₹${properties.tariff_min_inr_per_kwh}–₹${properties.tariff_max_inr_per_kwh}/unit`])
+        }
+        if (properties?.tariff_reference) {
+          rows.push(['Tariff reference', String(properties.tariff_reference)])
+        }
         rows.forEach(([label, value]) => {
           const row = document.createElement('div')
           const term = document.createElement('dt')
@@ -744,10 +779,17 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
       { lat: building.latitude, lng: building.longitude },
       {
         building_type: building.building_type,
+        analysis_status: building.analysis_status,
         estimated_capacity_kw: building.estimated_capacity_kw,
         estimated_monthly_generation_kwh: building.estimated_monthly_generation_kwh,
         panels_count: building.panels_count,
         imagery_quality: building.imagery_quality,
+        roof_area_m2: building.roof_area_m2,
+        estimated_monthly_bill_savings_min_inr: building.estimated_monthly_bill_savings_min_inr,
+        estimated_monthly_bill_savings_max_inr: building.estimated_monthly_bill_savings_max_inr,
+        tariff_min_inr_per_kwh: building.tariff_min_inr_per_kwh,
+        tariff_max_inr_per_kwh: building.tariff_max_inr_per_kwh,
+        tariff_reference: building.tariff_reference,
       },
     ))) as GeoJSONSourceSpecification['data'])
   }, [activeModule, loadState, solarPotentialBuildings, solarPotentialVisible, setData])

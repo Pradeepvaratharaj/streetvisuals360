@@ -11,7 +11,7 @@ import {
   type ResolvedStreet,
   type RoadFeature,
   type RoadSummary,
-  type SolarPotentialBuilding,
+  type SolarPotentialMapBuilding,
   type OpenSpaceItem,
   type StreetViewCoverageCollection,
   type StreetRangeAnalysisResult,
@@ -149,10 +149,11 @@ export type GoogleStudyAreaMapProps = {
     longitude: number
     footprint_area_m2: number | null
   }>
+  screeningMarkerMode?: 'rooftop' | 'solar-detection'
   screenedFootprintIds?: string[]
   solarPotentialVisible?: boolean
   openSpaceAreas?: OpenSpaceItem[]
-  solarPotentialBuildings?: SolarPotentialBuilding[]
+  solarPotentialBuildings?: SolarPotentialMapBuilding[]
   streetRangeDrawing?: boolean
   streetRangeBusy?: boolean
   onStreetRangeComplete?: (
@@ -311,6 +312,7 @@ function GoogleStudyAreaMap({
   buildingUseSummaries,
   screenedFootprintIds,
   screeningMarkers,
+  screeningMarkerMode = 'rooftop',
   solarPotentialVisible = false,
   openSpaceAreas,
   solarPotentialBuildings = [],
@@ -727,13 +729,36 @@ function GoogleStudyAreaMap({
       content.append(heading)
 
       const details = document.createElement('dl')
+      const statusLabel = building.analysis_status === 'modeled'
+        ? 'Examined — modeled potential'
+        : building.analysis_status === 'unavailable'
+          ? 'Examined — coverage unavailable'
+          : 'Examined — API error'
       const rows: Array<[string, string]> = [
         ['Building type', building.building_type.replaceAll('_', ' ')],
-        ['Estimated capacity', `${building.estimated_capacity_kw.toLocaleString()} kW`],
-        ['Average monthly generation', `${building.estimated_monthly_generation_kwh.toLocaleString()} kWh/month`],
-        ['Solar panels modeled', String(building.panels_count)],
+        ['Analysis status', statusLabel],
         ['Imagery quality', building.imagery_quality.replaceAll('_', ' ')],
       ]
+      if (building.roof_area_m2 > 0) {
+        rows.push(['Identified roof space', `${building.roof_area_m2.toLocaleString()} m²`])
+      }
+      if (building.estimated_capacity_kw != null) {
+        rows.push(['Estimated capacity', `${building.estimated_capacity_kw.toLocaleString()} kW`])
+      }
+      if (building.estimated_monthly_generation_kwh != null) {
+        rows.push(['Average monthly generation', `${building.estimated_monthly_generation_kwh.toLocaleString()} kWh/month`])
+      }
+      if (building.panels_count != null) rows.push(['Solar panels modeled', String(building.panels_count)])
+      if (building.estimated_monthly_bill_savings_min_inr != null
+        && building.estimated_monthly_bill_savings_max_inr != null) {
+        rows.push(['Indicative monthly bill offset',
+          `₹${building.estimated_monthly_bill_savings_min_inr.toLocaleString()}–₹${building.estimated_monthly_bill_savings_max_inr.toLocaleString()}`])
+      }
+      if (building.tariff_min_inr_per_kwh != null && building.tariff_max_inr_per_kwh != null) {
+        rows.push(['Tamil Nadu tariff basis',
+          `₹${building.tariff_min_inr_per_kwh}–₹${building.tariff_max_inr_per_kwh}/unit`])
+      }
+      if (building.tariff_reference) rows.push(['Tariff reference', building.tariff_reference])
       rows.forEach(([label, value]) => {
         const row = document.createElement('div')
         const term = document.createElement('dt')
@@ -744,17 +769,23 @@ function GoogleStudyAreaMap({
         details.append(row)
       })
       const disclaimer = document.createElement('p')
-      disclaimer.textContent = 'Modeled rooftop potential; this does not confirm installed solar panels.'
+      disclaimer.textContent = building.analysis_status === 'modeled'
+        ? 'Modeled rooftop potential. Bill offset is an indicative gross energy-value range; actual savings depend on tariff slab, subsidy, self-consumption and export credit.'
+        : 'This building was examined, but no usable modeled potential is available.'
       content.append(details, disclaimer)
 
       const marker = new google.maps.Marker({
         map,
         position,
-        title: `Solar potential — ${building.building_type.replaceAll('_', ' ')} — ${building.estimated_capacity_kw} kW`,
+        title: `Solar potential — ${statusLabel}`,
         zIndex: 20,
         icon: {
           path: google.maps.SymbolPath.CIRCLE,
-          fillColor: '#0d9488',
+          fillColor: building.analysis_status === 'modeled'
+            ? '#0d9488'
+            : building.analysis_status === 'unavailable'
+              ? '#64748b'
+              : '#f97316',
           fillOpacity: 0.96,
           strokeColor: '#ffffff',
           strokeOpacity: 1,
@@ -832,15 +863,20 @@ function GoogleStudyAreaMap({
   useEffect(() => {
     const map = mapRef.current
     if (!map || mapState !== 'ready' || activeModule !== 'satellite' || !screeningMarkers?.length) return
-    const infoWindow = new google.maps.InfoWindow()
+    const infoWindow = buildingFootprintInfoWindowRef.current
+      ?? new google.maps.InfoWindow()
+    buildingFootprintInfoWindowRef.current = infoWindow
     const markers = screeningMarkers.map((item) => {
       const position = { lat: item.latitude, lng: item.longitude }
+      const solarDetectionMarker = screeningMarkerMode === 'solar-detection'
       const marker = new google.maps.Marker({
         map,
         position,
-        title: `${item.screening_id} — AI-assisted coarse screening`,
-        zIndex: 30,
-        label: {
+        title: solarDetectionMarker
+          ? `${item.screening_id} — solar detection`
+          : `${item.screening_id} — AI-assisted coarse screening`,
+        zIndex: solarDetectionMarker ? 20 : 30,
+        label: solarDetectionMarker ? undefined : {
           text: item.screening_id.slice(-3),
           color: '#ffffff',
           fontSize: '10px',
@@ -848,11 +884,11 @@ function GoogleStudyAreaMap({
         },
         icon: {
           path: google.maps.SymbolPath.CIRCLE,
-          fillColor: '#a21caf',
-          fillOpacity: 1,
+          fillColor: solarDetectionMarker ? '#0d9488' : '#a21caf',
+          fillOpacity: solarDetectionMarker ? 0.96 : 1,
           strokeColor: '#ffffff',
-          strokeWeight: 2,
-          scale: 12,
+          strokeWeight: solarDetectionMarker ? 1.5 : 2,
+          scale: solarDetectionMarker ? 4 : 12,
         },
       })
       marker.addListener('click', () => {
@@ -873,20 +909,20 @@ function GoogleStudyAreaMap({
           ),
           solarScanAvailable: solarPotentialBuildings.length > 0,
         }))
-        infoWindow.open({ anchor: marker, map })
+        infoWindow.setPosition(position)
+        infoWindow.open(map)
         onFootprintSelect?.(item.building_id)
         map.panTo(position)
       })
       return marker
     })
     return () => {
-      infoWindow.close()
       markers.forEach((marker) => {
         google.maps.event.clearInstanceListeners(marker)
         marker.setMap(null)
       })
     }
-  }, [activeModule, buildingUseSummaries, mapState, onFootprintSelect, rooftopSummaries, screeningMarkers, solarPotentialBuildings])
+  }, [activeModule, buildingUseSummaries, mapState, onFootprintSelect, rooftopSummaries, screeningMarkerMode, screeningMarkers, solarPotentialBuildings])
 
   useEffect(() => {
     const map = mapRef.current

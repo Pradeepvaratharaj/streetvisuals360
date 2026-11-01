@@ -1496,8 +1496,8 @@ function SatelliteModule({
       estimated_monthly_generation_kwh: potential.estimated_monthly_generation_kwh,
       imagery_quality: potential.imagery_quality ?? 'unknown',
       solar_status: 'potential' as const,
-      roof_segment_count: 0,
-      roof_area_m2: 0,
+      roof_segment_count: potential.roof_segment_count ?? 0,
+      roof_area_m2: potential.roof_area_m2 ?? 0,
       roof_segments: [],
     }]
   })
@@ -1509,9 +1509,6 @@ function SatelliteModule({
     (total, building) => total + building.estimated_monthly_generation_kwh,
     0,
   )
-  const residentialCount = 0
-  const commercialCount = 0
-  const unknownCount = potentialBuildings.length
   const pilotRooftopCompleted = coarseScreening.filter(
     (building) => ['coarse_screened', 'human_reviewed'].includes(building.rooftop_analysis.status),
   ).length
@@ -1632,7 +1629,7 @@ function SatelliteModule({
           statistics={pilotStatistics}
         />
       )}
-      {['rooftop', 'solar', 'solar-detection'].includes(activeAnalysis) && (
+      {['rooftop', 'solar-detection'].includes(activeAnalysis) && (
         <section className="solar-potential-dashboard satellite-pilot-dashboard">
           <header>
             <div>
@@ -1662,6 +1659,19 @@ function SatelliteModule({
           </p>
           <div className="rooftop-review__streets satellite-pilot-dashboard__buildings">
             {coarseScreening.map((building) => {
+              const potential = building.solar_potential
+              const modeledPotentialDetail = [
+                potential.roof_area_m2 == null ? null : `${potential.roof_area_m2.toLocaleString()} m² roof`,
+                potential.panels_modeled == null ? null : `${potential.panels_modeled} panels`,
+                potential.estimated_capacity_kw == null ? null : `${potential.estimated_capacity_kw.toLocaleString()} kW`,
+                potential.estimated_monthly_generation_kwh == null
+                  ? null
+                  : `${potential.estimated_monthly_generation_kwh.toLocaleString()} kWh/month`,
+                potential.estimated_monthly_bill_savings_min_inr == null
+                  || potential.estimated_monthly_bill_savings_max_inr == null
+                  ? null
+                  : `₹${potential.estimated_monthly_bill_savings_min_inr.toLocaleString()}–₹${potential.estimated_monthly_bill_savings_max_inr.toLocaleString()}/month`,
+              ].filter((value): value is string => value !== null).join(' · ')
               const detail = activeAnalysis === 'rooftop'
                 ? building.rooftop_analysis.status === 'extraction_failed'
                   ? 'Earth Engine extraction failed · rooftop not inferred'
@@ -1672,7 +1682,9 @@ function SatelliteModule({
                       : `${building.material_guess ?? 'Material undetermined'} · ${building.structural_suitability ?? 'unknown'} suitability · screened`
                 : activeAnalysis === 'solar'
                   ? building.solar_potential.status === 'modeled'
-                    ? `${building.solar_potential.estimated_capacity_kw?.toLocaleString()} kW modeled potential`
+                    ? modeledPotentialDetail.length === 0
+                      ? 'Modeled potential saved; numeric capacity unavailable'
+                      : modeledPotentialDetail
                     : building.solar_potential.status === 'unavailable'
                       ? 'Solar potential unavailable from Google Solar API'
                       : building.solar_potential.status === 'api_error'
@@ -1785,33 +1797,10 @@ function SatelliteModule({
           {solarScan?.status === 'completed' && (
             <>
               <div className="solar-potential-kpis">
-                <div title="Count of OpenStreetMap building footprints available for rooftop analysis; this is not a roof-feature detection count.">
-                  <span>Rooftop footprints</span>
-                  <strong>{solarScan.available_buildings.toLocaleString()}</strong>
-                </div>
-                <div><span>Buildings with potential</span><strong>{solarScan.potential_buildings.toLocaleString()}</strong></div>
-                <div><span>Estimated capacity</span><strong>{totalCapacityKw.toLocaleString(undefined, { maximumFractionDigits: 2 })} kW</strong></div>
-                <div><span>Total estimated monthly generation</span><strong>{totalMonthlyGeneration.toLocaleString(undefined, { maximumFractionDigits: 1 })} kWh</strong></div>
+                <div><span>Buildings with solar potential</span><strong>{solarScan.potential_buildings.toLocaleString()}</strong></div>
+                <div><span>Total solar capacity</span><strong>{totalCapacityKw.toLocaleString(undefined, { maximumFractionDigits: 2 })} kW</strong></div>
+                <div><span>Estimated monthly generation</span><strong>{totalMonthlyGeneration.toLocaleString(undefined, { maximumFractionDigits: 1 })} kWh/month</strong></div>
               </div>
-              <div className="solar-potential-uses">
-                <span>Residential <b>{residentialCount.toLocaleString()}</b></span>
-                <span>Commercial <b>{commercialCount.toLocaleString()}</b></span>
-                <span>Unknown use <b>{unknownCount.toLocaleString()}</b></span>
-              </div>
-              {solarScan.available_buildings > solarScan.total_buildings && (
-                <p className="solar-potential-disclaimer">
-                  Totals are based on an evenly distributed sample of {solarScan.total_buildings.toLocaleString()} out of {solarScan.available_buildings.toLocaleString()} available building footprints.
-                </p>
-              )}
-              {(solarScan.failed_buildings > 0 || solarScan.unavailable_buildings > 0) && (
-                <p className="solar-potential-partial">
-                  {solarScan.unavailable_buildings.toLocaleString()} buildings had no usable estimate;
-                  {' '}{solarScan.failed_buildings.toLocaleString()} rooftop estimates failed.
-                  {(solarScan.failure_reasons?.rate_limited ?? 0) > 0
-                    ? ` ${solarScan.failure_reasons.rate_limited.toLocaleString()} were rate-limited; retry delays were applied.`
-                    : ''}
-                </p>
-              )}
               {solarScan.potential_buildings === 0 && (
                 <EmptyState
                   title={solarScan.total_buildings === 0
@@ -1822,12 +1811,6 @@ function SatelliteModule({
               )}
             </>
           )}
-          <p className="solar-potential-disclaimer">
-            Estimates describe modeled rooftop potential, not confirmed installed panels. Monthly generation is an annual estimate divided by 12.
-          </p>
-          <small className="solar-potential-attribution">
-            {solarScan?.attribution ?? 'Source: Google Solar API and OpenStreetMap contributors.'}
-          </small>
         </section>
       ) : (
         <EmptyState
@@ -1835,7 +1818,7 @@ function SatelliteModule({
           text="Solar Potential results appear as teal map markers when selected."
         />
       )}
-      <BuildingFootprintComparison />
+      {activeAnalysis !== 'solar' && <BuildingFootprintComparison />}
     </>
   )
 }
