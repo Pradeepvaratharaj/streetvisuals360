@@ -34,7 +34,7 @@ import type {
 import type {
   IntelligenceMapCallbacks,
 } from '../types/intelligence'
-import type { IntelligenceMapModule } from '../utils/mapObservationVisibility'
+import type { IntelligenceMapModule, SatelliteAnalysis } from '../utils/mapObservationVisibility'
 import {
   buildingUseForDisplay,
   buildingPanoramaKey,
@@ -172,6 +172,8 @@ type IntelligenceWorkspaceProps = {
   inventoryObservationTotal: number
   inventoryState: 'idle' | 'loading' | 'ready' | 'error'
   onInventoryCategoryChange: (category: UrbanAssetType | null) => void
+  satelliteAnalysis: SatelliteAnalysis
+  onSatelliteAnalysisChange: (analysis: SatelliteAnalysis) => void
   solarPotentialSelected: boolean
   solarScan: SolarPotentialScan | null
   solarScanError: string
@@ -942,6 +944,8 @@ function UrbanModule({
   | 'streetRangeError'
   | 'onStartStreetRange'
   | 'onCancelStreetRange'
+  | 'satelliteAnalysis'
+  | 'onSatelliteAnalysisChange'
   | 'solarPotentialSelected'
   | 'solarScan'
   | 'solarScanError'
@@ -1440,6 +1444,8 @@ function PropertyModule({
 
 function SatelliteModule({
   mapCallbacks,
+  satelliteAnalysis,
+  onSatelliteAnalysisChange,
   solarPotentialSelected,
   onSolarPotentialChange,
   openSpace,
@@ -1455,6 +1461,8 @@ function SatelliteModule({
 }: Pick<
   IntelligenceWorkspaceProps,
   | 'mapCallbacks'
+  | 'satelliteAnalysis'
+  | 'onSatelliteAnalysisChange'
   | 'solarPotentialSelected'
   | 'onSolarPotentialChange'
   | 'openSpace'
@@ -1468,8 +1476,7 @@ function SatelliteModule({
   | 'onRooftopBuildingsHighlight'
   | 'onRooftopReviewSaved'
 >) {
-  const [selectedAnalysis, setSelectedAnalysis] = useState('')
-  const activeAnalysis = selectedAnalysis
+  const activeAnalysis = satelliteAnalysis
   const selectedLabel = satelliteCategories.find((item) => item.id === activeAnalysis)?.label
   const potentialBuildings = coarseScreening.flatMap((building) => {
     const potential = building.solar_potential
@@ -1594,7 +1601,7 @@ function SatelliteModule({
               key={category.id}
               onClick={() => {
                 const nextAnalysis = activeAnalysis === category.id ? '' : category.id
-                setSelectedAnalysis(nextAnalysis)
+                onSatelliteAnalysisChange(nextAnalysis as SatelliteAnalysis)
                 onSolarPotentialChange(nextAnalysis === 'solar')
                 onOpenSpaceChange(nextAnalysis === 'open-space')
                 mapCallbacks.onClearMapResults('satellite')
@@ -1608,37 +1615,47 @@ function SatelliteModule({
           ))}
         </div>
         <p className="satellite-observation-note">
-          The same registered buildings are tracked across Rooftop, Solar Potential, and Solar Detection. Missing evidence stays Not analyzed. Solar Detection records verified visual observations only; modeled panel placements are never treated as installed solar. Open Space uses Google Dynamic World land cover at 10 m.
+          The same registered buildings are tracked across Rooftop, Solar Potential, and Solar Detection. Missing evidence stays Not analyzed. Solar Detection records verified visual observations only; modeled panel placements are never treated as installed solar. Open Space uses Google Dynamic World land cover and conservative mapped-building clearance checks.
         </p>
       </section>
-      <RooftopSolarReview
-        buildings={pilotRooftopBuildings}
-        key={selectedPilotBuilding?.building_id ?? 'no-rooftop-selection'}
-        onBuildingSelect={onRooftopBuildingSelect}
-        onBuildingsHighlight={onRooftopBuildingsHighlight}
-        onReviewSaved={onRooftopReviewSaved}
-        onStreetSelect={(streetId) => mapCallbacks.onFocusStreet(streetId, 'satellite')}
-        selectedBuilding={selectedPilotBuilding}
-        state={rooftopReviewState}
-        statistics={pilotStatistics}
-      />
+      {['rooftop', 'solar-detection'].includes(activeAnalysis) && (
+        <RooftopSolarReview
+          buildings={pilotRooftopBuildings}
+          key={`${activeAnalysis}-${selectedPilotBuilding?.building_id ?? 'no-rooftop-selection'}`}
+          mode={activeAnalysis as 'rooftop' | 'solar-detection'}
+          onBuildingSelect={onRooftopBuildingSelect}
+          onBuildingsHighlight={onRooftopBuildingsHighlight}
+          onReviewSaved={onRooftopReviewSaved}
+          onStreetSelect={(streetId) => mapCallbacks.onFocusStreet(streetId, 'satellite')}
+          selectedBuilding={selectedPilotBuilding}
+          state={rooftopReviewState}
+          statistics={pilotStatistics}
+        />
+      )}
       {['rooftop', 'solar', 'solar-detection'].includes(activeAnalysis) && (
         <section className="solar-potential-dashboard satellite-pilot-dashboard">
           <header>
             <div>
-              <strong>{coarseScreening.length}-building satellite register</strong>
-              <span>One building register shared by all three analyses</span>
+              <strong>{coarseScreening.length}-building {selectedLabel} register</strong>
+              <span>Results for {selectedLabel} only</span>
             </div>
             <b>{coarseScreening.length.toLocaleString()} buildings</b>
           </header>
           <div className="solar-potential-kpis">
-            <div><span>Rooftop screened</span><strong>{pilotRooftopCompleted}/{coarseScreening.length}</strong></div>
-            <div><span>Solar potential checked</span><strong>{pilotPotentialChecked}/{coarseScreening.length}</strong></div>
-            <div><span>Usable potential returned</span><strong>{pilotPotentialModeled}</strong></div>
-            <div><span>Installed-solar status checked</span><strong>{pilotDetectionCompleted}/{coarseScreening.length}</strong></div>
-            <div><span>Solar already installed</span><strong>{pilotInstalled}</strong></div>
-            <div><span>Large-array screen</span><strong>{largeSolarScreened}/{coarseScreening.length}</strong></div>
-            <div><span>Large-array candidates</span><strong>{largeSolarCandidates}</strong></div>
+            {activeAnalysis === 'rooftop' && (
+              <div><span>Rooftop screened</span><strong>{pilotRooftopCompleted}/{coarseScreening.length}</strong></div>
+            )}
+            {activeAnalysis === 'solar' && <>
+              <div><span>Solar potential checked</span><strong>{pilotPotentialChecked}/{coarseScreening.length}</strong></div>
+              <div><span>Usable potential returned</span><strong>{pilotPotentialModeled}</strong></div>
+              <div><span>Unavailable</span><strong>{pilotUnavailable}</strong></div>
+            </>}
+            {activeAnalysis === 'solar-detection' && <>
+              <div><span>Installed-solar status checked</span><strong>{pilotDetectionCompleted}/{coarseScreening.length}</strong></div>
+              <div><span>Solar already installed</span><strong>{pilotInstalled}</strong></div>
+              <div><span>Large-array screen</span><strong>{largeSolarScreened}/{coarseScreening.length}</strong></div>
+              <div><span>Large-array candidates</span><strong>{largeSolarCandidates}</strong></div>
+            </>}
           </div>
           <p className="solar-potential-disclaimer">
             Sentinel-2 at approximately 10 m supports coarse rooftop screening, but cannot verify individual solar panels. “Solar is already installed” appears only after panels are visibly verified and saved.
@@ -1689,11 +1706,11 @@ function SatelliteModule({
               <strong>Open space</strong>
               <span>{openSpace?.label ?? 'Satellite-derived land cover'}</span>
             </div>
-            {openSpace && <b>{`${openSpace.total} areas ≥ ${openSpace.min_area_m2} m²`}</b>}
+            {openSpace && <b>{`${openSpace.total} candidate areas`}</b>}
           </header>
           {!openSpace && <EmptyState title="Loading open space..." text="Fetching detected open-space areas." />}
           {openSpace && openSpace.total === 0 && (
-            <EmptyState title="No open space found" text={`No non-built area of at least ${openSpace.min_area_m2} m² was detected.`} />
+            <EmptyState title="No open space found" text="No area passed the satellite or conservative mapped-clearance checks." />
           )}
           {openSpace?.items.map((item) => (
             <article className="rooftop-review__ai-card" key={item.id}>
@@ -1878,6 +1895,8 @@ function IntelligenceWorkspace({
   onStartStreetRange,
   onCancelStreetRange,
   solarPotentialSelected,
+  satelliteAnalysis,
+  onSatelliteAnalysisChange,
   onSolarPotentialChange,
   openSpace,
   onOpenSpaceChange,
@@ -2140,6 +2159,8 @@ function IntelligenceWorkspace({
           : (
             <SatelliteModule
               mapCallbacks={mapCallbacks}
+              satelliteAnalysis={satelliteAnalysis}
+              onSatelliteAnalysisChange={onSatelliteAnalysisChange}
               solarPotentialSelected={solarPotentialSelected}
               onSolarPotentialChange={onSolarPotentialChange}
               openSpace={openSpace}

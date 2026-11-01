@@ -801,6 +801,7 @@ function GoogleStudyAreaMap({
           ['Area', `${Math.round(item.area_m2).toLocaleString()} m²`],
           ['Land cover', item.land_cover_class.replaceAll('_', ' ')],
           ['Likely use', item.likely_use],
+          ['Four-direction clearance', `${item.direction_clearance_m.toFixed(1)} m each way`],
           ['Why', item.reason],
         ]
         rows.forEach(([label, value]) => {

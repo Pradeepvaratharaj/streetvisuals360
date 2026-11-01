@@ -1,5 +1,6 @@
 export type IntelligenceMapModule = 'urban' | 'property' | 'satellite'
 export type StudyAreaMapProvider = 'google' | 'maplibre'
+export type SatelliteAnalysis = '' | 'solar' | 'solar-detection' | 'rooftop' | 'open-space'
 
 export function mapProviderForModule(
   module: IntelligenceMapModule,

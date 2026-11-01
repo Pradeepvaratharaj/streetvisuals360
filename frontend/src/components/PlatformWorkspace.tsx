@@ -81,6 +81,7 @@ import {
   observationIsVisibleForModule,
   shouldShowUrbanInventory,
   type IntelligenceMapModule,
+  type SatelliteAnalysis,
 } from '../utils/mapObservationVisibility'
 import {
   buildingPanoramaKey,
@@ -229,6 +230,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [streetRangeResult, setStreetRangeResult] = useState<StreetRangeAnalysisResult | null>(null)
   const [streetRangeError, setStreetRangeError] = useState('')
   const [solarPotentialSelected, setSolarPotentialSelected] = useState(false)
+  const [satelliteAnalysis, setSatelliteAnalysis] = useState<SatelliteAnalysis>('')
   const [footprintOverlay, setFootprintOverlay] = useState<BuildingFootprintOverlay | null>(null)
   const [buildingUseFootprintOverlay, setBuildingUseFootprintOverlay] = useState<BuildingUseFootprintOverlay | null>(null)
   const [rooftopBuildings, setRooftopBuildings] = useState<RooftopBuilding[]>([])
@@ -437,7 +439,21 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
 
   const handlePrimaryModuleChange = useCallback((module: IntelligenceMapModule) => {
     setActiveIntelligenceModule(module)
-    if (module !== 'satellite') setSolarPotentialSelected(false)
+    if (module !== 'satellite') {
+      setSatelliteAnalysis('')
+      setSolarPotentialSelected(false)
+      setOpenSpaceVisible(false)
+      setSelectedRooftopBuildingId(null)
+      setHighlightedRooftopBuildingIds([])
+    }
+  }, [])
+
+  const handleSatelliteAnalysisChange = useCallback((analysis: SatelliteAnalysis) => {
+    setSatelliteAnalysis(analysis)
+    setSolarPotentialSelected(analysis === 'solar')
+    setOpenSpaceVisible(analysis === 'open-space')
+    setSelectedRooftopBuildingId(null)
+    setHighlightedRooftopBuildingIds([])
   }, [])
 
   const handleStartStreetRange = useCallback(() => {
@@ -1630,23 +1646,38 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           buildingObservations={activeIntelligenceModule === 'property'
             ? mapBuildingObservations
             : []}
-          solarPotentialVisible={solarPotentialSelected}
-          openSpaceAreas={openSpaceVisible ? openSpace?.items : undefined}
-          footprintOverlay={activeIntelligenceModule === 'satellite' ? footprintOverlay : null}
+          solarPotentialVisible={satelliteAnalysis === 'solar'}
+          openSpaceAreas={satelliteAnalysis === 'open-space' ? openSpace?.items : undefined}
+          footprintOverlay={activeIntelligenceModule === 'satellite'
+            && ['rooftop', 'solar-detection'].includes(satelliteAnalysis)
+            ? footprintOverlay
+            : null}
           buildingUseFootprintOverlay={buildingUseFootprintOverlay}
           buildingUseFilter={selectedBuildingCharacteristic === 'building-usage'
             ? 'residential'
             : selectedBuildingCharacteristic === 'commercial'
               ? 'commercial'
               : null}
-          selectedFootprintId={selectedRooftopBuildingId}
-          highlightedFootprintIds={highlightedRooftopBuildingIds}
-          onFootprintSelect={handleRooftopBuildingSelect}
-          rooftopSummaries={rooftopSummaries}
+          selectedFootprintId={['rooftop', 'solar-detection'].includes(satelliteAnalysis)
+            ? selectedRooftopBuildingId
+            : null}
+          highlightedFootprintIds={['rooftop', 'solar-detection'].includes(satelliteAnalysis)
+            ? highlightedRooftopBuildingIds
+            : []}
+          onFootprintSelect={['rooftop', 'solar-detection'].includes(satelliteAnalysis)
+            ? handleRooftopBuildingSelect
+            : undefined}
+          rooftopSummaries={['rooftop', 'solar-detection'].includes(satelliteAnalysis)
+            ? rooftopSummaries
+            : undefined}
           buildingUseSummaries={buildingUseSummaries}
-          screeningMarkers={screeningMarkers}
-          screenedFootprintIds={screenedFootprintIds}
-          solarPotentialBuildings={solarPotentialBuildings}
+          screeningMarkers={['rooftop', 'solar-detection'].includes(satelliteAnalysis)
+            ? screeningMarkers
+            : undefined}
+          screenedFootprintIds={['rooftop', 'solar-detection'].includes(satelliteAnalysis)
+            ? screenedFootprintIds
+            : undefined}
+          solarPotentialBuildings={satelliteAnalysis === 'solar' ? solarPotentialBuildings : []}
           buildingFloorColorMode={
             activeIntelligenceModule === 'property'
             && selectedBuildingCharacteristic === 'floors'
@@ -1775,6 +1806,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           onStartStreetRange={handleStartStreetRange}
           onCancelStreetRange={handleCancelStreetRange}
           solarPotentialSelected={solarPotentialSelected}
+          satelliteAnalysis={satelliteAnalysis}
+          onSatelliteAnalysisChange={handleSatelliteAnalysisChange}
           solarScan={solarScan}
           solarScanError={solarScanError}
           solarScanStarting={solarScanStarting}

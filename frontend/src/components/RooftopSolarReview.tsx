@@ -13,6 +13,7 @@ import {
 } from '../services/api'
 
 type Props = {
+  mode: 'rooftop' | 'solar-detection'
   buildings: RooftopBuilding[]
   statistics: RooftopStatistics | null
   state: 'idle' | 'loading' | 'ready' | 'error'
@@ -30,6 +31,7 @@ function percent(value: number, total: number): number {
 }
 
 export default function RooftopSolarReview({
+  mode,
   buildings,
   statistics,
   state,
@@ -71,9 +73,9 @@ export default function RooftopSolarReview({
   }
   const reviewedBuildings = useMemo(
     () => buildings.filter((building) => (
-      building.rooftop_observation || building.solar_observation
+      mode === 'rooftop' ? building.rooftop_observation : building.solar_observation
     )),
-    [buildings],
+    [buildings, mode],
   )
 
   const highlight = (predicate: (building: RooftopBuilding) => boolean) => {
@@ -152,16 +154,16 @@ export default function RooftopSolarReview({
   ]
 
   return (
-    <section className="rooftop-review" aria-label="Rooftop and Solar Intelligence">
+    <section className="rooftop-review" aria-label={mode === 'rooftop' ? 'Rooftop Intelligence' : 'Solar Detection'}>
       <header className="rooftop-review__heading">
         <div>
-          <strong>Human-reviewed visual observations</strong>
-          <span>Google satellite view is for on-screen human review only. No map pixels are extracted or sent to AI.</span>
+          <strong>{mode === 'rooftop' ? 'Rooftop observations' : 'Solar detection observations'}</strong>
+          <span>Only {mode === 'rooftop' ? 'rooftop' : 'installed-solar'} results are shown for this selection.</span>
         </div>
         <b>{reviewedBuildings.length.toLocaleString()} reviewed records</b>
       </header>
 
-      <div className="rooftop-review__section">
+      {mode === 'rooftop' && <div className="rooftop-review__section">
         <h3>Rooftop Intelligence</h3>
         <div className="rooftop-review__kpis">
           <div><span>Total mapped buildings</span><strong>{statistics.rooftop.total_mapped_buildings.toLocaleString()}</strong></div>
@@ -180,9 +182,9 @@ export default function RooftopSolarReview({
             </button>
           ))}
         </div>
-      </div>
+      </div>}
 
-      <div className="rooftop-review__section">
+      {mode === 'solar-detection' && <div className="rooftop-review__section">
         <h3>Solar Intelligence</h3>
         <div className="rooftop-review__kpis">
           <div><span>Reviewed for solar</span><strong>{statistics.solar.buildings_reviewed.toLocaleString()}</strong></div>
@@ -205,9 +207,9 @@ export default function RooftopSolarReview({
         <p className="rooftop-review__caution">
           “Not visible” means panels were not visually observable in the reviewed imagery. It does not prove that no solar installation exists.
         </p>
-      </div>
+      </div>}
 
-      {screening && screening.items.length > 0 && (
+      {mode === 'rooftop' && screening && screening.items.length > 0 && (
         <div className="rooftop-review__section rooftop-review__screening">
           <h3>AI-assisted coarse screening <small>({screening.total} buildings)</small></h3>
           <p className="rooftop-review__caution">
@@ -253,7 +255,9 @@ export default function RooftopSolarReview({
             type="button"
           >
             <span>{street.street_name}</span>
-            <small>{street.rooftops_reviewed} rooftop · {street.solar_visible} visible solar · {street.total_mapped_buildings} mapped</small>
+            <small>{mode === 'rooftop'
+              ? `${street.rooftops_reviewed} rooftop · ${street.total_mapped_buildings} mapped`
+              : `${street.solar_visible} visible solar · ${street.total_mapped_buildings} mapped`}</small>
           </button>
         ))}
       </div>
@@ -287,7 +291,7 @@ export default function RooftopSolarReview({
             <div><dt>Coordinates</dt><dd>{selectedBuilding.latitude.toFixed(6)}, {selectedBuilding.longitude.toFixed(6)}</dd></div>
             <div><dt>Original source ID</dt><dd>{selectedBuilding.source_identifier}</dd></div>
           </dl>
-          {selectedScreening && (
+          {mode === 'rooftop' && selectedScreening && (
             <div className="rooftop-review__ai-card" aria-label="AI-assisted coarse screening result">
               <strong>AI-assisted coarse screening · {selectedScreening.screening_id}</strong>
               <span>{selectedScreening.rooftop_analysis.status === 'coarse_screened'
@@ -303,21 +307,25 @@ export default function RooftopSolarReview({
             </div>
           )}
           <div className="rooftop-review__fields">
-            <label>Roof shape<select value={roofShape} onChange={(event) => setRoofShape(event.target.value as RooftopShape)}><option value="flat">Flat</option><option value="sloped">Sloped</option><option value="complex">Complex</option><option value="unknown">Unknown</option></select></label>
-            <label>Roof material<select value={roofMaterial} onChange={(event) => setRoofMaterial(event.target.value as RooftopMaterial)}><option value="concrete">Concrete</option><option value="metal">Metal</option><option value="tile">Tile</option><option value="other">Other</option><option value="unknown">Unknown</option></select></label>
-            <label>Roof review status<select value={roofStatus} onChange={(event) => setRoofStatus(event.target.value as SatelliteReviewStatus)}><option value="reviewed">Reviewed</option><option value="needs_review">Needs review</option><option value="draft">Draft</option></select></label>
-            <label>Solar panel status<select value={solarStatus} onChange={(event) => setSolarStatus(event.target.value as SolarObservationStatus)}><option value="visible">Solar is already installed</option><option value="not_visible">No panels visible in reviewed imagery</option><option value="uncertain">Uncertain</option><option value="not_analyzed">Not analyzed</option></select></label>
-            <label>Approx. visible panel count<input disabled={!['visible', 'uncertain'].includes(solarStatus)} min="0" onChange={(event) => setPanelCount(event.target.value)} type="number" value={panelCount} /></label>
-            <label>Approx. coverage (%)<input disabled={!['visible', 'uncertain'].includes(solarStatus)} max="100" min="0" onChange={(event) => setCoverage(event.target.value)} step="0.1" type="number" value={coverage} /></label>
-            <label>Solar review status<select value={reviewStatus} onChange={(event) => setReviewStatus(event.target.value as SatelliteReviewStatus)}><option value="reviewed">Reviewed</option><option value="needs_review">Needs review</option><option value="draft">Draft</option></select></label>
+            {mode === 'rooftop' ? <>
+              <label>Roof shape<select value={roofShape} onChange={(event) => setRoofShape(event.target.value as RooftopShape)}><option value="flat">Flat</option><option value="sloped">Sloped</option><option value="complex">Complex</option><option value="unknown">Unknown</option></select></label>
+              <label>Roof material<select value={roofMaterial} onChange={(event) => setRoofMaterial(event.target.value as RooftopMaterial)}><option value="concrete">Concrete</option><option value="metal">Metal</option><option value="tile">Tile</option><option value="other">Other</option><option value="unknown">Unknown</option></select></label>
+              <label>Roof review status<select value={roofStatus} onChange={(event) => setRoofStatus(event.target.value as SatelliteReviewStatus)}><option value="reviewed">Reviewed</option><option value="needs_review">Needs review</option><option value="draft">Draft</option></select></label>
+            </> : <>
+              <label>Solar panel status<select value={solarStatus} onChange={(event) => setSolarStatus(event.target.value as SolarObservationStatus)}><option value="visible">Solar is already installed</option><option value="not_visible">No panels visible in reviewed imagery</option><option value="uncertain">Uncertain</option><option value="not_analyzed">Not analyzed</option></select></label>
+              <label>Approx. visible panel count<input disabled={!['visible', 'uncertain'].includes(solarStatus)} min="0" onChange={(event) => setPanelCount(event.target.value)} type="number" value={panelCount} /></label>
+              <label>Approx. coverage (%)<input disabled={!['visible', 'uncertain'].includes(solarStatus)} max="100" min="0" onChange={(event) => setCoverage(event.target.value)} step="0.1" type="number" value={coverage} /></label>
+              <label>Solar review status<select value={reviewStatus} onChange={(event) => setReviewStatus(event.target.value as SatelliteReviewStatus)}><option value="reviewed">Reviewed</option><option value="needs_review">Needs review</option><option value="draft">Draft</option></select></label>
+            </>}
             <label>Confidence (0–1)<input max="1" min="0" onChange={(event) => setConfidence(event.target.value)} step="0.01" type="number" value={confidence} /></label>
             <label>Observation date<input onChange={(event) => setObservationDate(event.target.value)} type="date" value={observationDate} /></label>
-            <label>Imagery date (only if reliable)<input onChange={(event) => setImageryDate(event.target.value)} type="date" value={imageryDate} /></label>
+            {mode === 'solar-detection' && <label>Imagery date (only if reliable)<input onChange={(event) => setImageryDate(event.target.value)} type="date" value={imageryDate} /></label>}
             <label className="is-wide">Notes<textarea maxLength={2000} onChange={(event) => setNotes(event.target.value)} rows={3} value={notes} /></label>
           </div>
           <div className="rooftop-review__actions">
-            <button disabled={saving !== null} onClick={saveRoof} type="button">{saving === 'roof' ? 'Saving…' : 'Save rooftop review'}</button>
-            <button disabled={saving !== null} onClick={saveSolar} type="button">{saving === 'solar' ? 'Saving…' : 'Save solar observation'}</button>
+            {mode === 'rooftop'
+              ? <button disabled={saving !== null} onClick={saveRoof} type="button">{saving === 'roof' ? 'Saving…' : 'Save rooftop review'}</button>
+              : <button disabled={saving !== null} onClick={saveSolar} type="button">{saving === 'solar' ? 'Saving…' : 'Save solar observation'}</button>}
           </div>
           {message && <p role="status">{message}</p>}
         </div>

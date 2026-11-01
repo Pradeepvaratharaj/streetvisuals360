@@ -1130,6 +1130,10 @@ export type OpenSpaceItem = {
   data_source: string
   imagery_window: string
   geometry: { type: 'Polygon'; coordinates: number[][][] }
+  direction_clearance_m: number
+  direction_center: { type: 'Point'; coordinates: number[] }
+  direction_lines: { type: 'MultiLineString'; coordinates: number[][][] }
+  direction_outline: { type: 'Polygon'; coordinates: number[][][] }
   detected_at: string
 }
 
@@ -1137,6 +1141,12 @@ export type OpenSpaceResponse = {
   items: OpenSpaceItem[]
   total: number
   min_area_m2: number
+  fallback_min_area_m2: number
+  building_clearance_m: number
+  road_clearance_m: number
+  railway_clearance_m: number
+  min_direction_clearance_m: number
+  min_direction_gap_m: number
   label: string
   limitations: string
 }
