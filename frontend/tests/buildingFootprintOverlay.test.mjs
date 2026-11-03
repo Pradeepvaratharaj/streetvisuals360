@@ -19,6 +19,7 @@ const {
   FOOTPRINT_USE_STYLE,
   INITIAL_SATELLITE_FOOTPRINT_SOURCES,
   matchSolarPotential,
+  modeledRoofShapeFromSegments,
   rooftopSummaryRows,
   satelliteFootprintIsVisible,
 } = await import(
@@ -100,6 +101,49 @@ test('missing solar evidence remains not analyzed', () => {
   assert.deepEqual(
     rows.find(([label]) => label === 'Installed solar'),
     ['Installed solar', 'Not analyzed'],
+  )
+})
+
+test('Google Solar roof segments produce conservative modeled roof shapes', () => {
+  assert.deepEqual(modeledRoofShapeFromSegments([
+    { area_m2: 90, pitch_degrees: 3 },
+    { area_m2: 10, pitch_degrees: 12 },
+  ]), { shape: 'flat', weightedPitchDegrees: 3.9 })
+  assert.deepEqual(modeledRoofShapeFromSegments([
+    { area_m2: 80, pitch_degrees: 15 },
+    { area_m2: 20, pitch_degrees: 5 },
+  ]), { shape: 'sloped', weightedPitchDegrees: 13 })
+  assert.equal(modeledRoofShapeFromSegments([
+    { area_m2: 100, pitch_degrees: 8.5 },
+  ]), null)
+})
+
+test('human rooftop type takes precedence over a modeled Solar API type', () => {
+  const modeled = rooftopSummaryRows({
+    roofShape: null,
+    roofMaterial: null,
+    aiMaterialGuess: null,
+    solarStatus: null,
+    panelCount: null,
+    modeledRoofShape: 'sloped',
+    modeledRoofPitchDegrees: 13.5,
+  }, null, false, false)
+  assert.deepEqual(
+    modeled.find(([label]) => label === 'Rooftop type'),
+    ['Rooftop type', 'sloped (Google Solar API model; 13.5° area-weighted pitch)'],
+  )
+  const reviewed = rooftopSummaryRows({
+    roofShape: 'flat',
+    roofMaterial: null,
+    aiMaterialGuess: null,
+    solarStatus: null,
+    panelCount: null,
+    modeledRoofShape: 'sloped',
+    modeledRoofPitchDegrees: 13.5,
+  }, null, false, false)
+  assert.deepEqual(
+    reviewed.find(([label]) => label === 'Rooftop type'),
+    ['Rooftop type', 'flat (human-reviewed)'],
   )
 })
 

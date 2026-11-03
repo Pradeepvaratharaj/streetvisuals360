@@ -1108,6 +1108,13 @@ export type CoarseScreeningItem = {
     imagery_quality?: string
     roof_area_m2?: number
     roof_segment_count?: number
+    roof_segments?: Array<{
+      area_m2: number
+      pitch_degrees?: number
+      azimuth_degrees?: number
+      height_at_center_m?: number
+    }>
+    shared_google_building?: boolean
     estimated_monthly_bill_savings_min_inr?: number
     estimated_monthly_bill_savings_max_inr?: number
     tariff_min_inr_per_kwh?: number

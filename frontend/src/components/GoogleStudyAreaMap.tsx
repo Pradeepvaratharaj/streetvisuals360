@@ -40,6 +40,7 @@ import {
   googleMapTypeForModule,
   type IntelligenceMapModule,
 } from '../utils/mapObservationVisibility'
+import { formatAcres } from '../utils/areaUnits'
 import {
   buildingFloorMarkerColor,
   buildingPanoramaFloorCount,
@@ -153,6 +154,7 @@ export type GoogleStudyAreaMapProps = {
   screenedFootprintIds?: string[]
   solarPotentialVisible?: boolean
   openSpaceAreas?: OpenSpaceItem[]
+  onOpenSpaceSelect?: (openSpaceId: string) => void
   solarPotentialBuildings?: SolarPotentialMapBuilding[]
   streetRangeDrawing?: boolean
   streetRangeBusy?: boolean
@@ -227,12 +229,6 @@ function geometryCenter(coordinates: unknown): { lat: number; lng: number } | nu
   visit(coordinates)
   if (![north, south, east, west].every(Number.isFinite)) return null
   return { lat: (north + south) / 2, lng: (east + west) / 2 }
-}
-
-function outerRingOf(geometry: google.maps.Data.Geometry | null): Array<{ lat: number; lng: number }> | null {
-  if (!geometry || geometry.getType() !== 'Polygon') return null
-  const ring = (geometry as google.maps.Data.Polygon).getAt(0)
-  return ring.getArray().map((point) => ({ lat: point.lat(), lng: point.lng() }))
 }
 
 function formatVerifiedDistance(distanceM: number): string {
@@ -315,6 +311,7 @@ function GoogleStudyAreaMap({
   screeningMarkerMode = 'rooftop',
   solarPotentialVisible = false,
   openSpaceAreas,
+  onOpenSpaceSelect,
   solarPotentialBuildings = [],
   streetRangeDrawing = false,
   streetRangeBusy = false,
@@ -812,6 +809,7 @@ function GoogleStudyAreaMap({
     const map = mapRef.current
     if (!map || mapState !== 'ready' || activeModule !== 'satellite' || !openSpaceAreas?.length) return
     const infoWindow = new google.maps.InfoWindow()
+    let selectedPolygon: google.maps.Polygon | null = null
     const polygons = openSpaceAreas.map((item) => {
       const polygon = new google.maps.Polygon({
         map,
@@ -823,6 +821,22 @@ function GoogleStudyAreaMap({
         zIndex: 9,
       })
       polygon.addListener('click', (event: google.maps.PolyMouseEvent) => {
+        selectedPolygon?.setOptions({
+          fillColor: '#22c55e',
+          fillOpacity: 0.4,
+          strokeColor: '#15803d',
+          strokeWeight: 2,
+          zIndex: 9,
+        })
+        polygon.setOptions({
+          fillColor: '#16a34a',
+          fillOpacity: 0.62,
+          strokeColor: '#14532d',
+          strokeWeight: 3,
+          zIndex: 10,
+        })
+        selectedPolygon = polygon
+        onOpenSpaceSelect?.(item.id)
         const content = document.createElement('div')
         content.className = 'solar-potential-info-window building-footprint-popup'
         const title = document.createElement('strong')
@@ -830,6 +844,7 @@ function GoogleStudyAreaMap({
         const details = document.createElement('dl')
         const rows: Array<[string, string]> = [
           ['Area', `${Math.round(item.area_m2).toLocaleString()} m²`],
+          ['Area in acres', formatAcres(item.area_m2)],
           ['Land cover', item.land_cover_class.replaceAll('_', ' ')],
           ['Likely use', item.likely_use],
           ['Four-direction clearance', `${item.direction_clearance_m.toFixed(1)} m each way`],
@@ -858,7 +873,7 @@ function GoogleStudyAreaMap({
         polygon.setMap(null)
       })
     }
-  }, [activeModule, mapState, openSpaceAreas])
+  }, [activeModule, mapState, onOpenSpaceSelect, openSpaceAreas])
 
   useEffect(() => {
     const map = mapRef.current
@@ -875,20 +890,14 @@ function GoogleStudyAreaMap({
         title: solarDetectionMarker
           ? `${item.screening_id} — solar detection`
           : `${item.screening_id} — AI-assisted coarse screening`,
-        zIndex: solarDetectionMarker ? 20 : 30,
-        label: solarDetectionMarker ? undefined : {
-          text: item.screening_id.slice(-3),
-          color: '#ffffff',
-          fontSize: '10px',
-          fontWeight: '700',
-        },
+        zIndex: 20,
         icon: {
           path: google.maps.SymbolPath.CIRCLE,
-          fillColor: solarDetectionMarker ? '#0d9488' : '#a21caf',
-          fillOpacity: solarDetectionMarker ? 0.96 : 1,
+          fillColor: '#0d9488',
+          fillOpacity: 0.96,
           strokeColor: '#ffffff',
-          strokeWeight: solarDetectionMarker ? 1.5 : 2,
-          scale: solarDetectionMarker ? 4 : 12,
+          strokeWeight: 1.5,
+          scale: 4,
         },
       })
       marker.addListener('click', () => {
@@ -899,6 +908,7 @@ function GoogleStudyAreaMap({
           area_m2: item.footprint_area_m2,
         }, {
           rooftopEnabled: true,
+          analysisMode: screeningMarkerMode,
           rooftopSummary: rooftopSummaries?.[item.building_id],
           buildingUseSummary: buildingUseSummaries?.[item.building_id],
           solarPotential: matchSolarPotential(
@@ -961,13 +971,13 @@ function GoogleStudyAreaMap({
       const inHighlightedSet = highlighted.has(buildingId)
       if (activeModule === 'satellite' && screened.has(buildingId)) {
         return {
-          fillColor: '#d946ef',
-          fillOpacity: selected ? 0.8 : 0.62,
-          strokeColor: selected ? '#facc15' : '#a21caf',
-          strokeWeight: selected ? 5 : 3,
+          fillColor: '#16a34a',
+          fillOpacity: selected ? 0.72 : 0.26,
+          strokeColor: selected ? '#facc15' : '#16a34a',
+          strokeWeight: selected ? 4 : 1,
           visible: true,
           zIndex: selected ? 20 : 12,
-          clickable: true,
+          clickable: false,
         }
       }
       return {
@@ -977,13 +987,14 @@ function GoogleStudyAreaMap({
         strokeWeight: selected ? 4 : inHighlightedSet ? 2 : 1,
         visible: satelliteFootprintIsVisible(source, status, footprintSources),
         zIndex: selected ? 15 : source === 'open_buildings' ? 6 : 5,
-        clickable: true,
+        clickable: activeModule !== 'satellite',
       }
     })
     const infoWindow = buildingFootprintInfoWindowRef.current
       ?? new google.maps.InfoWindow()
     buildingFootprintInfoWindowRef.current = infoWindow
     dataLayer.addListener('click', (event: google.maps.Data.MouseEvent) => {
+      if (activeModule === 'satellite') return
       infoWindow.setContent(footprintInfoContent({
         use_class: event.feature.getProperty('use_class'),
         source: event.feature.getProperty('source'),
@@ -994,25 +1005,12 @@ function GoogleStudyAreaMap({
       }, (() => {
         const buildingId = `${String(event.feature.getProperty('source'))}:${String(event.feature.getProperty('footprint_id'))}`
         return {
-          rooftopEnabled: activeModule === 'satellite',
-          rooftopSummary: rooftopSummaries?.[buildingId],
-          solarPotential: matchSolarPotential(
-            solarPotentialBuildings,
-            outerRingOf(event.feature.getGeometry()),
-            event.latLng ? { lat: event.latLng.lat(), lng: event.latLng.lng() } : null,
-            buildingId,
-          ),
-          solarScanAvailable: solarPotentialBuildings.length > 0,
+          rooftopEnabled: false,
           buildingUseSummary: buildingUseSummaries?.[buildingId],
         }
       })()))
       if (event.latLng) infoWindow.setPosition(event.latLng)
       infoWindow.open(map)
-      if (activeModule === 'satellite') {
-        const source = String(event.feature.getProperty('source'))
-        const footprintId = String(event.feature.getProperty('footprint_id'))
-        onFootprintSelect?.(`${source}:${footprintId}`)
-      }
       if (event.latLng) map.panTo(event.latLng)
     })
     return () => {
@@ -1030,6 +1028,7 @@ function GoogleStudyAreaMap({
     mapState,
     onFootprintSelect,
     rooftopSummaries,
+    screeningMarkerMode,
     screenedFootprintIds,
     selectedFootprintId,
     solarPotentialBuildings,

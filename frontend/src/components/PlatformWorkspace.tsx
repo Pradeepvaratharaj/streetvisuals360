@@ -70,6 +70,7 @@ import {
 import type { IntelligenceMapCallbacks, MapFocusTarget } from '../types/intelligence'
 import {
   buildingUsePopupSummaries,
+  modeledRoofShapeFromSegments,
   type RooftopPopupSummary,
 } from '../utils/buildingFootprintOverlay'
 import {
@@ -278,6 +279,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   }, [activeIntelligenceModule, rooftopRefreshRevision])
   const [openSpace, setOpenSpace] = useState<OpenSpaceResponse | null>(null)
   const [openSpaceVisible, setOpenSpaceVisible] = useState(false)
+  const [selectedOpenSpaceId, setSelectedOpenSpaceId] = useState<string | null>(null)
   useEffect(() => {
     if (activeIntelligenceModule !== 'satellite' || !openSpaceVisible) return
     const controller = new AbortController()
@@ -319,6 +321,9 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       roofShape: null, roofMaterial: null, aiMaterialGuess: null, solarStatus: null, panelCount: null,
     })
     coarseScreening.forEach((item) => {
+      const modeledRoof = modeledRoofShapeFromSegments(
+        item.solar_potential.roof_segments ?? [],
+      )
       summaries[item.building_id] = {
         ...empty(),
         roofShape: item.rooftop_analysis.roof_shape,
@@ -326,6 +331,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
         solarStatus: item.solar_detection.status,
         panelCount: item.solar_detection.approximate_panel_count,
         aiMaterialGuess: item.material_guess,
+        modeledRoofShape: modeledRoof?.shape ?? null,
+        modeledRoofPitchDegrees: modeledRoof?.weightedPitchDegrees ?? null,
         aiSuitability: item.structural_suitability,
         aiEvidence: item.evidence,
         aiScreeningStatus: item.rooftop_analysis.status,
@@ -446,6 +453,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       setSatelliteAnalysis('')
       setSolarPotentialSelected(false)
       setOpenSpaceVisible(false)
+      setSelectedOpenSpaceId(null)
       setSelectedRooftopBuildingId(null)
       setHighlightedRooftopBuildingIds([])
     }
@@ -455,6 +463,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     setSatelliteAnalysis(analysis)
     setSolarPotentialSelected(analysis === 'solar')
     setOpenSpaceVisible(analysis === 'open-space')
+    setSelectedOpenSpaceId(null)
     setSelectedRooftopBuildingId(null)
     setHighlightedRooftopBuildingIds([])
   }, [])
@@ -1651,6 +1660,9 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
             : []}
           solarPotentialVisible={satelliteAnalysis === 'solar'}
           openSpaceAreas={satelliteAnalysis === 'open-space' ? openSpace?.items : undefined}
+          onOpenSpaceSelect={satelliteAnalysis === 'open-space'
+            ? setSelectedOpenSpaceId
+            : undefined}
           footprintOverlay={activeIntelligenceModule === 'satellite'
             && ['rooftop', 'solar-detection'].includes(satelliteAnalysis)
             ? footprintOverlay
@@ -1820,6 +1832,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           onSolarPotentialChange={handleSolarPotentialChange}
           openSpace={openSpace}
           onOpenSpaceChange={setOpenSpaceVisible}
+          selectedOpenSpaceId={selectedOpenSpaceId}
           coarseScreening={coarseScreening}
           rooftopBuildings={rooftopBuildings}
           rooftopStatistics={rooftopStatistics}

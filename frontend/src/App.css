@@ -5146,16 +5146,18 @@
 .rooftop-review { display: grid; gap: 11px; margin-bottom: 14px; }
 .rooftop-review__heading,
 .rooftop-review__form > header { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.rooftop-review__heading.is-left-aligned { align-items: center; justify-content: flex-start; padding: 7px 10px 2px; text-align: left; }
+.rooftop-review__heading.is-left-aligned > div { justify-items: start; width: 100%; }
 .rooftop-review__heading > div,
 .rooftop-review__form > header > div { display: grid; gap: 3px; }
-.rooftop-review__heading strong { color: #24534a; font-size: 0.68rem; }
+.rooftop-review__heading strong { color: #24534a; font-size: 0.68rem; letter-spacing: 0.035em; text-transform: uppercase; }
 .rooftop-review__heading span { color: #75847f; font-size: 0.51rem; line-height: 1.4; }
-.rooftop-review__heading b { color: #17705d; font-size: 0.6rem; white-space: nowrap; }
+.rooftop-review__heading b { color: #17705d; font-size: 0.6rem; text-transform: uppercase; white-space: nowrap; }
 .rooftop-review__section,
 .rooftop-review__streets,
 .rooftop-review__form,
 .rooftop-review__selector { border: 1px solid #dde7e2; border-radius: 10px; padding: 10px; background: #fff; }
-.rooftop-review h3 { margin: 0 0 8px; color: #315650; font-size: 0.64rem; }
+.rooftop-review h3 { margin: 0 0 8px; color: #315650; font-size: 0.64rem; letter-spacing: 0.035em; text-transform: uppercase; }
 .rooftop-review__kpis { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
 .rooftop-review__kpis > div { display: grid; gap: 2px; border-radius: 7px; padding: 7px; background: #f3f8f5; }
 .rooftop-review__kpis span { color: #74837e; font-size: 0.48rem; }

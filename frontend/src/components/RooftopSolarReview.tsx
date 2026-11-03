@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
-  fetchCoarseScreening,
   saveRooftopReview,
   saveSolarReview,
-  type CoarseScreeningResponse,
+  type CoarseScreeningItem,
   type RooftopBuilding,
   type RooftopMaterial,
   type RooftopShape,
@@ -11,6 +10,7 @@ import {
   type SatelliteReviewStatus,
   type SolarObservationStatus,
 } from '../services/api'
+import { modeledRoofShapeFromSegments } from '../utils/buildingFootprintOverlay'
 
 type Props = {
   mode: 'rooftop' | 'solar-detection'
@@ -18,6 +18,7 @@ type Props = {
   statistics: RooftopStatistics | null
   state: 'idle' | 'loading' | 'ready' | 'error'
   selectedBuilding: RooftopBuilding | null
+  screeningItems: CoarseScreeningItem[]
   onBuildingSelect: (buildingId: string) => void
   onBuildingsHighlight: (buildingIds: string[]) => void
   onReviewSaved: (building: RooftopBuilding) => void
@@ -36,6 +37,7 @@ export default function RooftopSolarReview({
   statistics,
   state,
   selectedBuilding,
+  screeningItems,
   onBuildingSelect,
   onBuildingsHighlight,
   onReviewSaved,
@@ -56,21 +58,26 @@ export default function RooftopSolarReview({
   const [imageryDate, setImageryDate] = useState(solar?.imagery_acquisition_date ?? '')
   const [saving, setSaving] = useState<'roof' | 'solar' | null>(null)
   const [message, setMessage] = useState('')
-  const [screening, setScreening] = useState<CoarseScreeningResponse | null>(null)
-
-  useEffect(() => {
-    const controller = new AbortController()
-    fetchCoarseScreening(controller.signal).then(setScreening).catch(() => setScreening(null))
-    return () => controller.abort()
-  }, [])
-
-  const selectedScreening = screening?.items.find(
+  const selectedScreening = screeningItems.find(
     (item) => item.building_id === selectedBuilding?.building_id,
   )
-  const selectScreened = (buildingId: string) => {
-    onBuildingsHighlight([buildingId])
-    onBuildingSelect(buildingId)
-  }
+  const modeledRoof = modeledRoofShapeFromSegments(
+    selectedScreening?.solar_potential.roof_segments ?? [],
+  )
+  const modeledRoofByBuilding = useMemo(() => new Map(screeningItems.map((item) => [
+    item.building_id,
+    modeledRoofShapeFromSegments(item.solar_potential.roof_segments ?? []),
+  ])), [screeningItems])
+  const modeledRoofCounts = useMemo(() => {
+    const counts = { flat: 0, sloped: 0, complex: 0, unknown: 0 }
+    modeledRoofByBuilding.forEach((result) => {
+      counts[result?.shape ?? 'unknown'] += 1
+    })
+    return counts
+  }, [modeledRoofByBuilding])
+  const aiAnalyzedBuildings = screeningItems.filter((item) => (
+    ['coarse_screened', 'human_reviewed'].includes(item.rooftop_analysis.status)
+  )).length
   const reviewedBuildings = useMemo(
     () => buildings.filter((building) => (
       mode === 'rooftop' ? building.rooftop_observation : building.solar_observation
@@ -141,10 +148,10 @@ export default function RooftopSolarReview({
   }
 
   const roofSegments: Array<[RooftopShape, string, number]> = [
-    ['flat', 'Flat', statistics.rooftop.flat],
-    ['sloped', 'Sloped', statistics.rooftop.sloped],
-    ['complex', 'Complex', statistics.rooftop.complex],
-    ['unknown', 'Unknown', statistics.rooftop.unknown],
+    ['flat', 'FLAT', modeledRoofCounts.flat],
+    ['sloped', 'SLOPED', modeledRoofCounts.sloped],
+    ['complex', 'COMPLEX', modeledRoofCounts.complex],
+    ['unknown', 'NOT DETERMINED', modeledRoofCounts.unknown],
   ]
   const solarSegments: Array<[SolarObservationStatus, string, number]> = [
     ['visible', 'Solar already installed', statistics.solar.visible],
@@ -155,30 +162,34 @@ export default function RooftopSolarReview({
 
   return (
     <section className="rooftop-review" aria-label={mode === 'rooftop' ? 'Rooftop Intelligence' : 'Solar Detection'}>
-      <header className="rooftop-review__heading">
+      <header className={`rooftop-review__heading${mode === 'rooftop' ? ' is-left-aligned' : ''}`}>
         <div>
-          <strong>{mode === 'rooftop' ? 'Rooftop observations' : 'Solar detection observations'}</strong>
-          <span>Only {mode === 'rooftop' ? 'rooftop' : 'installed-solar'} results are shown for this selection.</span>
+          <strong>{mode === 'rooftop' ? 'ROOFTOP OBSERVATIONS' : 'SOLAR DETECTION OBSERVATIONS'}</strong>
+          {mode === 'solar-detection' && (
+            <span>ONLY INSTALLED-SOLAR RESULTS ARE SHOWN FOR THIS SELECTION.</span>
+          )}
         </div>
-        <b>{reviewedBuildings.length.toLocaleString()} reviewed records</b>
+        {mode === 'solar-detection' && (
+          <b>{`${reviewedBuildings.length.toLocaleString()} REVIEWED RECORDS`}</b>
+        )}
       </header>
 
       {mode === 'rooftop' && <div className="rooftop-review__section">
-        <h3>Rooftop Intelligence</h3>
+        <h3>ROOFTOP INTELLIGENCE</h3>
         <div className="rooftop-review__kpis">
-          <div><span>Total mapped buildings</span><strong>{statistics.rooftop.total_mapped_buildings.toLocaleString()}</strong></div>
-          <div><span>Buildings reviewed</span><strong>{statistics.rooftop.buildings_reviewed.toLocaleString()}</strong></div>
-          <div><span>Flat rooftops</span><strong>{statistics.rooftop.flat.toLocaleString()}</strong></div>
-          <div><span>Sloped rooftops</span><strong>{statistics.rooftop.sloped.toLocaleString()}</strong></div>
-          <div><span>Complex rooftops</span><strong>{statistics.rooftop.complex.toLocaleString()}</strong></div>
-          <div><span>Unknown rooftop type</span><strong>{statistics.rooftop.unknown.toLocaleString()}</strong></div>
+          <div><span>TOTAL MAPPED BUILDINGS</span><strong>{screeningItems.length.toLocaleString()}</strong></div>
+          <div><span>AI-ANALYZED BUILDINGS</span><strong>{aiAnalyzedBuildings.toLocaleString()}</strong></div>
+          <div><span>MODELED FLAT ROOFTOPS</span><strong>{modeledRoofCounts.flat.toLocaleString()}</strong></div>
+          <div><span>MODELED SLOPED ROOFTOPS</span><strong>{modeledRoofCounts.sloped.toLocaleString()}</strong></div>
+          <div><span>MODELED COMPLEX ROOFTOPS</span><strong>{modeledRoofCounts.complex.toLocaleString()}</strong></div>
+          <div><span>NOT DETERMINED</span><strong>{modeledRoofCounts.unknown.toLocaleString()}</strong></div>
         </div>
         <div className="rooftop-review__chart" aria-label="Rooftop shape chart">
           {roofSegments.map(([key, label, count]) => (
             <button key={key} onClick={() => highlight(
-              (building) => building.rooftop_observation?.roof_shape === key,
+              (building) => (modeledRoofByBuilding.get(building.building_id)?.shape ?? 'unknown') === key,
             )} type="button">
-              <span>{label}</span><i><em style={{ width: `${percent(count, statistics.rooftop.buildings_reviewed)}%` }} /></i><b>{count}</b>
+              <span>{label}</span><i><em style={{ width: `${percent(count, screeningItems.length)}%` }} /></i><b>{count}</b>
             </button>
           ))}
         </div>
@@ -209,43 +220,7 @@ export default function RooftopSolarReview({
         </p>
       </div>}
 
-      {mode === 'rooftop' && screening && screening.items.length > 0 && (
-        <div className="rooftop-review__section rooftop-review__screening">
-          <h3>AI-assisted coarse screening <small>({screening.total} buildings)</small></h3>
-          <p className="rooftop-review__caution">
-            {screening.label} {screening.limitations} These are not human-reviewed observations.
-          </p>
-          <button
-            onClick={() => {
-              const ids = screening.items.map((item) => item.building_id)
-              onBuildingsHighlight(ids)
-              onBuildingSelect(ids[0])
-            }}
-            type="button"
-          >
-            Show all {screening.total} screened buildings on map
-          </button>
-          <div className="rooftop-review__streets">
-            {screening.items.map((item) => (
-              <button
-                aria-pressed={item.building_id === selectedBuilding?.building_id}
-                key={item.screening_id}
-                onClick={() => selectScreened(item.building_id)}
-                type="button"
-              >
-                <span>{item.screening_id} · {item.building_id}</span>
-                <small>{item.rooftop_analysis.status === 'extraction_failed'
-                  ? 'Earth Engine extraction failed · not inferred'
-                  : item.rooftop_analysis.status === 'inference_failed'
-                    ? 'AI inference failed · no result saved'
-                    : `${item.material_guess ?? 'material unknown'} · ${item.structural_suitability ?? 'unknown'} suitability`}</small>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      <div className="rooftop-review__streets">
+      {statistics.streets.length > 0 && <div className="rooftop-review__streets">
         <h3>Street-wise review register</h3>
         {statistics.streets.slice(0, 12).map((street) => (
           <button
@@ -260,7 +235,7 @@ export default function RooftopSolarReview({
               : `${street.solar_visible} visible solar · ${street.total_mapped_buildings} mapped`}</small>
           </button>
         ))}
-      </div>
+      </div>}
 
       <div className="rooftop-review__selector">
         <label>
@@ -299,6 +274,9 @@ export default function RooftopSolarReview({
                 : 'No rooftop inference result is available for this registered building.'}</span>
               <dl>
                 <div><dt>Material guess</dt><dd>{selectedScreening.material_guess ?? 'Undeterminable'}</dd></div>
+                <div><dt>Modeled roof type</dt><dd>{modeledRoof
+                  ? `${modeledRoof.shape} · ${modeledRoof.weightedPitchDegrees.toFixed(1)}° area-weighted pitch · Google Solar API`
+                  : 'Not available'}</dd></div>
                 <div><dt>Structural suitability</dt><dd>{selectedScreening.structural_suitability ?? 'Not available'}</dd></div>
                 <div><dt>Model note</dt><dd>{selectedScreening.evidence ?? '—'}</dd></div>
                 <div><dt>Analysed</dt><dd>{selectedScreening.analyzed_at ? new Date(selectedScreening.analyzed_at).toLocaleString() : 'Not completed'}</dd></div>

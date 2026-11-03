@@ -41,6 +41,8 @@ export type RooftopPopupSummary = {
   roofShape: string | null
   roofMaterial: string | null
   aiMaterialGuess: string | null
+  modeledRoofShape?: 'flat' | 'sloped' | 'complex' | null
+  modeledRoofPitchDegrees?: number | null
   solarStatus: 'visible' | 'not_visible' | 'uncertain' | 'not_analyzed' | 'coverage_unavailable' | null
   panelCount: number | null
   aiSuitability?: string | null
@@ -71,6 +73,41 @@ export function buildingUsePopupSummaries(
 }
 
 type LatLngPoint = { lat: number; lng: number }
+
+export function modeledRoofShapeFromSegments(
+  segments: Array<{ area_m2: number; pitch_degrees?: number }>,
+): { shape: 'flat' | 'sloped' | 'complex'; weightedPitchDegrees: number } | null {
+  const valid = segments.filter((segment) => (
+    Number.isFinite(segment.area_m2)
+    && segment.area_m2 > 0
+    && Number.isFinite(segment.pitch_degrees)
+    && segment.pitch_degrees! >= 0
+  ))
+  const totalArea = valid.reduce((total, segment) => total + segment.area_m2, 0)
+  if (totalArea <= 0) return null
+  const flatArea = valid.reduce(
+    (total, segment) => total + (segment.pitch_degrees! <= 7 ? segment.area_m2 : 0),
+    0,
+  )
+  const slopedArea = valid.reduce(
+    (total, segment) => total + (segment.pitch_degrees! >= 10 ? segment.area_m2 : 0),
+    0,
+  )
+  const weightedPitchDegrees = valid.reduce(
+    (total, segment) => total + segment.area_m2 * segment.pitch_degrees!,
+    0,
+  ) / totalArea
+  const flatShare = flatArea / totalArea
+  const slopedShare = slopedArea / totalArea
+  const shape = flatShare >= 0.7
+    ? 'flat'
+    : slopedShare >= 0.7
+      ? 'sloped'
+      : flatShare >= 0.2 && slopedShare >= 0.2
+        ? 'complex'
+        : null
+  return shape ? { shape, weightedPitchDegrees } : null
+}
 
 function pointInRing(point: LatLngPoint, ring: LatLngPoint[]): boolean {
   let inside = false
@@ -120,9 +157,13 @@ export function rooftopSummaryRows(
   summary: RooftopPopupSummary | undefined,
   solar?: SolarPotentialMapBuilding | null,
   solarScanAvailable = false,
+  includeSolarDetails = true,
 ): Array<[string, string]> {
   const humanType = summary?.roofShape && summary.roofShape !== 'unknown'
     ? `${summary.roofShape} (human-reviewed)`
+    : null
+  const modeledType = summary?.modeledRoofShape && summary.modeledRoofPitchDegrees != null
+    ? `${summary.modeledRoofShape} (Google Solar API model; ${summary.modeledRoofPitchDegrees.toFixed(1)}° area-weighted pitch)`
     : null
   const material = summary?.roofMaterial && summary.roofMaterial !== 'unknown'
     ? `${summary.roofMaterial} (human-reviewed)`
@@ -130,7 +171,7 @@ export function rooftopSummaryRows(
       ? `${summary.aiMaterialGuess} (AI guess, Sentinel-2 ~10 m, low confidence)`
       : null
   const rows: Array<[string, string]> = [
-    ['Rooftop type', humanType ?? 'Not determined – needs human review (10 m imagery cannot show roof shape)'],
+    ['Rooftop type', humanType ?? modeledType ?? 'Not determined – needs human review (10 m imagery cannot show roof shape)'],
     ['Roof material', material ?? 'Not determined – needs human review'],
   ]
   if (summary?.aiScreeningStatus === 'extraction_failed') {
@@ -138,6 +179,7 @@ export function rooftopSummaryRows(
   } else if (summary?.aiScreeningStatus === 'inference_failed') {
     rows.push(['Rooftop screening', 'AI inference failed; no rooftop result saved'])
   }
+  if (!includeSolarDetails) return rows
   rows.push(['Installed solar', summary?.solarStatus === 'visible'
     ? 'Solar is already installed (visible in reviewed imagery)'
     : summary?.solarStatus === 'not_visible'
@@ -201,6 +243,7 @@ export function footprintInfoContent(properties: {
   rooftopSummary?: RooftopPopupSummary
   solarPotential?: SolarPotentialMapBuilding | null
   solarScanAvailable?: boolean
+  analysisMode?: 'rooftop' | 'solar-detection'
   buildingUseSummary?: BuildingUsePopupSummary
 }): HTMLElement {
   const content = document.createElement('div')
@@ -248,7 +291,12 @@ export function footprintInfoContent(properties: {
       ['Building use', useClass && useClass !== 'unclassified'
         ? FOOTPRINT_USE_STYLE[useClass]?.label ?? 'Not available'
         : 'Not available'],
-      ...rooftopSummaryRows(popup.rooftopSummary, popup.solarPotential, popup.solarScanAvailable),
+      ...rooftopSummaryRows(
+        popup.rooftopSummary,
+        popup.solarPotential,
+        popup.solarScanAvailable,
+        popup.analysisMode !== 'rooftop',
+      ),
     ])
     return content
   }

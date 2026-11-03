@@ -550,7 +550,9 @@ def list_coarse_screening_results() -> dict[str, Any]:
                            AND l.step='NOVA_INFERENCE' LIMIT 1),
                        large_solar.classification, large_solar.confidence,
                        large_solar.evidence, large_solar.analyzed_at,
-                       potential.roof_area_m2, potential.roof_segment_count
+                       potential.roof_area_m2, potential.roof_segment_count,
+                       potential.roof_segments,
+                       COALESCE(pilot.details->>'reason', '')
                 FROM coarse_screening_manifest m
                 LEFT JOIN coarse_screening_results r USING (building_id)
                 LEFT JOIN rooftop_observations roof
@@ -569,7 +571,8 @@ def list_coarse_screening_results() -> dict[str, Any]:
                            observation.estimated_monthly_generation_kwh,
                            observation.imagery_quality,
                            observation.roof_area_m2,
-                           observation.roof_segment_count
+                           observation.roof_segment_count,
+                           observation.roof_segments
                     FROM solar_potential_observations observation
                     JOIN solar_potential_scans scan
                       ON scan.scan_id=observation.scan_id
@@ -645,6 +648,7 @@ def list_coarse_screening_results() -> dict[str, Any]:
                     "imagery_quality": row[15],
                     "roof_area_m2": row[35],
                     "roof_segment_count": row[36],
+                    "roof_segments": row[37] or [],
                     "estimated_monthly_bill_savings_min_inr": savings_range[0],
                     "estimated_monthly_bill_savings_max_inr": savings_range[1],
                     "tariff_min_inr_per_kwh": TN_DOMESTIC_TARIFF_MIN_INR_PER_KWH,
@@ -656,6 +660,7 @@ def list_coarse_screening_results() -> dict[str, Any]:
                     "status": solar_potential_status,
                     "checked_at": row[26].isoformat() if row[26] else None,
                     "expires_at": row[27].isoformat() if row[27] else None,
+                    "shared_google_building": row[38] == "duplicate_google_building",
                 }
             ),
             "solar_detection": {
