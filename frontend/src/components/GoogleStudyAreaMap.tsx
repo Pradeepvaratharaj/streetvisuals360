@@ -42,6 +42,10 @@ import {
 } from '../utils/mapObservationVisibility'
 import { formatAcres } from '../utils/areaUnits'
 import {
+  calculateScaledSolarEstimates,
+  createManualSolarCapacityRow,
+} from '../utils/solarPotentialCapacityInput'
+import {
   buildingFloorMarkerColor,
   buildingPanoramaFloorCount,
   buildingPanoramaKey,
@@ -722,8 +726,8 @@ function GoogleStudyAreaMap({
       const content = document.createElement('div')
       content.className = 'solar-potential-info-window'
       const heading = document.createElement('strong')
-      heading.textContent = 'Solar potential'
-      content.append(heading)
+      heading.className = 'solar-potential-info-window__heading'
+      heading.textContent = 'SOLAR POTENTIAL'
 
       const details = document.createElement('dl')
       const statusLabel = building.analysis_status === 'modeled'
@@ -733,19 +737,16 @@ function GoogleStudyAreaMap({
           : 'Examined — API error'
       const rows: Array<[string, string]> = [
         ['Building type', building.building_type.replaceAll('_', ' ')],
-        ['Analysis status', statusLabel],
-        ['Imagery quality', building.imagery_quality.replaceAll('_', ' ')],
       ]
       if (building.roof_area_m2 > 0) {
         rows.push(['Identified roof space', `${building.roof_area_m2.toLocaleString()} m²`])
       }
       if (building.estimated_capacity_kw != null) {
-        rows.push(['Estimated capacity', `${building.estimated_capacity_kw.toLocaleString()} kW`])
+        rows.push(['Maximum Estimated Capacity', `${building.estimated_capacity_kw.toLocaleString()} kW`])
       }
       if (building.estimated_monthly_generation_kwh != null) {
         rows.push(['Average monthly generation', `${building.estimated_monthly_generation_kwh.toLocaleString()} kWh/month`])
       }
-      if (building.panels_count != null) rows.push(['Solar panels modeled', String(building.panels_count)])
       if (building.estimated_monthly_bill_savings_min_inr != null
         && building.estimated_monthly_bill_savings_max_inr != null) {
         rows.push(['Indicative monthly bill offset',
@@ -756,20 +757,50 @@ function GoogleStudyAreaMap({
           `₹${building.tariff_min_inr_per_kwh}–₹${building.tariff_max_inr_per_kwh}/unit`])
       }
       if (building.tariff_reference) rows.push(['Tariff reference', building.tariff_reference])
+      const valueElements = new Map<string, HTMLElement>()
+      const rowElements = new Map<string, HTMLDivElement>()
       rows.forEach(([label, value]) => {
         const row = document.createElement('div')
         const term = document.createElement('dt')
         const description = document.createElement('dd')
         term.textContent = label
         description.textContent = value
+        valueElements.set(label, description)
+        rowElements.set(label, row)
         row.append(term, description)
         details.append(row)
       })
-      const disclaimer = document.createElement('p')
-      disclaimer.textContent = building.analysis_status === 'modeled'
-        ? 'Modeled rooftop potential. Bill offset is an indicative gross energy-value range; actual savings depend on tariff slab, subsidy, self-consumption and export credit.'
-        : 'This building was examined, but no usable modeled potential is available.'
-      content.append(details, disclaimer)
+      const maximumCapacityRow = rowElements.get('Maximum Estimated Capacity')
+      if (maximumCapacityRow && building.estimated_capacity_kw != null) {
+        maximumCapacityRow.after(createManualSolarCapacityRow(
+          building.estimated_capacity_kw,
+          (enteredCapacityKw) => {
+            const estimates = calculateScaledSolarEstimates(
+              enteredCapacityKw,
+              building.estimated_capacity_kw!,
+              building.estimated_monthly_generation_kwh,
+              building.estimated_monthly_bill_savings_min_inr,
+              building.estimated_monthly_bill_savings_max_inr,
+            )
+            const generationValue = valueElements.get('Average monthly generation')
+            if (generationValue && estimates.monthlyGenerationKwh != null) {
+              generationValue.textContent = `${estimates.monthlyGenerationKwh.toLocaleString(undefined, { maximumFractionDigits: 1 })} kWh/month`
+            }
+            const billOffsetValue = valueElements.get('Indicative monthly bill offset')
+            if (billOffsetValue
+              && estimates.monthlyBillOffsetMinInr != null
+              && estimates.monthlyBillOffsetMaxInr != null) {
+              billOffsetValue.textContent = `₹${estimates.monthlyBillOffsetMinInr.toLocaleString(undefined, { maximumFractionDigits: 2 })}–₹${estimates.monthlyBillOffsetMaxInr.toLocaleString(undefined, { maximumFractionDigits: 2 })}`
+            }
+          },
+        ))
+      }
+      content.append(details)
+      if (building.analysis_status !== 'modeled') {
+        const unavailableNotice = document.createElement('p')
+        unavailableNotice.textContent = 'This building was examined, but no usable modeled potential is available.'
+        content.append(unavailableNotice)
+      }
 
       const marker = new google.maps.Marker({
         map,
@@ -790,7 +821,7 @@ function GoogleStudyAreaMap({
           scale: 4,
         },
       })
-      const infoWindow = new google.maps.InfoWindow({ content })
+      const infoWindow = new google.maps.InfoWindow({ content, headerContent: heading })
       marker.addListener('click', () => {
         infoWindow.open({ anchor: marker, map })
         map.panTo(position)

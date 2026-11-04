@@ -5359,6 +5359,14 @@
   font: 13px/1.4 Arial, sans-serif;
 }
 
+.solar-potential-info-window__heading {
+  display: block;
+  margin: 0;
+  color: #245f55;
+  font: 800 13px/1.2 Arial, sans-serif;
+  letter-spacing: 0.03em;
+}
+
 .building-footprint-popup > header {
   border-bottom: 1px solid #dce8e3;
   padding: 0 2px 6px;
@@ -5426,6 +5434,43 @@
   font-weight: 700;
   line-height: 1.35;
   text-align: left;
+}
+
+.solar-potential-manual-capacity dd {
+  display: grid;
+  gap: 3px;
+}
+
+.solar-potential-manual-capacity input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid #b7cbc4;
+  border-radius: 5px;
+  padding: 5px 6px;
+  color: #244e46;
+  background: #fff;
+  font: inherit;
+  font-weight: 700;
+}
+
+.solar-potential-manual-capacity input:focus {
+  border-color: #16836f;
+  outline: 2px solid rgba(22, 131, 111, 0.16);
+}
+
+.solar-potential-manual-capacity input[aria-invalid='true'] {
+  border-color: #b42318;
+}
+
+.solar-potential-manual-capacity small {
+  color: #687b76;
+  font-size: 10px;
+  font-weight: 400;
+}
+
+.solar-potential-manual-capacity small.is-error {
+  color: #b42318;
 }
 
 .solar-potential-info-window p {
