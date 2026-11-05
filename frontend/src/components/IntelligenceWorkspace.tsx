@@ -1024,7 +1024,6 @@ function UrbanModule({
             >
               <span><VisualIcon kind={category.id} /></span>
               <strong>{category.label}</strong>
-              <small>{inventoryCounts[category.assetType]} observed</small>
             </button>
           )})}
         </div>
@@ -1449,7 +1448,6 @@ function SatelliteModule({
   mapCallbacks,
   satelliteAnalysis,
   onSatelliteAnalysisChange,
-  solarPotentialSelected,
   onSolarPotentialChange,
   openSpace,
   onOpenSpaceChange,
@@ -1483,46 +1481,6 @@ function SatelliteModule({
 >) {
   const activeAnalysis = satelliteAnalysis
   const selectedLabel = satelliteCategories.find((item) => item.id === activeAnalysis)?.label
-  const potentialBuildings = coarseScreening.flatMap((building) => {
-    const potential = building.solar_potential
-    if (potential.status !== 'modeled'
-      || building.latitude == null
-      || building.longitude == null
-      || potential.panels_modeled == null
-      || potential.estimated_capacity_kw == null
-      || potential.estimated_monthly_generation_kwh == null) return []
-    return [{
-      id: building.building_id,
-      latitude: building.latitude,
-      longitude: building.longitude,
-      building_type: 'unknown' as const,
-      panels_count: potential.panels_modeled,
-      estimated_capacity_kw: potential.estimated_capacity_kw,
-      estimated_monthly_generation_kwh: potential.estimated_monthly_generation_kwh,
-      imagery_quality: potential.imagery_quality ?? 'unknown',
-      solar_status: 'potential' as const,
-      roof_segment_count: potential.roof_segment_count ?? 0,
-      roof_area_m2: potential.roof_area_m2 ?? 0,
-      roof_segments: [],
-    }]
-  })
-  const totalCapacityKw = potentialBuildings.reduce(
-    (total, building) => total + building.estimated_capacity_kw,
-    0,
-  )
-  const totalMonthlyGeneration = potentialBuildings.reduce(
-    (total, building) => total + building.estimated_monthly_generation_kwh,
-    0,
-  )
-  const pilotPotentialChecked = coarseScreening.filter(
-    (building) => building.solar_potential.status !== 'not_analyzed',
-  ).length
-  const pilotPotentialModeled = coarseScreening.filter(
-    (building) => building.solar_potential.status === 'modeled',
-  ).length
-  const sharedGoogleBuildingCoverage = coarseScreening.filter(
-    (building) => building.solar_potential.shared_google_building === true,
-  ).length
   const pilotDetectionCompleted = coarseScreening.filter(
     (building) => building.solar_detection.status !== 'not_analyzed',
   ).length
@@ -1535,28 +1493,6 @@ function SatelliteModule({
   const largeSolarCandidates = coarseScreening.filter(
     (building) => building.large_solar_screening.status === 'large_array_candidate',
   ).length
-  const pilotUnavailable = coarseScreening.filter(
-    (building) => building.solar_potential.status === 'unavailable',
-  ).length
-  const solarScan: SolarPotentialScan = {
-    scan_id: 'satellite-pilot-25',
-    status: 'completed',
-    available_buildings: coarseScreening.length,
-    total_buildings: coarseScreening.length,
-    completed_buildings: pilotPotentialChecked,
-    potential_buildings: pilotPotentialModeled + sharedGoogleBuildingCoverage,
-    unavailable_buildings: pilotUnavailable,
-    failed_buildings: coarseScreening.filter(
-      (building) => building.solar_potential.status === 'api_error',
-    ).length,
-    failure_reasons: {},
-    error: null,
-    buildings: potentialBuildings,
-    attribution: 'Source: Google Solar API; pilot buildings from Google Open Buildings and OpenStreetMap.',
-  }
-  const solarScanError = ''
-  const solarScanStarting = false
-  const scanInProgress = false
   const pilotBuildingIds = new Set(coarseScreening.map((building) => building.building_id))
   const pilotRooftopBuildings = rooftopBuildings.filter(
     (building) => pilotBuildingIds.has(building.building_id),
@@ -1699,71 +1635,7 @@ function SatelliteModule({
             </article>
           )}
         </section>
-      ) : activeAnalysis === 'rooftop' ? null : solarPotentialSelected && activeAnalysis === 'solar' ? (
-        <section className="solar-potential-dashboard" aria-live="polite" aria-busy={Boolean(scanInProgress || solarScanStarting)}>
-          <header>
-            <div>
-              <strong>Study-area solar potential</strong>
-              <span>Building-level modeled rooftop estimates</span>
-            </div>
-            {solarScan?.status === 'completed' && (
-              <b>{`${solarScan.potential_buildings.toLocaleString()} buildings`}</b>
-            )}
-          </header>
-          {(solarScanStarting || solarScan?.status === 'queued') && (
-            <EmptyState title="Starting study-area scan..." text="Preparing OpenStreetMap building footprints before requesting Google Solar estimates." />
-          )}
-          {solarScan && ['loading_footprints', 'running'].includes(solarScan.status) && (
-            <div className="solar-potential-progress">
-              <span>
-                {solarScan.status === 'loading_footprints'
-                  ? 'Loading study-area building footprints'
-                  : `Estimating rooftops · ${solarScan.completed_buildings.toLocaleString()} of ${solarScan.total_buildings.toLocaleString()} processed${
-                    solarScan.available_buildings > solarScan.total_buildings
-                      ? ` (spatial sample of ${solarScan.available_buildings.toLocaleString()} footprints)`
-                      : ''
-                  }`}
-              </span>
-              <i>
-                <em style={{
-                  width: `${solarScan.total_buildings > 0
-                    ? (solarScan.completed_buildings / solarScan.total_buildings) * 100
-                    : 0}%`,
-                }} />
-              </i>
-            </div>
-          )}
-          {(solarScanError || solarScan?.status === 'failed') && (
-            <div className="solar-potential-error" role="alert">
-              <span>{solarScanError || solarScan?.error || 'The Solar Potential scan failed.'}</span>
-              <button
-                disabled={solarScanStarting}
-                onClick={() => onSolarPotentialChange(true)}
-                type="button"
-              >
-                Retry scan
-              </button>
-            </div>
-          )}
-          {solarScan?.status === 'completed' && (
-            <>
-              <div className="solar-potential-kpis">
-                <div><span>Buildings with solar potential</span><strong>{solarScan.potential_buildings.toLocaleString()}</strong></div>
-                <div><span>Total solar capacity</span><strong>{totalCapacityKw.toLocaleString(undefined, { maximumFractionDigits: 2 })} kW</strong></div>
-                <div><span>Estimated monthly generation</span><strong>{totalMonthlyGeneration.toLocaleString(undefined, { maximumFractionDigits: 1 })} kWh/month</strong></div>
-              </div>
-              {solarScan.potential_buildings === 0 && (
-                <EmptyState
-                  title={solarScan.total_buildings === 0
-                    ? 'No OSM building footprints were found in this study area.'
-                    : 'No buildings returned a usable solar-potential estimate.'}
-                  text="This scan does not verify whether solar panels are installed."
-                />
-              )}
-            </>
-          )}
-        </section>
-      ) : (
+      ) : ['rooftop', 'solar'].includes(activeAnalysis) ? null : (
         <EmptyState
           title={selectedLabel ? `${selectedLabel} is not connected yet.` : 'Select a satellite analysis layer.'}
           text="Solar Potential results appear as teal map markers when selected."
