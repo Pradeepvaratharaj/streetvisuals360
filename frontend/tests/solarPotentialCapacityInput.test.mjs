@@ -18,19 +18,19 @@ const { calculateScaledSolarEstimates } = await import(
 )
 
 test('manual capacity scales generation and bill offset proportionally', () => {
-  const result = calculateScaledSolarEstimates(3, 82, 11187.2, 55376.64, 135924.48)
-  assert.equal(result.monthlyGenerationKwh.toFixed(1), '409.3')
-  assert.equal(result.monthlyBillOffsetMinInr.toFixed(2), '2025.97')
-  assert.equal(result.monthlyBillOffsetMaxInr.toFixed(2), '4972.85')
+  const result = calculateScaledSolarEstimates(3, 82, 22374.4, 105159.68, 258424.32)
+  assert.equal(result.bimonthlyGenerationUnits.toFixed(1), '818.6')
+  assert.equal(result.bimonthlyBillOffsetMinInr.toFixed(2), '3847.31')
+  assert.equal(result.bimonthlyBillOffsetMaxInr.toFixed(2), '9454.55')
 })
 
 test('clearing manual capacity restores maximum estimates', () => {
   assert.deepEqual(
-    calculateScaledSolarEstimates(null, 82, 11187.2, 55376.64, 135924.48),
+    calculateScaledSolarEstimates(null, 82, 22374.4, 105159.68, 258424.32),
     {
-      monthlyGenerationKwh: 11187.2,
-      monthlyBillOffsetMinInr: 55376.64,
-      monthlyBillOffsetMaxInr: 135924.48,
+      bimonthlyGenerationUnits: 22374.4,
+      bimonthlyBillOffsetMinInr: 105159.68,
+      bimonthlyBillOffsetMaxInr: 258424.32,
     },
   )
 })

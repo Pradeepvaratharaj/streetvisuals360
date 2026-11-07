@@ -78,12 +78,6 @@ export default function RooftopSolarReview({
   const aiAnalyzedBuildings = screeningItems.filter((item) => (
     ['coarse_screened', 'human_reviewed'].includes(item.rooftop_analysis.status)
   )).length
-  const reviewedBuildings = useMemo(
-    () => buildings.filter((building) => (
-      mode === 'rooftop' ? building.rooftop_observation : building.solar_observation
-    )),
-    [buildings, mode],
-  )
 
   const highlight = (predicate: (building: RooftopBuilding) => boolean) => {
     const matches = buildings.filter(predicate)
@@ -161,17 +155,11 @@ export default function RooftopSolarReview({
   ]
 
   return (
-    <section className="rooftop-review" aria-label={mode === 'rooftop' ? 'Rooftop Intelligence' : 'Solar Detection'}>
-      <header className={`rooftop-review__heading${mode === 'rooftop' ? ' is-left-aligned' : ''}`}>
+    <section className={`rooftop-review rooftop-review--${mode}`} aria-label={mode === 'rooftop' ? 'Rooftop Intelligence' : 'Solar Detection'}>
+      <header className="rooftop-review__heading is-left-aligned">
         <div>
           <strong>{mode === 'rooftop' ? 'ROOFTOP OBSERVATIONS' : 'SOLAR DETECTION OBSERVATIONS'}</strong>
-          {mode === 'solar-detection' && (
-            <span>ONLY INSTALLED-SOLAR RESULTS ARE SHOWN FOR THIS SELECTION.</span>
-          )}
         </div>
-        {mode === 'solar-detection' && (
-          <b>{`${reviewedBuildings.length.toLocaleString()} REVIEWED RECORDS`}</b>
-        )}
       </header>
 
       {mode === 'rooftop' && <div className="rooftop-review__section">

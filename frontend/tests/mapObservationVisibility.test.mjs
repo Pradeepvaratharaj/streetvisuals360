@@ -17,6 +17,7 @@ const {
   googleMapTypeForModule,
   mapProviderForModule,
   observationIsVisibleForModule,
+  roadOverlaysVisibleForModule,
   shouldShowUrbanInventory,
 } = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`)
 
@@ -26,6 +27,12 @@ test('satellite intelligence exclusively uses the Google satellite basemap', () 
   assert.equal(googleMapTypeForModule('satellite'), 'satellite')
   assert.equal(googleMapTypeForModule('urban'), 'roadmap')
   assert.equal(googleMapTypeForModule('property'), 'roadmap')
+})
+
+test('satellite intelligence hides all road overlays', () => {
+  assert.equal(roadOverlaysVisibleForModule('satellite'), false)
+  assert.equal(roadOverlaysVisibleForModule('urban'), true)
+  assert.equal(roadOverlaysVisibleForModule('property'), true)
 })
 
 test('non-satellite modules preserve the officer preferred map provider', () => {

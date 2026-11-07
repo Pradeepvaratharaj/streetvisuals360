@@ -431,14 +431,15 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
         analysis_status: potential.status,
         panels_count: potential.panels_modeled ?? null,
         estimated_capacity_kw: potential.estimated_capacity_kw ?? null,
-        estimated_monthly_generation_kwh: potential.estimated_monthly_generation_kwh ?? null,
+        estimated_bimonthly_generation_units:
+          potential.estimated_bimonthly_generation_units ?? null,
         imagery_quality: potential.imagery_quality ?? 'unknown',
         roof_segment_count: potential.roof_segment_count ?? 0,
         roof_area_m2: potential.roof_area_m2 ?? 0,
-        estimated_monthly_bill_savings_min_inr:
-          potential.estimated_monthly_bill_savings_min_inr ?? null,
-        estimated_monthly_bill_savings_max_inr:
-          potential.estimated_monthly_bill_savings_max_inr ?? null,
+        estimated_bimonthly_bill_savings_min_inr:
+          potential.estimated_bimonthly_bill_savings_min_inr ?? null,
+        estimated_bimonthly_bill_savings_max_inr:
+          potential.estimated_bimonthly_bill_savings_max_inr ?? null,
         tariff_min_inr_per_kwh: potential.tariff_min_inr_per_kwh ?? null,
         tariff_max_inr_per_kwh: potential.tariff_max_inr_per_kwh ?? null,
         tariff_reference: potential.tariff_reference ?? null,

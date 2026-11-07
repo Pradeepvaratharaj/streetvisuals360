@@ -15,6 +15,12 @@ export function googleMapTypeForModule(
   return module === 'satellite' ? 'satellite' : 'roadmap'
 }
 
+export function roadOverlaysVisibleForModule(
+  module: IntelligenceMapModule,
+): boolean {
+  return module !== 'satellite'
+}
+
 export function shouldShowUrbanInventory(
   module: IntelligenceMapModule,
   hasSelectedAssetCategory: boolean,

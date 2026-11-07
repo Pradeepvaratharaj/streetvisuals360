@@ -294,7 +294,7 @@ const characteristicCategories: Array<{ id: VisualKind; label: string }> = [
 ]
 
 const satelliteCategories: Array<{ id: VisualKind; label: string; description: string }> = [
-  { id: 'solar', label: 'Solar Potential', description: 'Estimate rooftop solar capacity and average monthly generation across the study area.' },
+  { id: 'solar', label: 'Solar Potential', description: 'Estimate rooftop solar capacity and bi-monthly generation across the study area.' },
   { id: 'solar-detection', label: 'Solar Detection', description: 'Visible rooftop solar panels recorded through human review; AI results are labeled separately.' },
   { id: 'rooftop', label: 'Rooftop', description: 'Review rooftop areas and roof-related building context.' },
   { id: 'open-space', label: 'Open Space & Land Use', description: 'Visible open areas, vegetation and broad land-use observations.' },

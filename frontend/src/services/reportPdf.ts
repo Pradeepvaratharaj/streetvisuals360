@@ -458,8 +458,8 @@ export async function downloadStreetVisualsReport(
           (total, building) => total + building.estimated_capacity_kw,
           0,
         )
-        const totalGeneration = scan.buildings.reduce(
-          (total, building) => total + building.estimated_monthly_generation_kwh,
+        const totalBimonthlyGeneration = scan.buildings.reduce(
+          (total, building) => total + (building.estimated_monthly_generation_kwh * 2),
           0,
         )
         addMetricGrid([
@@ -468,7 +468,7 @@ export async function downloadStreetVisualsReport(
           ['Unavailable', scan.unavailable_buildings],
           ['Failed', scan.failed_buildings],
           ['Estimated Capacity', `${totalCapacity.toFixed(1)} kW`],
-          ['Monthly Generation', `${Math.round(totalGeneration)} kWh`],
+          ['Bi-monthly Generation', `${Math.round(totalBimonthlyGeneration)} units/2 months`],
         ])
         addBarSummary('Solar potential by building use', [
           ['Residential', scan.buildings.filter((building) => building.building_type === 'residential').length],

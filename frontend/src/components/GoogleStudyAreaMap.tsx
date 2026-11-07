@@ -38,6 +38,7 @@ import {
 import type { MapFocusTarget } from '../types/intelligence'
 import {
   googleMapTypeForModule,
+  roadOverlaysVisibleForModule,
   type IntelligenceMapModule,
 } from '../utils/mapObservationVisibility'
 import { formatAcres } from '../utils/areaUnits'
@@ -324,7 +325,6 @@ function GoogleStudyAreaMap({
 }: GoogleStudyAreaMapProps) {
   const mapContainer = useRef<HTMLDivElement>(null)
   const [mapContainerNode, setMapContainerNode] = useState<HTMLDivElement | null>(null)
-  const [satelliteMapType, setSatelliteMapType] = useState<'roadmap' | 'satellite' | 'hybrid'>('satellite')
   const [footprintSources, setFootprintSources] = useState<{
     open_buildings: boolean
     osm: boolean
@@ -744,19 +744,18 @@ function GoogleStudyAreaMap({
       if (building.estimated_capacity_kw != null) {
         rows.push(['Maximum Estimated Capacity', `${building.estimated_capacity_kw.toLocaleString()} kW`])
       }
-      if (building.estimated_monthly_generation_kwh != null) {
-        rows.push(['Average monthly generation', `${building.estimated_monthly_generation_kwh.toLocaleString()} kWh/month`])
+      if (building.estimated_bimonthly_generation_units != null) {
+        rows.push(['Estimated bi-monthly generation', `${building.estimated_bimonthly_generation_units.toLocaleString()} units/2 months`])
       }
-      if (building.estimated_monthly_bill_savings_min_inr != null
-        && building.estimated_monthly_bill_savings_max_inr != null) {
-        rows.push(['Indicative monthly bill offset',
-          `₹${building.estimated_monthly_bill_savings_min_inr.toLocaleString()}–₹${building.estimated_monthly_bill_savings_max_inr.toLocaleString()}`])
+      if (building.estimated_bimonthly_bill_savings_min_inr != null
+        && building.estimated_bimonthly_bill_savings_max_inr != null) {
+        rows.push(['Indicative bi-monthly bill offset',
+          `₹${building.estimated_bimonthly_bill_savings_min_inr.toLocaleString()}–₹${building.estimated_bimonthly_bill_savings_max_inr.toLocaleString()}`])
       }
       if (building.tariff_min_inr_per_kwh != null && building.tariff_max_inr_per_kwh != null) {
         rows.push(['Tamil Nadu tariff basis',
-          `₹${building.tariff_min_inr_per_kwh}–₹${building.tariff_max_inr_per_kwh}/unit`])
+          `₹${building.tariff_min_inr_per_kwh.toFixed(2)}–₹${building.tariff_max_inr_per_kwh.toFixed(2)}/unit`])
       }
-      if (building.tariff_reference) rows.push(['Tariff reference', building.tariff_reference])
       const valueElements = new Map<string, HTMLElement>()
       const rowElements = new Map<string, HTMLDivElement>()
       rows.forEach(([label, value]) => {
@@ -778,19 +777,19 @@ function GoogleStudyAreaMap({
             const estimates = calculateScaledSolarEstimates(
               enteredCapacityKw,
               building.estimated_capacity_kw!,
-              building.estimated_monthly_generation_kwh,
-              building.estimated_monthly_bill_savings_min_inr,
-              building.estimated_monthly_bill_savings_max_inr,
+              building.estimated_bimonthly_generation_units,
+              building.estimated_bimonthly_bill_savings_min_inr,
+              building.estimated_bimonthly_bill_savings_max_inr,
             )
-            const generationValue = valueElements.get('Average monthly generation')
-            if (generationValue && estimates.monthlyGenerationKwh != null) {
-              generationValue.textContent = `${estimates.monthlyGenerationKwh.toLocaleString(undefined, { maximumFractionDigits: 1 })} kWh/month`
+            const generationValue = valueElements.get('Estimated bi-monthly generation')
+            if (generationValue && estimates.bimonthlyGenerationUnits != null) {
+              generationValue.textContent = `${estimates.bimonthlyGenerationUnits.toLocaleString(undefined, { maximumFractionDigits: 1 })} units/2 months`
             }
-            const billOffsetValue = valueElements.get('Indicative monthly bill offset')
+            const billOffsetValue = valueElements.get('Indicative bi-monthly bill offset')
             if (billOffsetValue
-              && estimates.monthlyBillOffsetMinInr != null
-              && estimates.monthlyBillOffsetMaxInr != null) {
-              billOffsetValue.textContent = `₹${estimates.monthlyBillOffsetMinInr.toLocaleString(undefined, { maximumFractionDigits: 2 })}–₹${estimates.monthlyBillOffsetMaxInr.toLocaleString(undefined, { maximumFractionDigits: 2 })}`
+              && estimates.bimonthlyBillOffsetMinInr != null
+              && estimates.bimonthlyBillOffsetMaxInr != null) {
+              billOffsetValue.textContent = `₹${estimates.bimonthlyBillOffsetMinInr.toLocaleString(undefined, { maximumFractionDigits: 2 })}–₹${estimates.bimonthlyBillOffsetMaxInr.toLocaleString(undefined, { maximumFractionDigits: 2 })}`
             }
           },
         ))
@@ -1075,10 +1074,13 @@ function GoogleStudyAreaMap({
   }, [activeModule, buildingUseFilter])
 
   useEffect(() => {
+    const roadOverlaysVisible = roadOverlaysVisibleForModule(activeModule)
     boundaryLayerRef.current?.setMap(layers.studyArea ? mapRef.current : null)
     roadLayerRef.current?.revertStyle()
     roadLayerRef.current?.setStyle(roadStyle)
-    roadHitLayerRef.current?.setStyle(() => roadHitStyle(layers))
+    roadHitLayerRef.current?.setStyle(() => (
+      roadOverlaysVisible ? roadHitStyle(layers) : { visible: false }
+    ))
     verifiedCoverageLayerRef.current?.setStyle({
       strokeColor: '#000000',
       strokeOpacity: 0,
@@ -1087,19 +1089,20 @@ function GoogleStudyAreaMap({
       zIndex: 6,
     })
     streetViewCoverageLayerRef.current?.setMap(
-      layers.streetViewCoverage ? mapRef.current : null,
+      roadOverlaysVisible && layers.streetViewCoverage ? mapRef.current : null,
     )
     verifiedCoverageLayerRef.current?.setMap(
-      layers.streetViewCoverage ? mapRef.current : null,
+      roadOverlaysVisible && layers.streetViewCoverage ? mapRef.current : null,
     )
-  }, [layers, mapState])
+    resolvedStreetLayerRef.current?.setMap(
+      roadOverlaysVisible ? mapRef.current : null,
+    )
+  }, [activeModule, layers, mapState])
 
   useEffect(() => {
     if (mapState !== 'ready') return
-    mapRef.current?.setMapTypeId(
-      activeModule === 'satellite' ? satelliteMapType : googleMapTypeForModule(activeModule),
-    )
-  }, [activeModule, mapState, satelliteMapType])
+    mapRef.current?.setMapTypeId(googleMapTypeForModule(activeModule))
+  }, [activeModule, mapState])
 
   useEffect(() => {
     if (!mapContainerNode) return
@@ -1569,27 +1572,13 @@ function GoogleStudyAreaMap({
   }, [mapContainerNode])
 
   return (
-    <section className="map-preview" aria-label="Google map with official study area and OSM roads">
+    <section className="map-preview" aria-label={activeModule === 'satellite'
+      ? 'Google satellite map with official study area'
+      : 'Google map with official study area and OSM roads'}>
       <div className="map-toolbar">
-        <span>Study area and logical streets</span>
+        <span>{activeModule === 'satellite' ? 'Study area satellite view' : 'Study area and logical streets'}</span>
         <div className="map-toolbar__status">
           {toolbarActions}
-          {activeModule === 'satellite' && (
-            <label className="satellite-map-type-control">
-              Basemap
-              <select
-                aria-label="Satellite intelligence basemap"
-                onChange={(event) => setSatelliteMapType(
-                  event.target.value as 'roadmap' | 'satellite' | 'hybrid',
-                )}
-                value={satelliteMapType}
-              >
-                <option value="roadmap">Roadmap</option>
-                <option value="satellite">Satellite</option>
-                <option value="hybrid">Hybrid</option>
-              </select>
-            </label>
-          )}
           <span className="demo-pill">
             {activeModule === 'satellite' ? 'Google satellite view' : 'Google basemap'}
           </span>
@@ -1632,21 +1621,25 @@ function GoogleStudyAreaMap({
             />
             Study area
           </label>
-          <label>
-            <input
-              checked={layers.streetViewCoverage}
-              disabled={streetRangeDrawing}
-              onChange={(event) => setLayers((current) => ({
-                ...current,
-                streetViewCoverage: event.target.checked,
-              }))}
-              type="checkbox"
-            />
-            Street View coverage
-          </label>
-          <label className="is-disabled">
-            <input disabled type="checkbox" /> Parcels
-          </label>
+          {activeModule !== 'satellite' && (
+            <>
+              <label>
+                <input
+                  checked={layers.streetViewCoverage}
+                  disabled={streetRangeDrawing}
+                  onChange={(event) => setLayers((current) => ({
+                    ...current,
+                    streetViewCoverage: event.target.checked,
+                  }))}
+                  type="checkbox"
+                />
+                Street View coverage
+              </label>
+              <label className="is-disabled">
+                <input disabled type="checkbox" /> Parcels
+              </label>
+            </>
+          )}
           {activeModule === 'satellite' && (
             <>
               <label>
@@ -1718,7 +1711,7 @@ function GoogleStudyAreaMap({
           </div>
         )}
 
-        {mapState === 'ready' && roadState === 'error' && (
+        {activeModule !== 'satellite' && mapState === 'ready' && roadState === 'error' && (
           <div className="road-layer-notice" role="status">
             OSM analytical roads could not be loaded. The official boundary remains available.
           </div>
@@ -1733,7 +1726,7 @@ function GoogleStudyAreaMap({
           </div>
         )}
 
-        {mapState === 'ready' && selectedLogicalStreet && (
+        {activeModule !== 'satellite' && mapState === 'ready' && selectedLogicalStreet && (
           <div className="logical-street-info" aria-live="polite">
             <span>Street</span>
             <strong>{selectedLogicalStreet.displayName}</strong>

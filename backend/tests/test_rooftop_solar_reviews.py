@@ -175,11 +175,11 @@ class RooftopSolarReviewRouteTests(unittest.TestCase):
         ):
             self.assertNotIn(forbidden, sql)
 
-    def test_tamil_nadu_tariff_value_range_is_conservative_and_explicit(self):
-        minimum, maximum = service.solar_bill_value_range(100)
-        self.assertEqual(minimum, 495.0)
-        self.assertEqual(maximum, 1215.0)
-        self.assertIn("TNERC", service.TN_TARIFF_REFERENCE)
+    def test_bimonthly_tariff_value_range_is_explicit(self):
+        minimum, maximum = service.solar_bill_value_range(200)
+        self.assertEqual(minimum, 940.0)
+        self.assertEqual(maximum, 2310.0)
+        self.assertIn("User-specified", service.TN_TARIFF_REFERENCE)
 
 
 if __name__ == "__main__":

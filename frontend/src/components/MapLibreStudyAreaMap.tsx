@@ -529,21 +529,18 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
         if (properties?.estimated_capacity_kw != null) {
           rows.push(['Maximum Estimated Capacity', `${Number(properties.estimated_capacity_kw).toLocaleString()} kW`])
         }
-        if (properties?.estimated_monthly_generation_kwh != null) {
-          rows.push(['Average monthly generation', `${Number(properties.estimated_monthly_generation_kwh).toLocaleString()} kWh/month`])
+        if (properties?.estimated_bimonthly_generation_units != null) {
+          rows.push(['Estimated bi-monthly generation', `${Number(properties.estimated_bimonthly_generation_units).toLocaleString()} units/2 months`])
         }
-        if (properties?.estimated_monthly_bill_savings_min_inr != null
-          && properties?.estimated_monthly_bill_savings_max_inr != null) {
-          rows.push(['Indicative monthly bill offset',
-            `₹${Number(properties.estimated_monthly_bill_savings_min_inr).toLocaleString()}–₹${Number(properties.estimated_monthly_bill_savings_max_inr).toLocaleString()}`])
+        if (properties?.estimated_bimonthly_bill_savings_min_inr != null
+          && properties?.estimated_bimonthly_bill_savings_max_inr != null) {
+          rows.push(['Indicative bi-monthly bill offset',
+            `₹${Number(properties.estimated_bimonthly_bill_savings_min_inr).toLocaleString()}–₹${Number(properties.estimated_bimonthly_bill_savings_max_inr).toLocaleString()}`])
         }
         if (properties?.tariff_min_inr_per_kwh != null
           && properties?.tariff_max_inr_per_kwh != null) {
           rows.push(['Tamil Nadu tariff basis',
-            `₹${properties.tariff_min_inr_per_kwh}–₹${properties.tariff_max_inr_per_kwh}/unit`])
-        }
-        if (properties?.tariff_reference) {
-          rows.push(['Tariff reference', String(properties.tariff_reference)])
+            `₹${Number(properties.tariff_min_inr_per_kwh).toFixed(2)}–₹${Number(properties.tariff_max_inr_per_kwh).toFixed(2)}/unit`])
         }
         const valueElements = new Map<string, HTMLElement>()
         const rowElements = new Map<string, HTMLDivElement>()
@@ -567,25 +564,25 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
               const estimates = calculateScaledSolarEstimates(
                 enteredCapacityKw,
                 maximumCapacityKw,
-                properties?.estimated_monthly_generation_kwh == null
+                properties?.estimated_bimonthly_generation_units == null
                   ? null
-                  : Number(properties.estimated_monthly_generation_kwh),
-                properties?.estimated_monthly_bill_savings_min_inr == null
+                  : Number(properties.estimated_bimonthly_generation_units),
+                properties?.estimated_bimonthly_bill_savings_min_inr == null
                   ? null
-                  : Number(properties.estimated_monthly_bill_savings_min_inr),
-                properties?.estimated_monthly_bill_savings_max_inr == null
+                  : Number(properties.estimated_bimonthly_bill_savings_min_inr),
+                properties?.estimated_bimonthly_bill_savings_max_inr == null
                   ? null
-                  : Number(properties.estimated_monthly_bill_savings_max_inr),
+                  : Number(properties.estimated_bimonthly_bill_savings_max_inr),
               )
-              const generationValue = valueElements.get('Average monthly generation')
-              if (generationValue && estimates.monthlyGenerationKwh != null) {
-                generationValue.textContent = `${estimates.monthlyGenerationKwh.toLocaleString(undefined, { maximumFractionDigits: 1 })} kWh/month`
+              const generationValue = valueElements.get('Estimated bi-monthly generation')
+              if (generationValue && estimates.bimonthlyGenerationUnits != null) {
+                generationValue.textContent = `${estimates.bimonthlyGenerationUnits.toLocaleString(undefined, { maximumFractionDigits: 1 })} units/2 months`
               }
-              const billOffsetValue = valueElements.get('Indicative monthly bill offset')
+              const billOffsetValue = valueElements.get('Indicative bi-monthly bill offset')
               if (billOffsetValue
-                && estimates.monthlyBillOffsetMinInr != null
-                && estimates.monthlyBillOffsetMaxInr != null) {
-                billOffsetValue.textContent = `₹${estimates.monthlyBillOffsetMinInr.toLocaleString(undefined, { maximumFractionDigits: 2 })}–₹${estimates.monthlyBillOffsetMaxInr.toLocaleString(undefined, { maximumFractionDigits: 2 })}`
+                && estimates.bimonthlyBillOffsetMinInr != null
+                && estimates.bimonthlyBillOffsetMaxInr != null) {
+                billOffsetValue.textContent = `₹${estimates.bimonthlyBillOffsetMinInr.toLocaleString(undefined, { maximumFractionDigits: 2 })}–₹${estimates.bimonthlyBillOffsetMaxInr.toLocaleString(undefined, { maximumFractionDigits: 2 })}`
               }
             },
           ))
@@ -809,12 +806,12 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
         building_type: building.building_type,
         analysis_status: building.analysis_status,
         estimated_capacity_kw: building.estimated_capacity_kw,
-        estimated_monthly_generation_kwh: building.estimated_monthly_generation_kwh,
+        estimated_bimonthly_generation_units: building.estimated_bimonthly_generation_units,
         panels_count: building.panels_count,
         imagery_quality: building.imagery_quality,
         roof_area_m2: building.roof_area_m2,
-        estimated_monthly_bill_savings_min_inr: building.estimated_monthly_bill_savings_min_inr,
-        estimated_monthly_bill_savings_max_inr: building.estimated_monthly_bill_savings_max_inr,
+        estimated_bimonthly_bill_savings_min_inr: building.estimated_bimonthly_bill_savings_min_inr,
+        estimated_bimonthly_bill_savings_max_inr: building.estimated_bimonthly_bill_savings_max_inr,
         tariff_min_inr_per_kwh: building.tariff_min_inr_per_kwh,
         tariff_max_inr_per_kwh: building.tariff_max_inr_per_kwh,
         tariff_reference: building.tariff_reference,

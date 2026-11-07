@@ -200,18 +200,18 @@ export function rooftopSummaryRows(
   if (solar) {
     const hasModeledValues = solar.analysis_status === 'modeled'
       && solar.estimated_capacity_kw != null
-      && solar.estimated_monthly_generation_kwh != null
+      && solar.estimated_bimonthly_generation_units != null
       && solar.panels_count != null
     if (hasModeledValues) {
       rows.push(
         ['Solar potential', `${solar.estimated_capacity_kw!.toLocaleString()} kW modeled`],
-        ['Est. monthly generation', `${solar.estimated_monthly_generation_kwh!.toLocaleString()} kWh/month`],
+        ['Est. bi-monthly generation', `${solar.estimated_bimonthly_generation_units!.toLocaleString()} units/2 months`],
         ['Panels modeled', String(solar.panels_count)],
       )
-      if (solar.estimated_monthly_bill_savings_min_inr != null
-        && solar.estimated_monthly_bill_savings_max_inr != null) {
-        rows.push(['Indicative monthly bill offset',
-          `₹${solar.estimated_monthly_bill_savings_min_inr.toLocaleString()}–₹${solar.estimated_monthly_bill_savings_max_inr.toLocaleString()}`])
+      if (solar.estimated_bimonthly_bill_savings_min_inr != null
+        && solar.estimated_bimonthly_bill_savings_max_inr != null) {
+        rows.push(['Indicative bi-monthly bill offset',
+          `₹${solar.estimated_bimonthly_bill_savings_min_inr.toLocaleString()}–₹${solar.estimated_bimonthly_bill_savings_max_inr.toLocaleString()}`])
       }
     } else {
       rows.push(['Solar potential', solar.analysis_status === 'unavailable'

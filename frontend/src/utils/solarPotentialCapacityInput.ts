@@ -1,27 +1,27 @@
 export type ScaledSolarEstimates = {
-  monthlyGenerationKwh: number | null
-  monthlyBillOffsetMinInr: number | null
-  monthlyBillOffsetMaxInr: number | null
+  bimonthlyGenerationUnits: number | null
+  bimonthlyBillOffsetMinInr: number | null
+  bimonthlyBillOffsetMaxInr: number | null
 }
 
 export function calculateScaledSolarEstimates(
   enteredCapacityKw: number | null,
   maximumCapacityKw: number,
-  maximumMonthlyGenerationKwh: number | null,
-  maximumMonthlyBillOffsetMinInr: number | null,
-  maximumMonthlyBillOffsetMaxInr: number | null,
+  maximumBimonthlyGenerationUnits: number | null,
+  maximumBimonthlyBillOffsetMinInr: number | null,
+  maximumBimonthlyBillOffsetMaxInr: number | null,
 ): ScaledSolarEstimates {
   const ratio = enteredCapacityKw == null ? 1 : enteredCapacityKw / maximumCapacityKw
   return {
-    monthlyGenerationKwh: maximumMonthlyGenerationKwh == null
+    bimonthlyGenerationUnits: maximumBimonthlyGenerationUnits == null
       ? null
-      : maximumMonthlyGenerationKwh * ratio,
-    monthlyBillOffsetMinInr: maximumMonthlyBillOffsetMinInr == null
+      : maximumBimonthlyGenerationUnits * ratio,
+    bimonthlyBillOffsetMinInr: maximumBimonthlyBillOffsetMinInr == null
       ? null
-      : maximumMonthlyBillOffsetMinInr * ratio,
-    monthlyBillOffsetMaxInr: maximumMonthlyBillOffsetMaxInr == null
+      : maximumBimonthlyBillOffsetMinInr * ratio,
+    bimonthlyBillOffsetMaxInr: maximumBimonthlyBillOffsetMaxInr == null
       ? null
-      : maximumMonthlyBillOffsetMaxInr * ratio,
+      : maximumBimonthlyBillOffsetMaxInr * ratio,
   }
 }
 
