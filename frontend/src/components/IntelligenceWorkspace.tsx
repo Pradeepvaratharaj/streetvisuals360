@@ -1160,6 +1160,7 @@ function PropertyModule({
     panoramaKey: string | null
     page: number
   }>({ panoramaKey: null, page: 0 })
+  const [showOnlyDetectedCategories, setShowOnlyDetectedCategories] = useState(false)
   const observationsPerPage = 50
   const activePanoramaKey = streetRangeFiltered ? null : selectedPanoramaKey
   const streetRangeRecalculating = streetRangeFiltered && streetRangeBusy
@@ -1191,6 +1192,13 @@ function PropertyModule({
           matchesBuildingCharacteristic(observation, category.id)
         )).length,
   }))
+  const categoriesWithObservations = propertyCounts.filter(({ count }) => count > 0).length
+  const visiblePropertyCounts = showOnlyDetectedCategories
+    ? propertyCounts.filter(({ count }) => count > 0)
+    : propertyCounts
+  const selectedCategory = characteristicCategories.find(
+    (category) => category.id === selectedCharacteristic,
+  )
   const largestPropertyCount = Math.max(1, ...propertyCounts.map(({ count }) => count))
   const observationPageCount = Math.ceil(filteredObservations.length / observationsPerPage)
   const observationPage = observationPageState.panoramaKey === activePanoramaKey
@@ -1231,12 +1239,25 @@ function PropertyModule({
         <section className="building-review-dashboard" aria-label="Building review dashboard">
         <div className="building-review-panel">
         <div className="building-review-heading">
-          <h2>Building property analysis</h2>
+          <div>
+            <h2>Building property analysis</h2>
+            <p>Explore visible building uses and features from saved Street View observations.</p>
+          </div>
           {selectedCharacteristic && (
             <button onClick={() => selectCharacteristic(selectedCharacteristic)} type="button">
               Clear filter
             </button>
           )}
+        </div>
+        <div className="building-property-summary" aria-label="Building observation summary">
+          <div>
+            <strong>{observations.length.toLocaleString()}</strong>
+            <span>Saved building sightings</span>
+          </div>
+          <div>
+            <strong>{categoriesWithObservations} <small>of {propertyCounts.length}</small></strong>
+            <span>Categories with observations</span>
+          </div>
         </div>
         <BuildingAreaBatch onRunChange={onAreaRunChange} />
         {batchError && <p className="building-analysis-error" role="alert">{batchError}</p>}
@@ -1265,6 +1286,23 @@ function PropertyModule({
           </div>
         )}
         <section className="building-review-groups" aria-label="Building results by property">
+          <header>
+            <div>
+              <h3>Building use &amp; visible features</h3>
+              <p>
+                {selectedCategory
+                  ? `${selectedCategory.label} selected · ${characteristicObservations.length.toLocaleString()} matching sightings`
+                  : 'Select a category to filter sightings and highlight matching map results.'}
+              </p>
+            </div>
+            <button
+              aria-pressed={showOnlyDetectedCategories}
+              onClick={() => setShowOnlyDetectedCategories((current) => !current)}
+              type="button"
+            >
+              {showOnlyDetectedCategories ? 'Show all categories' : 'Show detected only'}
+            </button>
+          </header>
           {observationState === 'ready'
             && (areaRunId == null || areaObservationState === 'ready')
             && observations.length === 0 && (
@@ -1277,7 +1315,7 @@ function PropertyModule({
             </p>
           )}
           <div className="building-property-chart">
-            {propertyCounts.map((property) => {
+            {visiblePropertyCounts.map((property) => {
               const { count } = property
               return (
                 <button

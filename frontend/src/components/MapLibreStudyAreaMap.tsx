@@ -110,6 +110,7 @@ function formatVerifiedDistance(distanceM: number): string {
 function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
   const mapContainer = useRef<HTMLDivElement>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
+  const studyAreaBoundsRef = useRef<LngLatBounds | null>(null)
   const reloadRoadsRef = useRef<(() => Promise<void>) | null>(null)
   const roadsByIdRef = useRef(new Map<number, RoadFeature>())
   const corridorsRef = useRef<CorridorCollection['features']>([])
@@ -132,6 +133,12 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
   )
   const [rangeStartSelected, setRangeStartSelected] = useState(false)
   const [rangeEndpointNotice, setRangeEndpointNotice] = useState('')
+  const fitStudyArea = useCallback(() => {
+    const map = mapRef.current
+    const bounds = studyAreaBoundsRef.current
+    if (!map || !bounds || bounds.isEmpty()) return
+    map.fitBounds(bounds, { padding: 72, maxZoom: 14, duration: 350 })
+  }, [])
   const {
     onLogicalStreetChange,
     streetRangeDrawing,
@@ -391,7 +398,10 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
         setData('official-study-area', studyArea as GeoJSONSourceSpecification['data'])
         const bounds = new LngLatBounds()
         studyArea.features.forEach((feature) => extendBounds(bounds, feature.geometry.coordinates))
-        if (!bounds.isEmpty()) map.fitBounds(bounds, { padding: 52, maxZoom: 15, duration: 0 })
+        if (!bounds.isEmpty()) {
+          studyAreaBoundsRef.current = bounds
+          map.fitBounds(bounds, { padding: 72, maxZoom: 14, duration: 0 })
+        }
         setMetadata(studyArea.features[0].properties)
         setLoadState('ready')
         void loadRoadData()
@@ -852,7 +862,28 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
     <section className="map-preview" aria-label="MapLibre map with official study area and OSM roads">
       <div className="map-toolbar">
         <span>Study area and logical streets</span>
+        {loadState === 'ready' && metadata && (
+          <div className="study-area-summary">
+            <span>Official study boundary</span>
+            <strong>{metadata.townname} - Ward {metadata.ward_lgd_name}</strong>
+            <p>{metadata.zone}, {metadata.state}</p>
+            <small>Source: FarmwiseAI-provided study boundary</small>
+          </div>
+        )}
         <div className="map-toolbar__status">
+          <button
+            aria-label="Fit official study boundary in map"
+            className="fit-study-area-button"
+            disabled={loadState !== 'ready'}
+            onClick={fitStudyArea}
+            title="Fit the complete official study boundary in the map"
+            type="button"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M8 3H3v5M3 3l6 6m7-6h5v5m0-5-6 6M3 16v5h5m-5 0 6-6m10 1v5h-5m5 0-6-6" />
+            </svg>
+            <span>Fit boundary</span>
+          </button>
           {props.toolbarActions}
           <span className="demo-pill">MapLibre · OpenStreetMap</span>
         </div>
@@ -915,14 +946,6 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
         )}
         {loadState === 'ready' && roadState === 'empty' && (
           <div className="road-layer-notice" role="status">No roads are currently available inside the study area.</div>
-        )}
-        {loadState === 'ready' && metadata && (
-          <div className="study-area-summary">
-            <span>Official study boundary</span>
-            <strong>{metadata.townname} - Ward {metadata.ward_lgd_name}</strong>
-            <p>{metadata.zone}, {metadata.state}</p>
-            <small>Source: FarmwiseAI-provided study boundary</small>
-          </div>
         )}
         {loadState === 'ready' && selectedLogicalStreet && (
           <div className="logical-street-info" aria-live="polite">

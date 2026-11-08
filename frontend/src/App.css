@@ -1131,12 +1131,13 @@
 }
 
 .map-toolbar {
-  height: 54px;
-  padding: 0 17px;
+  min-height: 54px;
+  padding: 8px 17px;
   border-bottom: 1px solid #d1dbd4;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
+  gap: 12px;
   background: rgba(255, 255, 255, 0.82);
 }
 
@@ -1149,10 +1150,56 @@
 .map-toolbar__status {
   display: flex;
   align-items: center;
+  justify-self: end;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 10px;
   color: #5d706c;
   font-size: 0.68rem;
   font-weight: 600;
+}
+
+.fit-study-area-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  flex: 0 0 auto;
+  border: 1px solid #b9cec5;
+  border-radius: 999px;
+  padding: 0 11px;
+  color: #075d4b;
+  background: #fff;
+  font: inherit;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.fit-study-area-button:hover:not(:disabled) {
+  border-color: #075d4b;
+  background: #edf6f1;
+}
+
+.fit-study-area-button:focus-visible {
+  outline: 3px solid #d28a24;
+  outline-offset: 2px;
+}
+
+.fit-study-area-button:disabled {
+  color: #87958f;
+  cursor: not-allowed;
+}
+
+.fit-study-area-button svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.8;
 }
 
 .map-provider-selector {
@@ -1501,8 +1548,9 @@
 .map-model-control {
   position: absolute;
   z-index: 5;
-  top: 112px;
-  left: 52px;
+  top: 64px;
+  right: 12px;
+  left: auto;
   border: 1px solid rgba(204, 216, 209, 0.94);
   border-radius: 10px;
   padding: 8px 10px;
@@ -1604,22 +1652,27 @@
 }
 
 .study-area-summary {
-  right: 16px;
-  bottom: 54px;
+  position: relative;
+  top: auto;
+  right: auto;
+  bottom: auto;
   left: auto;
-  width: min(280px, calc(100% - 32px));
-  padding: 14px 16px;
+  justify-self: center;
+  width: min(320px, 100%);
+  margin: 0;
+  padding: 5px 10px;
 }
 
 .study-area-summary span,
 .study-area-summary small {
   display: block;
   color: #6b7b78;
-  font-size: 0.64rem;
+  font-size: 0.56rem;
+  line-height: 1.2;
 }
 
 .study-area-summary span {
-  margin-bottom: 5px;
+  margin-bottom: 2px;
   color: var(--green);
   font-weight: 700;
   letter-spacing: 0.06em;
@@ -1629,13 +1682,15 @@
 .study-area-summary strong {
   display: block;
   color: var(--navy);
-  font-size: 0.82rem;
+  font-size: 0.7rem;
+  line-height: 1.2;
 }
 
 .study-area-summary p {
-  margin: 4px 0 7px;
+  margin: 2px 0;
   color: #536763;
-  font-size: 0.71rem;
+  font-size: 0.62rem;
+  line-height: 1.2;
 }
 
 .logical-street-info {
@@ -4486,15 +4541,60 @@
 .building-review-heading {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: flex-start;
   justify-content: space-between;
   gap: 5px 12px;
+}
+
+.building-review-heading > div {
+  display: grid;
+  gap: 4px;
+}
+
+.building-review-heading p {
+  margin: 0;
+  color: #64736e;
+  font-size: 0.62rem;
+  line-height: 1.45;
 }
 
 .building-review-heading > span {
   color: #24463a;
   font-size: 0.59rem;
   line-height: 1.35;
+}
+
+.building-property-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.building-property-summary > div {
+  display: grid;
+  gap: 3px;
+  border: 1px solid #dfe9e3;
+  border-radius: 8px;
+  padding: 9px 11px;
+  background: #f7faf8;
+}
+
+.building-property-summary strong {
+  color: #176b52;
+  font-size: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.building-property-summary strong small {
+  color: #6b7b73;
+  font-size: 0.62rem;
+  font-weight: 600;
+}
+
+.building-property-summary span {
+  color: #586a61;
+  font-size: 0.59rem;
+  line-height: 1.3;
 }
 
 .building-review-status-chart {
@@ -4582,20 +4682,24 @@
 .building-review-groups > header {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.building-review-groups > header > div {
+  min-width: 0;
 }
 
 .building-review-groups h3 {
   margin: 0;
   color: #344c41;
-  font-size: 0.72rem;
+  font-size: 0.76rem;
 }
 
 .building-review-groups p {
   margin: 3px 0 0;
-  color: #74817b;
-  font-size: 0.56rem;
+  color: #64736e;
+  font-size: 0.6rem;
   line-height: 1.4;
 }
 
@@ -4612,20 +4716,26 @@
   cursor: pointer;
 }
 
+.building-review-groups > header > button[aria-pressed="true"] {
+  border-color: #176b52;
+  color: #fff;
+  background: #176b52;
+}
+
 .building-property-chart {
   display: grid;
-  gap: 6px;
+  gap: 4px;
 }
 
 .building-property-chart button {
   display: grid;
-  grid-template-columns: 20px minmax(80px, 125px) minmax(50px, 1fr) 50px;
+  grid-template-columns: 24px minmax(88px, 140px) minmax(50px, 1fr) 54px;
   align-items: center;
-  gap: 8px;
-  min-height: 32px;
+  gap: 9px;
+  min-height: 40px;
   border: 0;
-  border-radius: 4px;
-  padding: 4px 6px;
+  border-radius: 6px;
+  padding: 5px 8px;
   text-align: left;
   color: #385247;
   background: transparent;
@@ -4637,24 +4747,31 @@
   background: #edf5f0;
 }
 
+.building-property-chart button:focus-visible,
+.building-review-groups > header > button:focus-visible,
+.building-review-heading > button:focus-visible {
+  outline: 3px solid #d28a24;
+  outline-offset: 2px;
+}
+
 .building-property-chart button > span {
   display: grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 4px;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
   color: #176b52;
   background: #eaf3ed;
 }
 
 .building-property-chart button > span svg {
-  width: 13px;
-  height: 13px;
+  width: 15px;
+  height: 15px;
 }
 
 .building-property-chart button strong {
   overflow: hidden;
-  font-size: 0.57rem;
+  font-size: 0.65rem;
   line-height: 1.25;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -4662,7 +4779,7 @@
 
 .building-property-chart button > b {
   color: #24463a;
-  font-size: 0.64rem;
+  font-size: 0.7rem;
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
@@ -4670,7 +4787,7 @@
 .building-property-chart__track {
   display: block;
   overflow: hidden;
-  height: 8px;
+  height: 9px;
   border-radius: 99px;
   background: #e8eee9;
 }
@@ -4788,8 +4905,13 @@
 
 @media (max-width: 460px) {
   .building-property-chart button {
-    grid-template-columns: 20px minmax(80px, 0.7fr) minmax(50px, 1fr) 42px;
+    grid-template-columns: 24px minmax(80px, 0.7fr) minmax(50px, 1fr) 42px;
     gap: 6px;
+  }
+
+  .building-review-groups > header {
+    align-items: flex-start;
+    flex-direction: column;
   }
 }
 
@@ -5633,10 +5755,20 @@
   .workspace-intelligence:not(.intelligence-workspace) { padding: 20px 16px; }
   .map-preview { min-height: 690px; }
   .map-canvas { min-height: 635px; }
+  .map-toolbar {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    padding: 8px 10px;
+  }
+  .map-toolbar > span:first-child { display: none; }
+  .map-toolbar__status { width: 100%; justify-content: flex-end; gap: 5px; }
   .map-toolbar__status > span:first-child { display: none; }
   .map-toolbar .demo-pill { display: none; }
+  .study-area-summary { grid-row: 2; }
+  .fit-study-area-button { width: 34px; padding: 0; }
+  .fit-study-area-button span { display: none; }
   .map-layer-control { top: 12px; left: 12px; gap: 5px 9px; }
-  .map-model-control { top: 103px; left: 12px; }
+  .map-model-control { top: 64px; right: 12px; left: auto; }
   .study-area-legend {
     top: 178px;
     right: auto;
@@ -5647,11 +5779,21 @@
     padding: 7px 8px;
   }
   .study-area-legend small { display: none; }
-  .study-area-summary { display: none; }
   .map-streetview-window { right: 12px; bottom: 48px; left: 12px; width: auto; }
   .streetview-panorama { height: 170px; }
   .streetview-panel__heading small { display: none; }
   .road-detail-actions { grid-template-columns: 1fr; }
+}
+
+@media (min-width: 601px) and (max-width: 900px) {
+  .map-toolbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .study-area-summary {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
 }
 .asset-identity-review { padding: 12px; border: 1px solid #c8ded7; border-radius: 12px; margin-bottom: 12px; }
 .asset-identity-review summary { cursor: pointer; font-weight: 700; }

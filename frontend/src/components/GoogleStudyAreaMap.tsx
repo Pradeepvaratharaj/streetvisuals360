@@ -336,6 +336,7 @@ function GoogleStudyAreaMap({
     setMapContainerNode((current) => current === node ? current : node)
   }, [])
   const mapRef = useRef<google.maps.Map | null>(null)
+  const studyAreaBoundsRef = useRef<google.maps.LatLngBounds | null>(null)
   const streetViewCoverageLayerRef = useRef<google.maps.StreetViewCoverageLayer | null>(null)
   const boundaryLayerRef = useRef<google.maps.Data | null>(null)
   const roadLayerRef = useRef<google.maps.Data | null>(null)
@@ -382,6 +383,12 @@ function GoogleStudyAreaMap({
   )
   const [streetRangeStartSelected, setStreetRangeStartSelected] = useState(false)
   const [streetRangeEndpointNotice, setStreetRangeEndpointNotice] = useState('')
+  const fitStudyArea = useCallback(() => {
+    const map = mapRef.current
+    const bounds = studyAreaBoundsRef.current
+    if (!map || !bounds || bounds.isEmpty()) return
+    map.fitBounds(bounds, { top: 72, right: 72, bottom: 72, left: 72 })
+  }, [])
 
   useEffect(() => {
     onRoadSelectRef.current = onRoadSelect
@@ -1331,7 +1338,8 @@ function GoogleStudyAreaMap({
         studyArea.features.forEach((feature) => {
           extendBounds(bounds, feature.geometry.coordinates)
         })
-        map.fitBounds(bounds, 52)
+        studyAreaBoundsRef.current = bounds
+        map.fitBounds(bounds, { top: 72, right: 72, bottom: 72, left: 72 })
 
         const roadLayer = new google.maps.Data({ map })
         roadLayer.setStyle(roadStyle)
@@ -1577,7 +1585,28 @@ function GoogleStudyAreaMap({
       : 'Google map with official study area and OSM roads'}>
       <div className="map-toolbar">
         <span>{activeModule === 'satellite' ? 'Study area satellite view' : 'Study area and logical streets'}</span>
+        {mapState === 'ready' && metadata && (
+          <div className="study-area-summary">
+            <span>Official study boundary</span>
+            <strong>{metadata.townname} - Ward {metadata.ward_lgd_name}</strong>
+            <p>{metadata.zone}, {metadata.state}</p>
+            <small>Source: FarmwiseAI-provided study boundary</small>
+          </div>
+        )}
         <div className="map-toolbar__status">
+          <button
+            aria-label="Fit official study boundary in map"
+            className="fit-study-area-button"
+            disabled={mapState !== 'ready'}
+            onClick={fitStudyArea}
+            title="Fit the complete official study boundary in the map"
+            type="button"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M8 3H3v5M3 3l6 6m7-6h5v5m0-5-6 6M3 16v5h5m-5 0 6-6m10 1v5h-5m5 0-6-6" />
+            </svg>
+            <span>Fit boundary</span>
+          </button>
           {toolbarActions}
           <span className="demo-pill">
             {activeModule === 'satellite' ? 'Google satellite view' : 'Google basemap'}
@@ -1714,15 +1743,6 @@ function GoogleStudyAreaMap({
         {activeModule !== 'satellite' && mapState === 'ready' && roadState === 'error' && (
           <div className="road-layer-notice" role="status">
             OSM analytical roads could not be loaded. The official boundary remains available.
-          </div>
-        )}
-
-        {mapState === 'ready' && metadata && (
-          <div className="study-area-summary">
-            <span>Official study boundary</span>
-            <strong>{metadata.townname} - Ward {metadata.ward_lgd_name}</strong>
-            <p>{metadata.zone}, {metadata.state}</p>
-            <small>Source: FarmwiseAI-provided study boundary</small>
           </div>
         )}
 
