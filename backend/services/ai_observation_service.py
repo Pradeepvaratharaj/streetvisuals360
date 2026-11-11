@@ -25,6 +25,9 @@ SUPPORTED_URBAN_ASSET_TYPES = (
     "transformer",
     "dustbin",
     "street_board",
+    "tree",
+    "ac_condenser",
+    "government_building",
 )
 
 MIGRATION_PATH = (

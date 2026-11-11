@@ -1584,60 +1584,7 @@ function GoogleStudyAreaMap({
       ? 'Google satellite map with official study area'
       : 'Google map with official study area and OSM roads'}>
       <div className="map-toolbar">
-        <span>{activeModule === 'satellite' ? 'Study area satellite view' : 'Study area and logical streets'}</span>
-        {mapState === 'ready' && metadata && (
-          <div className="study-area-summary">
-            <span>Official study boundary</span>
-            <strong>{metadata.townname} - Ward {metadata.ward_lgd_name}</strong>
-            <p>{metadata.zone}, {metadata.state}</p>
-            <small>Source: FarmwiseAI-provided study boundary</small>
-          </div>
-        )}
-        <div className="map-toolbar__status">
-          <button
-            aria-label="Fit official study boundary in map"
-            className="fit-study-area-button"
-            disabled={mapState !== 'ready'}
-            onClick={fitStudyArea}
-            title="Fit the complete official study boundary in the map"
-            type="button"
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24">
-              <path d="M8 3H3v5M3 3l6 6m7-6h5v5m0-5-6 6M3 16v5h5m-5 0 6-6m10 1v5h-5m5 0-6-6" />
-            </svg>
-            <span>Fit boundary</span>
-          </button>
-          {toolbarActions}
-          <span className="demo-pill">
-            {activeModule === 'satellite' ? 'Google satellite view' : 'Google basemap'}
-          </span>
-        </div>
-      </div>
-      <div className="map-canvas google-map-canvas">
-        <div className="google-study-area-map" ref={setMapContainerRef} />
-        {streetRangeDrawing && (
-          <div className="street-range-map-notice" role="status">
-            <strong>{streetRangeStartSelected ? 'Choose the end point' : 'Choose the start point'}</strong>
-            <span>
-              Click two points. The red route follows connected Street View coverage roads; endpoints snap within 25 m. After analysis, drag A or B along coverage to recalculate.
-            </span>
-            <small>Counts use saved detections only; no new AI analysis will run.</small>
-          </div>
-        )}
-        {streetRangeEndpointNotice && !streetRangeBusy && (
-          <div className="street-range-map-notice" role="status">
-            <strong>Endpoint not moved</strong>
-            <span>{streetRangeEndpointNotice}</span>
-          </div>
-        )}
-        {streetRangeBusy && (
-          <div className="street-range-map-notice street-range-map-notice--busy" role="status">
-            <span className="map-loader" aria-hidden="true" />
-            <strong>Counting saved detections in this street segment…</strong>
-          </div>
-        )}
-
-        <div className="map-layer-control" aria-label="Map layers">
+        <div className="map-layer-control map-layer-control--toolbar" aria-label="Map layers">
           <strong>Layers</strong>
           <label>
             <input
@@ -1694,6 +1641,54 @@ function GoogleStudyAreaMap({
             </>
           )}
         </div>
+        {mapState === 'ready' && metadata && (
+          <div className="study-area-summary">
+            <span>Official study boundary</span>
+            <strong>{metadata.townname} - Ward {metadata.ward_lgd_name}</strong>
+            <p>{metadata.zone}, {metadata.state}</p>
+            <small>Source: FarmwiseAI-provided study boundary</small>
+          </div>
+        )}
+        <div className="map-toolbar__status">
+          <button
+            aria-label="Fit official study boundary in map"
+            className="fit-study-area-button"
+            disabled={mapState !== 'ready'}
+            onClick={fitStudyArea}
+            title="Fit the complete official study boundary in the map"
+            type="button"
+          >
+            <svg aria-hidden="true" viewBox="0 0 24 24">
+              <path d="M8 3H3v5M3 3l6 6m7-6h5v5m0-5-6 6M3 16v5h5m-5 0 6-6m10 1v5h-5m5 0-6-6" />
+            </svg>
+            <span>Fit boundary</span>
+          </button>
+          {toolbarActions}
+        </div>
+      </div>
+      <div className="map-canvas google-map-canvas">
+        <div className="google-study-area-map" ref={setMapContainerRef} />
+        {streetRangeDrawing && (
+          <div className="street-range-map-notice" role="status">
+            <strong>{streetRangeStartSelected ? 'Choose the end point' : 'Choose the start point'}</strong>
+            <span>
+              Click two points. The red route follows connected Street View coverage roads; endpoints snap within 25 m. After analysis, drag A or B along coverage to recalculate.
+            </span>
+            <small>Counts use saved detections only; no new AI analysis will run.</small>
+          </div>
+        )}
+        {streetRangeEndpointNotice && !streetRangeBusy && (
+          <div className="street-range-map-notice" role="status">
+            <strong>Endpoint not moved</strong>
+            <span>{streetRangeEndpointNotice}</span>
+          </div>
+        )}
+        {streetRangeBusy && (
+          <div className="street-range-map-notice street-range-map-notice--busy" role="status">
+            <span className="map-loader" aria-hidden="true" />
+            <strong>Counting saved detections in this street segment…</strong>
+          </div>
+        )}
 
         {activeModule === 'urban' && (
         <div className="map-model-control" aria-label="Detection model results">

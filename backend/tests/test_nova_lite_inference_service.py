@@ -36,6 +36,7 @@ def response(detections=None):
                                 "asset_type": "road_sign",
                                 "confidence": 0.96,
                                 "bbox_1000": {"x1": 100, "y1": 200, "x2": 400, "y2": 800},
+                                "evidence_text": "",
                             }],
                         },
                     },
@@ -142,6 +143,7 @@ class NovaLiteInferenceTests(unittest.TestCase):
             [
                 "road_sign", "electric_pole", "street_light", "dustbin",
                 "street_board", "transformer",
+                "tree", "ac_condenser", "government_building",
             ],
         )
 
@@ -150,6 +152,7 @@ class NovaLiteInferenceTests(unittest.TestCase):
             "asset_type": "transformer",
             "confidence": 0.91,
             "bbox_1000": {"x1": 100, "y1": 100, "x2": 400, "y2": 700},
+            "evidence_text": "",
         }]))
 
         detection = service.infer(image_bytes(), "image/jpeg")["detections"][0]
@@ -157,12 +160,78 @@ class NovaLiteInferenceTests(unittest.TestCase):
         self.assertEqual(detection["class_id"], 5)
         self.assertEqual(detection["model_class"], "transformer")
 
+    def test_detects_new_urban_classes_and_requires_government_signage(self):
+        service, client = self.service(response([
+            {
+                "asset_type": "tree",
+                "confidence": 0.91,
+                "bbox_1000": {"x1": 50, "y1": 100, "x2": 250, "y2": 900},
+                "evidence_text": "",
+            },
+            {
+                "asset_type": "ac_condenser",
+                "confidence": 0.92,
+                "bbox_1000": {"x1": 300, "y1": 200, "x2": 450, "y2": 500},
+                "evidence_text": "",
+            },
+            {
+                "asset_type": "government_building",
+                "confidence": 0.94,
+                "bbox_1000": {"x1": 500, "y1": 100, "x2": 950, "y2": 900},
+                "evidence_text": "அரசு",
+            },
+        ]))
+
+        result = service.infer(image_bytes(), "image/jpeg")
+
+        self.assertEqual(
+            [(item["class_id"], item["model_class"]) for item in result["detections"]],
+            [(6, "tree"), (7, "ac_condenser"), (8, "government_building")],
+        )
+        self.assertEqual(result["detections"][2]["evidence_text"], "அரசு")
+        prompt = client.converse.call_args.kwargs["messages"][0]["content"][0]["text"]
+        self.assertIn("Government", prompt)
+        self.assertIn("அரசு", prompt)
+
+    def test_ignores_government_building_without_explicit_signage(self):
+        service, _ = self.service(response([{
+            "asset_type": "government_building",
+            "confidence": 0.99,
+            "bbox_1000": {"x1": 100, "y1": 100, "x2": 900, "y2": 900},
+            "evidence_text": "",
+        }]))
+
+        self.assertEqual(service.infer(image_bytes(), "image/jpeg")["detections"], [])
+
+    def test_deduplicates_overlapping_same_class_detections(self):
+        service, _ = self.service(response([
+            {
+                "asset_type": "tree",
+                "confidence": 0.81,
+                "bbox_1000": {"x1": 100, "y1": 100, "x2": 500, "y2": 700},
+                "evidence_text": "",
+            },
+            {
+                "asset_type": "tree",
+                "confidence": 0.94,
+                "bbox_1000": {"x1": 110, "y1": 110, "x2": 490, "y2": 690},
+                "evidence_text": "",
+            },
+        ]))
+
+        detections = service.infer(image_bytes(), "image/jpeg")["detections"]
+
+        self.assertEqual(len(detections), 1)
+        self.assertEqual(detections[0]["confidence"], 0.94)
+
     def test_skips_low_confidence_and_applies_existing_dustbin_threshold(self):
         service, _ = self.service(response([
             {"asset_type": "road_sign", "confidence": 0.2,
-             "bbox_1000": {"x1": 0, "y1": 0, "x2": 100, "y2": 100}},
+             "bbox_1000": {"x1": 0, "y1": 0, "x2": 100, "y2": 100},
+             "evidence_text": ""},
             {"asset_type": "dustbin", "confidence": 0.9,
-             "bbox_1000": {"x1": 0, "y1": 0, "x2": 100, "y2": 100}},
+             "bbox_1000": {"x1": 0, "y1": 0, "x2": 100, "y2": 100},
+             "evidence_text": ""},
         ]))
         result = service.infer(image_bytes(), "image/jpeg", 0.25)
         self.assertEqual(result["detections"], [])
@@ -171,6 +240,7 @@ class NovaLiteInferenceTests(unittest.TestCase):
         unsupported, _ = self.service(response([{
             "asset_type": "vehicle", "confidence": 0.9,
             "bbox_1000": {"x1": 0, "y1": 0, "x2": 100, "y2": 100},
+            "evidence_text": "",
         }]))
         with self.assertRaisesRegex(UrbanAssetInferenceError, "unsupported asset class"):
             unsupported.infer(image_bytes(), "image/jpeg")
@@ -178,6 +248,7 @@ class NovaLiteInferenceTests(unittest.TestCase):
         invalid_box, _ = self.service(response([{
             "asset_type": "road_sign", "confidence": 0.9,
             "bbox_1000": {"x1": 300, "y1": 0, "x2": 100, "y2": 100},
+            "evidence_text": "",
         }]))
         with self.assertRaisesRegex(UrbanAssetInferenceError, "bounding box is empty"):
             invalid_box.infer(image_bytes(), "image/jpeg")

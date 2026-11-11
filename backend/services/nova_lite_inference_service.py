@@ -1,6 +1,8 @@
 import hashlib
 import io
+import logging
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -18,14 +20,18 @@ from services.urban_asset_inference_service import (
 NOVA_LITE_MODEL_NAME = "nova-lite-urban-assets"
 NOVA_LITE_PROVIDER = "amazon-bedrock"
 NOVA_LITE_MODEL_ID_DEFAULT = "apac.amazon.nova-lite-v1:0"
-NOVA_LITE_CONFIG_VERSION = "nova-lite-urban-assets-v2"
+NOVA_LITE_CONFIG_VERSION = "nova-lite-urban-assets-v3"
 NOVA_LITE_BUILDING_MODEL_NAME = "nova-lite-building-intelligence"
 NOVA_LITE_BUILDING_CONFIG_VERSION = "nova-lite-building-intelligence-v4"
 NOVA_LITE_BUILDING_MAX_OUTPUT_TOKENS = 3000
 NOVA_LITE_URBAN_CLASSES = {
     **EXPECTED_CLASSES,
     5: "transformer",
+    6: "tree",
+    7: "ac_condenser",
+    8: "government_building",
 }
+logger = logging.getLogger(__name__)
 _CLASS_IDS = {
     asset_type: class_id
     for class_id, asset_type in NOVA_LITE_URBAN_CLASSES.items()
@@ -127,7 +133,7 @@ class NovaLiteInferenceService:
                 "toolSpec": {
                     "name": "report_asset_detections",
                     "description": (
-                        "Return only clearly visible instances of the six allowed "
+                        "Return only clearly visible instances of the nine allowed "
                         "urban-asset classes and their image bounding boxes."
                     ),
                     "inputSchema": {
@@ -138,11 +144,13 @@ class NovaLiteInferenceService:
                             "properties": {
                                 "detections": {
                                     "type": "array",
+                                    "maxItems": 40,
                                     "items": {
                                         "type": "object",
                                         "additionalProperties": False,
                                         "required": [
-                                            "asset_type", "confidence", "bbox_1000"
+                                            "asset_type", "confidence", "bbox_1000",
+                                            "evidence_text",
                                         ],
                                         "properties": {
                                             "asset_type": {
@@ -164,6 +172,10 @@ class NovaLiteInferenceService:
                                                     "x2": coordinates,
                                                     "y2": coordinates,
                                                 },
+                                            },
+                                            "evidence_text": {
+                                                "type": "string",
+                                                "maxLength": 120,
                                             },
                                         },
                                     },
@@ -203,6 +215,7 @@ class NovaLiteInferenceService:
                                     "enum": [
                                         "all", "road_sign", "electric_pole",
                                         "street_light", "transformer", "dustbin", "street_board",
+                                        "tree", "ac_condenser", "government_building",
                                         "unknown",
                                     ],
                                 },
@@ -914,9 +927,18 @@ class NovaLiteInferenceService:
 
         prompt = (
             "Inspect this street image and detect only these exact asset_type values: "
-            "road_sign, electric_pole, street_light, transformer, dustbin, street_board. "
+            "road_sign, electric_pole, street_light, transformer, dustbin, street_board, "
+            "tree, ac_condenser, government_building. "
             "Do not return any other classes. Include each clearly visible instance "
             "once. Do not infer objects hidden or too unclear to identify. "
+            "A tree is an individual visible roadside tree, not a shrub. An "
+            "ac_condenser is an outdoor air-conditioner condensing unit visible "
+            "outside a building, not an indoor unit. Only classify a "
+            "government_building when its visible name board clearly contains the "
+            "word Government or the Tamil word அரசு; never infer government ownership "
+            "from the building's appearance. For government_building, evidence_text "
+            "must quote the visible matching word; use an empty string for other "
+            "classes. "
             "For each detection, give a confidence estimate from 0 to 1 and "
             "bbox_1000 as integer x1,y1,x2,y2 coordinates scaled from 0 to 1000, "
             "with (0,0) at the top-left. Tight boxes must enclose the visible asset. "
@@ -966,14 +988,25 @@ class NovaLiteInferenceService:
         detections = []
         for item in raw_detections:
             if not isinstance(item, dict) or set(item) != {
-                "asset_type", "confidence", "bbox_1000"
+                "asset_type", "confidence", "bbox_1000", "evidence_text"
             }:
                 raise UrbanAssetInferenceError("Nova Lite detection fields are invalid")
             asset_type = item["asset_type"]
             confidence = item["confidence"]
             box = item["bbox_1000"]
+            evidence_text = item["evidence_text"]
             if asset_type not in _CLASS_IDS:
                 raise UrbanAssetInferenceError("Nova Lite returned an unsupported asset class")
+            if not isinstance(evidence_text, str) or len(evidence_text) > 120:
+                raise UrbanAssetInferenceError("Nova Lite visual evidence is invalid")
+            if asset_type == "government_building" and not (
+                re.search(r"\bgovernment\b", evidence_text, re.IGNORECASE)
+                or "அரசு" in evidence_text
+            ):
+                logger.warning(
+                    "Ignoring government-building detection without matching name-board text"
+                )
+                continue
             if (isinstance(confidence, bool) or not isinstance(confidence, (float, int))
                     or not 0 <= confidence <= 1):
                 raise UrbanAssetInferenceError("Nova Lite confidence is invalid")
@@ -1001,6 +1034,7 @@ class NovaLiteInferenceService:
                 "class_id": _CLASS_IDS[asset_type],
                 "model_class": asset_type,
                 "confidence": round(confidence, 6),
+                "evidence_text": evidence_text,
                 "bbox_pixels": {
                     "x1": round(x1 * width / 1000, 3),
                     "y1": round(y1 * height / 1000, 3),
@@ -1010,6 +1044,7 @@ class NovaLiteInferenceService:
                 "bbox_normalized": bbox_normalized,
             })
 
+        detections = _deduplicate_asset_detections(detections)
         metadata = response.get("usage", {})
         return {
             "status": "success",
@@ -1038,6 +1073,31 @@ class NovaLiteInferenceService:
                 "inference": round((time.perf_counter() - started) * 1000, 3),
             },
         }
+
+
+def _deduplicate_asset_detections(detections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    unique: list[dict[str, Any]] = []
+    for detection in detections:
+        box = detection["bbox_normalized"]
+        duplicate_index = None
+        for index, existing in enumerate(unique):
+            if existing["model_class"] != detection["model_class"]:
+                continue
+            other = existing["bbox_normalized"]
+            intersection_width = max(0, min(box["x2"], other["x2"]) - max(box["x1"], other["x1"]))
+            intersection_height = max(0, min(box["y2"], other["y2"]) - max(box["y1"], other["y1"]))
+            intersection = intersection_width * intersection_height
+            area = (box["x2"] - box["x1"]) * (box["y2"] - box["y1"])
+            other_area = (other["x2"] - other["x1"]) * (other["y2"] - other["y1"])
+            union = area + other_area - intersection
+            if union > 0 and intersection / union >= 0.75:
+                duplicate_index = index
+                break
+        if duplicate_index is None:
+            unique.append(detection)
+        elif detection["confidence"] > unique[duplicate_index]["confidence"]:
+            unique[duplicate_index] = detection
+    return unique
 
 
 _service: NovaLiteInferenceService | None = None

@@ -23,6 +23,9 @@ SupportedUrbanAssetType = Literal[
     "transformer",
     "dustbin",
     "street_board",
+    "tree",
+    "ac_condenser",
+    "government_building",
 ]
 InventoryLocationRole = Literal["observation", "camera_observation"]
 
@@ -235,6 +238,9 @@ class UrbanAssetCategoryCounts(ContractModel):
     transformer: int = Field(ge=0)
     dustbin: int = Field(ge=0)
     street_board: int = Field(ge=0)
+    tree: int = Field(ge=0)
+    ac_condenser: int = Field(ge=0)
+    government_building: int = Field(ge=0)
 
 
 class UrbanAssetInventoryCountsResponse(ContractModel):

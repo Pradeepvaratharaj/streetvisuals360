@@ -465,6 +465,9 @@ export type UrbanAssetType =
   | 'transformer'
   | 'dustbin'
   | 'street_board'
+  | 'tree'
+  | 'ac_condenser'
+  | 'government_building'
 
 export type UrbanAssetModelProvider = 'ultralytics' | 'amazon-bedrock'
 export type UrbanAssetModelView = UrbanAssetModelProvider | 'all'

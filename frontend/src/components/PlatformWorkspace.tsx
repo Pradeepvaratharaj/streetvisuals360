@@ -145,6 +145,9 @@ const EMPTY_URBAN_ASSET_COUNTS: UrbanAssetCategoryCounts = {
   transformer: 0,
   dustbin: 0,
   street_board: 0,
+  tree: 0,
+  ac_condenser: 0,
+  government_building: 0,
 }
 
 const EMPTY_URBAN_ASSET_COUNTS_BY_MODEL: Record<
@@ -970,6 +973,9 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
               transformer: yoloCounts.counts.transformer + novaCounts.counts.transformer,
               dustbin: yoloCounts.counts.dustbin + novaCounts.counts.dustbin,
               street_board: yoloCounts.counts.street_board + novaCounts.counts.street_board,
+              tree: yoloCounts.counts.tree + novaCounts.counts.tree,
+              ac_condenser: yoloCounts.counts.ac_condenser + novaCounts.counts.ac_condenser,
+              government_building: yoloCounts.counts.government_building + novaCounts.counts.government_building,
             }
           : inventoryModelProvider === 'ultralytics'
             ? yoloCounts.counts

@@ -1501,6 +1501,15 @@
 
 .map-layer-control .is-disabled { opacity: 0.52; }
 
+.map-toolbar .map-layer-control--toolbar {
+  position: relative;
+  top: auto;
+  left: auto;
+  justify-self: start;
+  width: max-content;
+  max-width: 100%;
+}
+
 .street-range-map-notice {
   position: absolute;
   z-index: 6;

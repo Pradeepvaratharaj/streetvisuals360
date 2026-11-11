@@ -861,7 +861,18 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
   return (
     <section className="map-preview" aria-label="MapLibre map with official study area and OSM roads">
       <div className="map-toolbar">
-        <span>Study area and logical streets</span>
+        <div className="map-layer-control map-layer-control--toolbar" aria-label="Map layers">
+          <strong>Layers</strong>
+          <label>
+            <input checked={layers.studyArea} onChange={(event) => setLayers((current) => ({ ...current, studyArea: event.target.checked }))} type="checkbox" />
+            Study area
+          </label>
+          <label>
+            <input checked={layers.streetViewCoverage || streetRangeDrawing} disabled={streetRangeDrawing} onChange={(event) => setLayers((current) => ({ ...current, streetViewCoverage: event.target.checked }))} type="checkbox" />
+            Street View coverage
+          </label>
+          <label className="is-disabled"><input disabled type="checkbox" /> Parcels</label>
+        </div>
         {loadState === 'ready' && metadata && (
           <div className="study-area-summary">
             <span>Official study boundary</span>
@@ -907,18 +918,6 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
             <span className="map-loader" aria-hidden="true" /><strong>Counting saved detections in this street segment…</strong>
           </div>
         )}
-        <div className="map-layer-control" aria-label="Map layers">
-          <strong>Layers</strong>
-          <label>
-            <input checked={layers.studyArea} onChange={(event) => setLayers((current) => ({ ...current, studyArea: event.target.checked }))} type="checkbox" />
-            Study area
-          </label>
-          <label>
-            <input checked={layers.streetViewCoverage || streetRangeDrawing} disabled={streetRangeDrawing} onChange={(event) => setLayers((current) => ({ ...current, streetViewCoverage: event.target.checked }))} type="checkbox" />
-            Street View coverage
-          </label>
-          <label className="is-disabled"><input disabled type="checkbox" /> Parcels</label>
-        </div>
         {props.activeModule !== 'property' && (
           <div className="map-model-control" aria-label="Detection model results">
             <strong>Inventory model</strong>

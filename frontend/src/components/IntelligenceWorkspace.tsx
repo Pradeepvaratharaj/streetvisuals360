@@ -200,6 +200,9 @@ const assetCategories: Array<{ id: VisualKind; label: string; assetType: UrbanAs
   { id: 'transformer', label: 'Transformer', assetType: 'transformer' },
   { id: 'dustbin', label: 'Dustbin', assetType: 'dustbin' },
   { id: 'signboard', label: 'Street & Name Board', assetType: 'street_board' },
+  { id: 'trees', label: 'Trees', assetType: 'tree' },
+  { id: 'air-conditioner', label: 'AC Condensing Unit', assetType: 'ac_condenser' },
+  { id: 'government-building', label: 'Government Building', assetType: 'government_building' },
 ]
 
 const streetAssetCategories: Array<{
@@ -213,6 +216,9 @@ const streetAssetCategories: Array<{
   { id: 'transformer', label: 'Transformer', assetType: 'transformer' },
   { id: 'dustbin', label: 'Dustbin', assetType: 'dustbin' },
   { id: 'signboard', label: 'Street & Name Board', assetType: 'street_board' },
+  { id: 'trees', label: 'Trees', assetType: 'tree' },
+  { id: 'air-conditioner', label: 'AC Condensing Unit', assetType: 'ac_condenser' },
+  { id: 'government-building', label: 'Government Building', assetType: 'government_building' },
 ]
 
 const urbanAnalysisCategories: Array<{
@@ -304,6 +310,8 @@ function VisualIcon({ kind }: { kind: VisualKind }) {
   const assetKinds: Partial<Record<VisualKind, UrbanAssetType>> = {
     'traffic-signal': 'road_sign', 'electric-pole': 'electric_pole',
     streetlight: 'street_light', dustbin: 'dustbin', signboard: 'street_board',
+    trees: 'tree', 'air-conditioner': 'ac_condenser',
+    'government-building': 'government_building',
   }
   const assetType = assetKinds[kind]
   if (assetType) return <svg viewBox="0 0 48 48" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" dangerouslySetInnerHTML={{ __html: assetSymbolDrawing[assetType] }} />

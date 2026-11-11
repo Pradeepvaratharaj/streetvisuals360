@@ -45,6 +45,9 @@ const URBAN_ASSET_TYPES: Array<{ type: UrbanAssetType; label: string }> = [
   { type: 'transformer', label: 'Transformers' },
   { type: 'dustbin', label: 'Dustbins' },
   { type: 'street_board', label: 'Street & Name Boards' },
+  { type: 'tree', label: 'Trees' },
+  { type: 'ac_condenser', label: 'AC Condensing Units' },
+  { type: 'government_building', label: 'Government Buildings' },
 ]
 
 function loadImageDataUrl(source: string): Promise<string> {

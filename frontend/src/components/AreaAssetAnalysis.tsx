@@ -2,7 +2,17 @@ import { useEffect, useState } from 'react'
 import { controlAreaAnalysis, fetchAreaAnalysis, previewAreaAnalysis, startAreaAnalysis, type AreaPlan, type AreaProgress } from '../services/api'
 import AssetIdentityReview from './AssetIdentityReview'
 
-const categories = ['road_sign', 'electric_pole', 'street_light', 'dustbin', 'street_board'] as const
+const categories = [
+  'road_sign',
+  'electric_pole',
+  'street_light',
+  'transformer',
+  'dustbin',
+  'street_board',
+  'tree',
+  'ac_condenser',
+  'government_building',
+] as const
 export default function AreaAssetAnalysis({ onEvidence, onReviewed, onScope }: {
   onEvidence: (id: number) => void; onReviewed: () => void
   onScope: (scope: { streetId: string | null; label: string } | null) => void

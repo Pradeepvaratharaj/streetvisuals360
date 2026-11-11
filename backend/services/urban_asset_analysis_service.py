@@ -958,6 +958,8 @@ def ingest_completed_analysis_job(
                         "intelligence_type": claim.intelligence_type,
                         "location_role": "camera_observation",
                     }
+                    if not is_building_result and detection.get("evidence_text"):
+                        observation_metadata["visual_evidence"] = detection["evidence_text"]
                     cursor.execute(
                         """
                         INSERT INTO ai_observations (
