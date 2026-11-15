@@ -30,6 +30,7 @@ from services.imagery_quota_service import (
     register_authorization_quota,
     release_retrieval,
     reserve_image_request,
+    ImageryPhysicalDuplicateError,
 )
 from services.study_area_service import STUDY_AREA_PATH
 
@@ -357,8 +358,13 @@ class GoogleStreetViewStaticApiAdapter(AuthorizedImageryAdapter):
                 request.source_image_identifier,
                 request.view_identifier,
                 analysis_job_id=request.job_id,
+                require_fresh_physical_view=request.require_fresh_physical_view,
                 connection_factory=self.quota_connection_factory,
             )
+        except ImageryPhysicalDuplicateError as error:
+            raise ImageryDuplicateRetrievalError(
+                "A matching physical view is already recorded"
+            ) from error
         except ImageryQuotaExhaustedError as error:
             raise ImageryQuotaExceededError(
                 "Imagery authorization quota is exhausted"

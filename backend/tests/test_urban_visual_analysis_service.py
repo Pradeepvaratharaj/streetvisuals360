@@ -1,0 +1,181 @@
+import io
+import unittest
+from unittest.mock import Mock
+
+from PIL import Image
+
+from services.nova_lite_inference_service import NovaLiteInferenceService, NovaLiteSettings
+from services.urban_asset_inference_service import UrbanAssetInferenceError
+from services.urban_visual_analysis_service import (
+    analyze_urban_visual_image, list_urban_visual_analysis,
+)
+
+
+def image_bytes():
+    output = io.BytesIO()
+    Image.new("RGB", (200, 100), "white").save(output, "JPEG")
+    return output.getvalue()
+
+
+def finding(**overrides):
+    return {
+        "category": "road_condition",
+        "feature": "road_surface",
+        "status": "damaged",
+        "description": "Visible pothole",
+        "recommendation": "",
+        "confidence": 0.9,
+        "bbox_1000": [100, 500, 300, 800],
+        **overrides,
+    }
+
+
+def service(payload, *, stop_reason="tool_use"):
+    client = Mock()
+    client.converse.return_value = {
+        "stopReason": stop_reason,
+        "output": {"message": {"content": [{"toolUse": {
+            "name": "report_urban_visual_analysis", "input": payload,
+        }}]}},
+        "usage": {"inputTokens": 100, "outputTokens": 50},
+    }
+    nova = NovaLiteInferenceService(
+        NovaLiteSettings("ap-south-1", None, "test-model", 100),
+        client_factory=lambda *_: client,
+    )
+    return nova, client
+
+
+class UrbanVisualAnalysisTests(unittest.TestCase):
+    def test_list_views_returns_associated_and_missing_road_ids(self):
+        cursor = Mock()
+        cursor.fetchall.side_effect = [
+            [(7,)],
+            [
+                (10, "pano1", 0, 0, 90, 1, 2, {}, "640", "640", 0, False, 123),
+                (11, "pano2", 0, 0, 90, 1, 2, {}, "640", "640", 0, False, None),
+            ],
+            [],
+        ]
+        connection = Mock()
+        connection.cursor.return_value.__enter__ = Mock(return_value=cursor)
+        connection.cursor.return_value.__exit__ = Mock(return_value=False)
+        factory = Mock()
+        factory.return_value.__enter__ = Mock(return_value=connection)
+        factory.return_value.__exit__ = Mock(return_value=False)
+        result = list_urban_visual_analysis(connection_factory=factory)
+        self.assertEqual([view["road_id"] for view in result["views"]], [123, None])
+        self.assertIn("job.road_id", cursor.execute.call_args_list[1].args[0])
+
+    def test_one_call_records_boxed_damage_and_image_provenance(self):
+        payload = {
+            "road": {"status": "damaged", "material": "asphalt", "evidence": "pothole"},
+            "findings": [finding()],
+        }
+        nova, client = service(payload)
+        result = analyze_urban_visual_image(nova, image_bytes(), "image/jpeg", road_forward=True)
+        client.converse.assert_called_once()
+        self.assertEqual(result["analysis"], payload)
+        self.assertEqual((result["image_width"], result["image_height"]), (200, 100))
+        self.assertEqual(len(result["image_sha256"]), 64)
+        self.assertEqual(client.converse.call_args.kwargs["inferenceConfig"]["maxTokens"], 3000)
+
+    def test_side_views_cannot_produce_road_assessments(self):
+        payload = {
+            "road": {"status": "good", "material": "asphalt", "evidence": "clear road"},
+            "findings": [],
+        }
+        result = analyze_urban_visual_image(service(payload)[0], image_bytes(), "image/jpeg", road_forward=False)
+        self.assertEqual(result["analysis"]["road"]["status"], "unknown")
+        self.assertTrue(result["road_assessment_rejected"])
+
+    def test_unknown_road_and_image_scoped_gap_are_preserved(self):
+        payload = {
+            "road": {"status": "unknown", "material": "unknown", "evidence": ""},
+            "findings": [finding(
+                category="infrastructure_gap", feature="street_light",
+                status="not_visible", description="No streetlight in this view",
+                bbox_1000=[],
+            )],
+        }
+        result = analyze_urban_visual_image(service(payload)[0], image_bytes(), "image/jpeg", road_forward=False)
+        self.assertEqual(result["analysis"]["findings"][0]["status"], "not_visible")
+
+    def test_rejects_unsupported_or_malformed_evidence(self):
+        invalid_findings = [
+            finding(bbox_1000=[400, 500, 300, 800]),
+            finding(feature="unsupported_feature"),
+            finding(feature=[]),
+            finding(status="suggestion", recommendation=""),
+        ]
+        for item in invalid_findings:
+            payload = {
+                "road": {"status": "unknown", "material": "unknown", "evidence": ""},
+                "findings": [item],
+            }
+            with self.subTest(item=item):
+                result = analyze_urban_visual_image(service(payload)[0], image_bytes(), "image/jpeg", road_forward=True)
+                self.assertEqual(result["analysis"]["findings"], [])
+                self.assertEqual(result["rejected_findings_count"], 1)
+
+    def test_saves_valid_findings_and_counts_rejected_and_duplicate_evidence(self):
+        valid = finding(category="accessibility", feature="footpath", status="visible")
+        payload = {
+            "road": {"status": "good", "material": "asphalt", "evidence": "smooth surface"},
+            "findings": [valid, valid.copy(), finding(bbox_1000=[400, 500, 300, 800])],
+        }
+        result = analyze_urban_visual_image(service(payload)[0], image_bytes(), "image/jpeg", road_forward=True)
+        self.assertEqual(len(result["analysis"]["findings"]), 1)
+        self.assertEqual(result["rejected_findings_count"], 2)
+        self.assertEqual(result["rejected_finding_reasons"], {"duplicate": 1, "invalid_box": 1})
+        self.assertEqual(result["analysis"]["road"]["status"], "unknown")
+        self.assertTrue(result["road_assessment_rejected"])
+
+    def test_derives_category_from_unambiguous_feature(self):
+        payload = {
+            "road": {"status": "unknown", "material": "unknown", "evidence": ""},
+            "findings": [finding(
+                category="road_features", feature="footpath", status="visible",
+                description="Visible footpath",
+            )],
+        }
+        result = analyze_urban_visual_image(service(payload)[0], image_bytes(), "image/jpeg", road_forward=False)
+        self.assertEqual(result["analysis"]["findings"][0]["category"], "accessibility")
+
+    def test_rejects_truncated_response_and_unboxed_road_damage(self):
+        payload = {
+            "road": {"status": "damaged", "material": "asphalt", "evidence": "damage"},
+            "findings": [],
+        }
+        result = analyze_urban_visual_image(service(payload)[0], image_bytes(), "image/jpeg", road_forward=True)
+        self.assertEqual(result["analysis"]["road"]["status"], "unknown")
+        self.assertTrue(result["road_assessment_rejected"])
+        with self.assertRaises(UrbanAssetInferenceError):
+            analyze_urban_visual_image(
+                service(payload, stop_reason="max_tokens")[0],
+                image_bytes(), "image/jpeg", road_forward=True,
+            )
+
+    def test_government_building_requires_visible_sign_evidence(self):
+        payload = {
+            "road": {"status": "unknown", "material": "unknown", "evidence": ""},
+            "findings": [finding(
+                category="infrastructure_gap", feature="government_building",
+                status="visible", description="Sign says Government office",
+            )],
+        }
+        result = analyze_urban_visual_image(service(payload)[0], image_bytes(), "image/jpeg", road_forward=False)
+        self.assertEqual(result["analysis"]["findings"][0]["feature"], "government_building")
+        for status, description, box in (
+            ("visible", "Office building", [100, 500, 300, 800]),
+            ("not_visible", "No government building in this view", []),
+        ):
+            payload["findings"][0].update(status=status, description=description, bbox_1000=box)
+            with self.subTest(status=status):
+                invalid = analyze_urban_visual_image(service(payload)[0], image_bytes(), "image/jpeg", road_forward=False)
+                self.assertEqual(invalid["analysis"]["findings"], [])
+                self.assertEqual(invalid["rejected_findings_count"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

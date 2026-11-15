@@ -26,15 +26,26 @@ from services.authorized_imagery_service import (
 )
 from services.urban_asset_inference_service import (
     EXPECTED_CLASSES,
+    InferenceConfigurationError,
     UrbanAssetInferenceError,
     get_urban_asset_inference_service,
 )
 from services.nova_lite_inference_service import (
     NOVA_LITE_BUILDING_MODEL_NAME,
+    NOVA_LITE_COMBINED_CONFIG_VERSION,
+    NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION,
     NOVA_LITE_MODEL_NAME,
     NOVA_LITE_PROVIDER,
     NOVA_LITE_URBAN_CLASSES,
+    NovaLiteInferenceService,
     get_nova_lite_inference_service,
+)
+from services.urban_visual_analysis_service import (
+    URBAN_VISUAL_ANALYSIS_VERSION,
+    URBAN_VISUAL_MODEL_NAME,
+    COMBINED_VISUAL_MODEL_NAME,
+    UrbanVisualPayload,
+    analyze_urban_visual_image,
 )
 
 
@@ -108,7 +119,7 @@ def create_or_get_analysis_job(
                 SELECT run.intelligence_type,
                        model.model_version,
                        CASE
-                           WHEN run.intelligence_type = 'building'
+                           WHEN model.metadata ? 'inference_identity_sha256'
                                THEN model.metadata ->> 'inference_identity_sha256'
                            ELSE model.metadata ->> 'artifact_sha256'
                        END AS model_identity_sha256,
@@ -417,6 +428,10 @@ def sanitized_failure_diagnostic(error: Exception) -> dict[str, str]:
         "Nova Lite visible indicators are invalid": "invalid_visible_indicators",
         "Nova Lite air conditioner detections are invalid":
             "invalid_air_conditioner_detections",
+        "Nova Lite air conditioner detections are not a list":
+            "invalid_air_conditioner_list_type",
+        "Nova Lite air conditioner detections exceed the limit":
+            "too_many_air_conditioner_detections",
         "Nova Lite air conditioner detection fields are invalid":
             "invalid_air_conditioner_fields",
         "Nova Lite air conditioner box is invalid":
@@ -425,11 +440,51 @@ def sanitized_failure_diagnostic(error: Exception) -> dict[str, str]:
             "empty_air_conditioner_box",
         "Nova Lite air conditioner confidence is invalid":
             "invalid_air_conditioner_confidence",
+        "Nova Lite urban visual analysis failed": "bedrock_request_failed",
+        "Nova Lite returned no valid urban visual analysis":
+            "missing_urban_visual_tool_result",
+        "Nova Lite returned invalid urban visual evidence":
+            "invalid_urban_visual_evidence",
     }
     diagnostic = {
         "category": categories.get(message, "inference_error"),
         "error_type": type(error).__name__,
     }
+    if message == "Nova Lite returned invalid urban visual evidence":
+        from pydantic import ValidationError
+
+        cause = error.__cause__
+        known_fields = {
+            "road", "findings", "status", "material", "evidence", "category",
+            "feature", "description", "recommendation", "confidence", "bbox_1000",
+        }
+        if isinstance(cause, ValidationError):
+            errors = cause.errors(include_input=False)
+            fields = [
+                ".".join(str(part) for part in item["loc"] if part in known_fields)
+                for item in errors
+            ]
+            diagnostic["validation_fields"] = ",".join(sorted(set(fields)))[:200] or "payload"
+            known_reasons = {
+                "Feature does not match the analysis category": "feature_category",
+                "Status does not match the analysis category": "status_category",
+                "Government buildings require visible name-board evidence": "government_sign",
+                "A suggestion requires a recommendation": "missing_recommendation",
+                "Recommendations must be marked as suggestions": "unexpected_recommendation",
+                "A not-visible gap cannot claim an object box": "gap_box",
+                "A visible finding requires a valid image box": "invalid_box",
+                "Road status requires visible evidence": "missing_road_evidence",
+                "Duplicate findings in one image": "duplicate_finding",
+            }
+            reasons = {
+                known_reasons.get(str(item.get("ctx", {}).get("error")))
+                for item in errors
+            }
+            reasons.discard(None)
+            if reasons:
+                diagnostic["validation_reasons"] = ",".join(sorted(reasons))
+        elif isinstance(cause, ValueError):
+            diagnostic["validation_fields"] = "road_direction_or_consistency"
     cause_response = getattr(error.__cause__, "response", None)
     cause_error = (
         cause_response.get("Error")
@@ -807,12 +862,71 @@ def register_analysis_model(
     return model_id
 
 
+def _validate_combined_job_before_fetch(
+    claim: UrbanAssetJobClaim, paired_building_run_id: int,
+    *, connection_factory: ConnectionFactory,
+) -> None:
+    with connection_factory() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT run.processing_metadata, job.source_metadata,
+                       paired.processing_metadata
+                FROM urban_asset_analysis_jobs job
+                JOIN analysis_runs run ON run.run_id = job.analysis_run_id
+                JOIN analysis_runs paired ON paired.run_id = %s
+                WHERE job.job_id = %s AND job.analysis_run_id = %s
+                  AND run.intelligence_type = 'urban'
+                  AND paired.intelligence_type = 'building'
+                  AND job.status = 'running' AND job.lease_owner = %s
+                  AND job.lease_token = %s::uuid
+                  AND job.lease_generation = %s AND job.lease_expires_at > NOW()
+                """,
+                (
+                    paired_building_run_id, claim.job_id, claim.analysis_run_id,
+                    claim.lease_owner, claim.lease_token, claim.lease_generation,
+                ),
+            )
+            row = cursor.fetchone()
+    if row is None:
+        raise AnalysisJobLeaseLost("Combined analysis job or lease is unavailable")
+    urban_metadata, source_metadata, building_metadata = row
+    combined_visual = claim.inference_config_version.endswith(
+        ":" + NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION
+    )
+    if (
+        urban_metadata.get("paired_building_run_id") != paired_building_run_id
+        or source_metadata.get("paired_building_run_id") != paired_building_run_id
+        or building_metadata.get("paired_urban_run_id") != claim.analysis_run_id
+        or urban_metadata.get("authorization_reference") != claim.source_authorization_reference
+        or building_metadata.get("authorization_reference") != claim.source_authorization_reference
+        or (urban_metadata.get("combined_visual_version") is not None) != combined_visual
+        or (building_metadata.get("combined_visual_version") is not None) != combined_visual
+        or (combined_visual and (
+            urban_metadata.get("combined_visual_version") != NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION
+            or building_metadata.get("combined_visual_version") != NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION
+            or claim.job_id not in urban_metadata.get("area_job_ids", [])
+            or claim.job_id not in building_metadata.get("area_job_ids", [])
+            or not isinstance(claim.source_metadata.get("road_forward"), bool)
+            or not isinstance(urban_metadata.get("road_forward_job_ids"), list)
+            or urban_metadata.get("road_forward_job_ids") != building_metadata.get("road_forward_job_ids")
+            or claim.source_metadata.get("road_forward") is not (
+                claim.job_id in urban_metadata.get("road_forward_job_ids", [])
+            )
+            or source_metadata.get("road_forward") is not claim.source_metadata.get("road_forward")
+        ))
+    ):
+        raise AnalysisJobValidationError("Combined analysis run linkage is invalid")
+
+
 def ingest_completed_analysis_job(
     claim: UrbanAssetJobClaim,
     image: AuthorizedImage,
     inference_result: dict | None,
     *,
     additional_inference_results: list[dict] | None = None,
+    paired_building_run_id: int | None = None,
+    visual_result: dict | None = None,
     connection_factory: ConnectionFactory = get_database_connection,
 ) -> list[int]:
     """Atomically persist all detections and fence completion to the active lease."""
@@ -823,6 +937,28 @@ def ingest_completed_analysis_job(
     )
     if not results:
         raise AnalysisJobValidationError("At least one inference result is required")
+    if paired_building_run_id is not None:
+        if (
+            isinstance(paired_building_run_id, bool)
+            or not isinstance(paired_building_run_id, int)
+            or paired_building_run_id <= 0
+            or claim.intelligence_type != "urban"
+            or sum("buildings" in result and result.get("model", {}).get("name") == NOVA_LITE_BUILDING_MODEL_NAME
+                   for result in results) != 1
+            or sum("buildings" in result for result in results) != 1
+            or sum("detections" in result and result.get("model", {}).get("name") == NOVA_LITE_MODEL_NAME
+                   for result in results) != 1
+        ):
+            raise AnalysisJobValidationError("Combined analysis results are invalid")
+        nova_versions = {
+            result.get("model", {}).get("version")
+            for result in results
+            if result.get("model", {}).get("name") in {
+                NOVA_LITE_MODEL_NAME, NOVA_LITE_BUILDING_MODEL_NAME,
+            }
+        }
+        if len(nova_versions) != 1:
+            raise AnalysisJobValidationError("Combined analysis model versions do not match")
     model_identities: set[tuple[str, str, str]] = set()
     for index, result in enumerate(results):
         is_primary_result = inference_result is not None and index == 0
@@ -841,6 +977,18 @@ def ingest_completed_analysis_job(
     image_info = results[0]["image"]
     if any(result["image"].get("sha256") != image_info["sha256"] for result in results):
         raise AnalysisJobValidationError("Inference models did not analyze the same image")
+    combined_visual = claim.inference_config_version.endswith(
+        ":" + NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION
+    )
+    if combined_visual != (visual_result is not None) or (combined_visual and paired_building_run_id is None):
+        raise AnalysisJobValidationError("Combined visual analysis is missing or unexpected")
+    visual_payload = None
+    if visual_result is not None:
+        nova_version = next(
+            result["model"]["version"] for result in results
+            if result["model"]["name"] == NOVA_LITE_MODEL_NAME
+        )
+        visual_payload = _validate_visual_result(claim, image, visual_result, nova_version)
     evidence_source_metadata = {
         "source_provider": image.source_provider,
         "source_image_identifier": image.source_image_identifier,
@@ -856,7 +1004,8 @@ def ingest_completed_analysis_job(
         with connection.cursor() as cursor:
             cursor.execute(
                 """
-                SELECT job.job_id, run.intelligence_type, model.model_version
+                SELECT job.job_id, run.intelligence_type, model.model_version,
+                       run.processing_metadata, job.source_metadata
                 FROM urban_asset_analysis_jobs AS job
                 JOIN analysis_runs AS run ON run.run_id = job.analysis_run_id
                 JOIN ai_models AS model ON model.model_id = job.model_id
@@ -880,10 +1029,64 @@ def ingest_completed_analysis_job(
                 raise AnalysisJobValidationError(
                     "The analysis run or registered model does not match the job"
                 )
+            if paired_building_run_id is not None:
+                run_metadata, source_metadata = locked_job[3], locked_job[4]
+                if (
+                    run_metadata.get("paired_building_run_id") != paired_building_run_id
+                    or source_metadata.get("paired_building_run_id") != paired_building_run_id
+                    or (run_metadata.get("combined_visual_version") is not None) != combined_visual
+                    or (combined_visual and (
+                        run_metadata.get("combined_visual_version") != NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION
+                        or source_metadata.get("road_forward") is not visual_result["road_forward"]
+                        or claim.job_id not in run_metadata.get("area_job_ids", [])
+                        or not isinstance(run_metadata.get("road_forward_job_ids"), list)
+                        or visual_result["road_forward"] is not (
+                            claim.job_id in run_metadata.get("road_forward_job_ids", [])
+                        )
+                    ))
+                ):
+                    raise AnalysisJobValidationError("Combined analysis run linkage is invalid")
+                cursor.execute(
+                    """
+                    SELECT processing_metadata
+                    FROM analysis_runs
+                    WHERE run_id = %s AND intelligence_type = 'building'
+                    FOR UPDATE
+                    """,
+                    (paired_building_run_id,),
+                )
+                paired_run = cursor.fetchone()
+                if (
+                    paired_run is None
+                    or paired_run[0].get("paired_urban_run_id") != claim.analysis_run_id
+                    or paired_run[0].get("authorization_reference") != claim.source_authorization_reference
+                    or run_metadata.get("authorization_reference") != claim.source_authorization_reference
+                    or (paired_run[0].get("combined_visual_version") is not None) != combined_visual
+                    or (combined_visual and (
+                        paired_run[0].get("combined_visual_version") != NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION
+                        or paired_run[0].get("road_forward_job_ids") != run_metadata.get("road_forward_job_ids")
+                        or claim.job_id not in paired_run[0].get("area_job_ids", [])
+                    ))
+                ):
+                    raise AnalysisJobValidationError("Combined analysis run linkage is invalid")
 
             result_metadata = {"image_sha256": image_info["sha256"], "models": {}}
             for model_index, result in enumerate(results):
                 model = result["model"]
+                is_building_result = "buildings" in result
+                expected_intelligence = "building" if is_building_result else "urban"
+                target_run_id = (
+                    paired_building_run_id
+                    if is_building_result and paired_building_run_id is not None
+                    else claim.analysis_run_id
+                )
+                if (
+                    claim.intelligence_type != expected_intelligence
+                    and not (expected_intelligence == "building" and paired_building_run_id is not None)
+                ):
+                    raise AnalysisJobValidationError(
+                        "Inference result type does not match the analysis run"
+                    )
                 provider = model.get(
                     "provider", "ultralytics" if model_index == 0 else ""
                 )
@@ -902,7 +1105,7 @@ def ingest_completed_analysis_job(
                           AND model.provider = %s
                         """,
                         (
-                            claim.analysis_run_id, model["name"],
+                            target_run_id, model["name"],
                             model["version"], provider,
                         ),
                     )
@@ -912,16 +1115,10 @@ def ingest_completed_analysis_job(
                             "Inference model is not registered on the analysis run"
                         )
                     model_id = registered[0]
-                is_building_result = "buildings" in result
                 detections = (
                     result["buildings"] if is_building_result
                     else result.get("detections", [])
                 )
-                expected_intelligence = "building" if is_building_result else "urban"
-                if claim.intelligence_type != expected_intelligence:
-                    raise AnalysisJobValidationError(
-                        "Inference result type does not match the analysis run"
-                    )
                 for index, detection in enumerate(detections):
                     if is_building_result:
                         bbox = detection["bbox_normalized"]
@@ -955,7 +1152,7 @@ def ingest_completed_analysis_job(
                         "original_class_id": (
                             detection["class_id"] if not is_building_result else None
                         ),
-                        "intelligence_type": claim.intelligence_type,
+                        "intelligence_type": expected_intelligence,
                         "location_role": "camera_observation",
                     }
                     if not is_building_result and detection.get("evidence_text"):
@@ -974,7 +1171,7 @@ def ingest_completed_analysis_job(
                         RETURNING observation_id
                         """,
                         (
-                            claim.analysis_run_id, claim.intelligence_type, object_type,
+                            target_run_id, expected_intelligence, object_type,
                             building_use if is_building_result else None,
                             claim.street_id, claim.road_id,
                             image.camera_location.longitude,
@@ -1071,6 +1268,24 @@ def ingest_completed_analysis_job(
                     "timings_ms": result.get("timings_ms", {}),
                     "usage": result.get("usage", {}),
                 }
+            if visual_result is not None:
+                cursor.execute("""
+                    SELECT model.model_id FROM ai_models model
+                    JOIN analysis_run_models linked ON linked.model_id=model.model_id
+                    WHERE linked.run_id=%s AND model.model_name=%s
+                      AND model.model_version=%s AND model.provider=%s
+                """, (claim.analysis_run_id, COMBINED_VISUAL_MODEL_NAME,
+                      visual_result["model_id"], NOVA_LITE_PROVIDER))
+                visual_model = cursor.fetchone()
+                if visual_model is None:
+                    raise AnalysisJobValidationError("Visual analysis model is not registered")
+                visual_ids = _persist_visual_findings(
+                    cursor, claim, image, visual_result, visual_payload, visual_model[0],
+                )
+                result_metadata.update({
+                    **visual_result,
+                    "visual_observation_ids": visual_ids,
+                })
             result_metadata = {
                 **result_metadata,
                 "detection_count": sum(
@@ -1086,7 +1301,7 @@ def ingest_completed_analysis_job(
                     lease_token = NULL, lease_expires_at = NULL, updated_at = NOW()
                 WHERE job_id = %s AND status = 'running'
                   AND lease_owner = %s AND lease_token = %s::uuid
-                  AND lease_generation = %s
+                  AND lease_generation = %s AND lease_expires_at > NOW()
                 RETURNING job_id
                 """,
                 (
@@ -1096,6 +1311,169 @@ def ingest_completed_analysis_job(
             )
             if cursor.fetchone() is None:
                 raise AnalysisJobLeaseLost("The job lease was lost before completion")
+    return observation_ids
+
+
+def _validate_visual_refetch_before_fetch(
+    claim: UrbanAssetJobClaim, *, connection_factory: ConnectionFactory,
+) -> None:
+    with connection_factory() as connection:
+        row = connection.execute(
+            """
+            SELECT 1
+            FROM urban_asset_analysis_jobs job
+            JOIN analysis_runs run ON run.run_id=job.analysis_run_id
+            JOIN urban_asset_analysis_jobs original
+              ON original.job_id::text=job.source_metadata->>'visual_refetch_of_job_id'
+            WHERE job.job_id=%s AND job.status='running'
+              AND job.lease_owner=%s AND job.lease_token=%s::uuid
+              AND job.lease_generation=%s AND job.lease_expires_at>NOW()
+              AND run.intelligence_type='urban'
+              AND run.processing_metadata->>'visual_refetch_authorized'='true'
+              AND original.analysis_run_id::text=run.processing_metadata->>'source_run_id'
+              AND original.status IN ('completed','failed','skipped')
+              AND run.processing_metadata->'area_job_ids' @> to_jsonb(ARRAY[job.job_id])
+              AND original.source_provider=job.source_provider
+              AND original.source_authorization_reference=job.source_authorization_reference
+              AND original.source_image_identifier=job.source_image_identifier
+              AND original.view_identifier=job.source_metadata->>'original_view_identifier'
+              AND original.heading=job.heading AND original.pitch=job.pitch
+              AND original.field_of_view=job.field_of_view
+              AND original.road_id=job.road_id
+              AND original.street_id IS NOT DISTINCT FROM job.street_id
+              AND ST_Equals(original.camera_geometry,job.camera_geometry)
+              AND original.source_metadata->'requested_size'=job.source_metadata->'requested_size'
+            """,
+            (claim.job_id, claim.lease_owner, claim.lease_token, claim.lease_generation),
+        ).fetchone()
+    if row is None:
+        raise AnalysisJobValidationError("Approved visual-analysis refetch provenance is invalid")
+
+
+def _validate_visual_result(claim, image, result, model_version):
+    validate_authorized_image_for_job(claim, image)
+    if (
+        result.get("config_version") != URBAN_VISUAL_ANALYSIS_VERSION
+        or result.get("model_id") != model_version
+        or result.get("image_sha256") != hashlib.sha256(image.pixels).hexdigest()
+        or result.get("image_width") != image.width
+        or result.get("image_height") != image.height
+        or result.get("road_forward") is not claim.source_metadata.get("road_forward")
+        or not isinstance(result.get("road_forward"), bool)
+    ):
+        raise AnalysisJobValidationError("Visual analysis provenance is invalid")
+    try:
+        payload = UrbanVisualPayload.model_validate(result.get("analysis"))
+        payload.validate_direction(result["road_forward"])
+    except ValueError as error:
+        raise AnalysisJobValidationError("Visual analysis evidence is invalid") from error
+    return payload
+
+
+def _persist_visual_findings(cursor, claim, image, result, payload, model_id):
+    observation_ids = []
+    for index, finding in enumerate(payload.findings):
+        values = finding.model_dump()
+        identity = hashlib.sha256(_json({
+            "job_key": claim.idempotency_key, "finding_index": index,
+            "finding": values,
+        }).encode("utf-8")).hexdigest()
+        cursor.execute(
+            """
+            INSERT INTO ai_observations (
+                run_id,intelligence_type,object_type,object_subtype,street_id,road_id,
+                geom,confidence,model_id,deduplication_key,review_status,metadata
+            ) VALUES (
+                %s,'urban','urban_visual_analysis',%s,%s,%s,
+                ST_SetSRID(ST_MakePoint(%s,%s),4326),%s,%s,%s,'needs_review',%s::jsonb
+            ) RETURNING observation_id
+            """,
+            (claim.analysis_run_id, finding.feature, claim.street_id, claim.road_id,
+             image.camera_location.longitude, image.camera_location.latitude,
+             finding.confidence, model_id, identity,
+             _json({"analysis_job_id": claim.job_id, "location_role": "camera_observation",
+                    "observation_set": "active"})),
+        )
+        observation_id = cursor.fetchone()[0]
+        observation_ids.append(observation_id)
+        cursor.execute(
+            """INSERT INTO urban_observations(observation_id,asset_type,attributes)
+               VALUES (%s,'urban_visual_analysis',%s::jsonb)""",
+            (observation_id, _json(values)),
+        )
+        bounding_region = (
+            {"coordinate_space": "image_1000", "box": finding.bbox_1000,
+             "image_width": image.width, "image_height": image.height}
+            if finding.bbox_1000 else None
+        )
+        cursor.execute(
+            """
+            INSERT INTO observation_evidence (
+                observation_id,source_type,checkpoint_sample_id,panorama_id,
+                heading,pitch,field_of_view,bounding_region,source_metadata
+            ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb)
+            """,
+            (observation_id, image.evidence_source_type, claim.checkpoint_sample_id,
+             image.panorama_id, image.heading, image.pitch, image.field_of_view,
+             _json(bounding_region) if bounding_region else None,
+             _json({"source_provider": image.source_provider,
+                    "view_identifier": image.view_identifier,
+                    "image_sha256": result["image_sha256"],
+                    "authorization_reference": image.authorization.reference})),
+        )
+    return observation_ids
+
+
+def ingest_urban_visual_analysis(
+    claim: UrbanAssetJobClaim, image: AuthorizedImage, result: dict, *,
+    connection_factory: ConnectionFactory = get_database_connection,
+) -> list[int]:
+    payload = _validate_visual_result(claim, image, result, claim.model_version)
+    with connection_factory() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                SELECT 1 FROM urban_asset_analysis_jobs job
+                JOIN analysis_runs run ON run.run_id=job.analysis_run_id
+                JOIN ai_models model ON model.model_id=job.model_id
+                JOIN analysis_run_models linked
+                  ON linked.run_id=run.run_id AND linked.model_id=model.model_id
+                 AND linked.model_role='primary'
+                WHERE job.job_id=%s AND job.status='running'
+                  AND job.lease_owner=%s AND job.lease_token=%s::uuid
+                  AND job.lease_generation=%s AND job.lease_expires_at>NOW()
+                  AND run.intelligence_type='urban'
+                  AND run.processing_metadata->>'visual_refetch_authorized'='true'
+                  AND model.model_id=%s AND model.model_name=%s
+                  AND model.provider=%s AND model.model_version=%s
+                  AND model.metadata->>'inference_identity_sha256'=%s
+                  AND job.source_metadata->'road_forward'=%s::jsonb
+                FOR UPDATE OF job
+                """,
+                (claim.job_id, claim.lease_owner, claim.lease_token,
+                 claim.lease_generation, claim.model_id, URBAN_VISUAL_MODEL_NAME,
+                 NOVA_LITE_PROVIDER, claim.model_version, claim.model_sha256,
+                 _json(result["road_forward"])),
+            )
+            if cursor.fetchone() is None:
+                raise AnalysisJobLeaseLost("The visual analysis job lease is no longer owned")
+            observation_ids = _persist_visual_findings(
+                cursor, claim, image, result, payload, claim.model_id,
+            )
+            cursor.execute(
+                """
+                UPDATE urban_asset_analysis_jobs
+                SET status='completed',result_metadata=%s::jsonb,completed_at=NOW(),
+                    lease_owner=NULL,lease_token=NULL,lease_expires_at=NULL,updated_at=NOW()
+                WHERE job_id=%s AND status='running' AND lease_owner=%s
+                  AND lease_token=%s::uuid AND lease_generation=%s AND lease_expires_at>NOW()
+                RETURNING job_id
+                """,
+                (_json({**result, "persisted_observation_ids": observation_ids}),
+                 claim.job_id, claim.lease_owner, claim.lease_token, claim.lease_generation),
+            )
+            if cursor.fetchone() is None:
+                raise AnalysisJobLeaseLost("The visual analysis job lease was lost before completion")
     return observation_ids
 
 
@@ -1120,6 +1498,11 @@ class UrbanAssetBatchWorker:
         self.connection_factory = connection_factory
         self.inference_service_factory = inference_service_factory
         self.nova_lite_service_factory = nova_lite_service_factory
+        self.visual_nova_service_factory = (
+            lambda: NovaLiteInferenceService(total_max_attempts=1)
+            if nova_lite_service_factory is get_nova_lite_inference_service
+            else nova_lite_service_factory()
+        )
         self.nova_only = nova_only
         self.allow_paused_run_id = allow_paused_run_id
         self.lease_seconds = lease_seconds
@@ -1141,6 +1524,15 @@ class UrbanAssetBatchWorker:
         configuration_version = claim.source_metadata.get(
             "view_configuration_version"
         )
+        combined_visual = claim.inference_config_version.endswith(
+            ":" + NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION
+        )
+        combined = combined_visual or claim.inference_config_version.endswith(
+            ":" + NOVA_LITE_COMBINED_CONFIG_VERSION
+        )
+        visual_analysis = claim.inference_config_version.endswith(
+            ":" + URBAN_VISUAL_ANALYSIS_VERSION
+        )
         request = AuthorizedImageRequest(
             job_id=claim.job_id,
             source_provider=claim.source_provider,
@@ -1159,22 +1551,64 @@ class UrbanAssetBatchWorker:
                 else None
             ),
             authorization_reference=claim.source_authorization_reference,
+            require_fresh_physical_view=combined,
         )
         try:
+            if visual_analysis:
+                if claim.intelligence_type != "urban" or not isinstance(
+                    claim.source_metadata.get("road_forward"), bool
+                ):
+                    raise AnalysisJobValidationError("Visual analysis job is invalid")
+                _validate_visual_refetch_before_fetch(
+                    claim, connection_factory=self.connection_factory,
+                )
+                visual_nova_service = self.visual_nova_service_factory()
+                visual_nova_service.validate_configuration()
+            paired_building_run_id = claim.source_metadata.get("paired_building_run_id")
+            if combined and (
+                claim.intelligence_type != "urban"
+                or isinstance(paired_building_run_id, bool)
+                or not isinstance(paired_building_run_id, int)
+                or paired_building_run_id <= 0
+            ):
+                raise AnalysisJobValidationError("Combined analysis job linkage is invalid")
+            if not combined and paired_building_run_id is not None:
+                raise AnalysisJobValidationError("Unexpected combined analysis job linkage")
+            if combined:
+                _validate_combined_job_before_fetch(
+                    claim, paired_building_run_id,
+                    connection_factory=self.connection_factory,
+                )
+            if combined_visual:
+                combined_nova_service = self.visual_nova_service_factory()
+                combined_nova_service.validate_configuration()
             image = self.imagery_adapter.fetch(
                 request,
                 timeout_seconds=self.imagery_timeout_seconds,
             )
             validate_authorized_image_for_job(claim, image)
+            if visual_analysis:
+                visual_result = analyze_urban_visual_image(
+                    visual_nova_service, image.pixels, image.content_type,
+                    road_forward=claim.source_metadata["road_forward"],
+                )
+                observation_ids = ingest_urban_visual_analysis(
+                    claim, image, visual_result, connection_factory=self.connection_factory,
+                )
+                return BatchWorkerResult(
+                    status="completed", job_id=claim.job_id,
+                    observation_ids=observation_ids, detection_count=len(observation_ids),
+                )
             inference = None
             additional_inference_results = []
+            combined_visual_result = None
             if claim.intelligence_type == "building":
                 inference = self.nova_lite_service_factory().analyze_building_image(
                     image.pixels,
                     image.content_type,
                     claim.confidence_threshold,
                 )
-            elif not self.nova_only:
+            elif not self.nova_only and not combined:
                 inference_service = self.inference_service_factory()
                 inference = inference_service.infer(
                     image.pixels,
@@ -1182,17 +1616,30 @@ class UrbanAssetBatchWorker:
                     claim.confidence_threshold,
                 )
             if claim.intelligence_type == "urban":
-                nova_inference = self.nova_lite_service_factory().infer(
-                    image.pixels,
-                    image.content_type,
-                    claim.confidence_threshold,
+                nova_service = (
+                    combined_nova_service if combined_visual else self.nova_lite_service_factory()
                 )
-                additional_inference_results.append(nova_inference)
+                if combined:
+                    kwargs = {"road_forward": claim.source_metadata["road_forward"]} if combined_visual else {}
+                    combined_results = nova_service.analyze_combined_image(
+                        image.pixels, image.content_type, claim.confidence_threshold, **kwargs,
+                    )
+                    if combined_visual:
+                        combined_visual_result = combined_results["visual"]
+                    additional_inference_results.extend([
+                        combined_results["urban"], combined_results["building"],
+                    ])
+                else:
+                    additional_inference_results.append(nova_service.infer(
+                        image.pixels, image.content_type, claim.confidence_threshold,
+                    ))
             observation_ids = ingest_completed_analysis_job(
                 claim,
                 image,
                 inference,
                 additional_inference_results=additional_inference_results,
+                paired_building_run_id=paired_building_run_id if combined else None,
+                visual_result=combined_visual_result,
                 connection_factory=self.connection_factory,
             )
             detection_count = (
@@ -1202,6 +1649,7 @@ class UrbanAssetBatchWorker:
                     (len(inference.get("detections", [])) if inference else 0)
                     + sum(
                         len(result.get("detections", []))
+                        + len(result.get("buildings", []))
                         for result in additional_inference_results
                     )
                 )
@@ -1242,19 +1690,30 @@ class UrbanAssetBatchWorker:
             UrbanAssetInferenceError,
             OSError,
         ) as error:
+            diagnostic = sanitized_failure_diagnostic(error)
             if isinstance(error, ImageryTemporaryError):
                 reason = "imagery_temporary_failure"
             elif isinstance(error, AnalysisJobValidationError):
                 reason = "analysis_validation_failure"
+            elif (combined or visual_analysis) and isinstance(error, InferenceConfigurationError):
+                reason = "inference_configuration_failure"
             elif isinstance(error, UrbanAssetInferenceError):
-                reason = "inference_failure"
+                reason = (
+                    "inference_service_failure"
+                    if (combined or visual_analysis) and diagnostic.get("provider_error_code") in {
+                        "AccessDeniedException", "ThrottlingException",
+                        "ServiceUnavailableException", "ResourceNotFoundException",
+                        "ValidationException",
+                    }
+                    else "inference_failure"
+                )
             else:
                 reason = "worker_io_failure"
             try:
                 mark_analysis_job_failed(
                     claim,
                     reason,
-                    diagnostic=sanitized_failure_diagnostic(error),
+                    diagnostic=diagnostic,
                     connection_factory=self.connection_factory,
                 )
             except AnalysisJobLeaseLost:

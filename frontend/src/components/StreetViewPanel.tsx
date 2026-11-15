@@ -6,7 +6,7 @@ import type {
   UrbanAssetInventoryItem,
 } from '../services/api'
 import StreetViewDetectionOverlay from './StreetViewDetectionOverlay'
-import { detectionFocusPov, detectionView } from '../services/detectionProjection'
+import { detectionFocusPov, detectionView, type DetectionView } from '../services/detectionProjection'
 import { loadGoogleMapLibraries } from '../services/googleMaps'
 import type { RoadClickLocation } from './GoogleStudyAreaMap'
 import {
@@ -30,6 +30,7 @@ type StreetViewPanelProps = {
   initialHeading?: number | null
   initialPitch?: number | null
   detection?: UrbanAssetInventoryItem | null
+  visualDetection?: DetectionView | null
   buildingObservations?: BuildingObservation[]
   selectedBuildingObservationId?: number | null
   onPositionChange?: (location: RoadClickLocation) => void
@@ -48,6 +49,7 @@ function StreetViewPanel({
   initialHeading,
   initialPitch,
   detection,
+  visualDetection,
   buildingObservations = [],
   selectedBuildingObservationId,
   onPositionChange,
@@ -171,7 +173,7 @@ function StreetViewPanel({
           pitch: initialPitch ?? 0,
         })
         panoramaRef.current.setVisible(true)
-        const detectionSource = overlayDetail ? detectionView(overlayDetail) : null
+        const detectionSource = visualDetection ?? (overlayDetail ? detectionView(overlayDetail) : null)
         if (detectionSource) panoramaRef.current.setZoom(Math.log2(180 / detectionSource.fov))
       } catch (error) {
         if (!active) return
@@ -199,6 +201,7 @@ function StreetViewPanel({
     onPositionChange,
     result,
     overlayDetail,
+    visualDetection,
   ])
 
   const displayState: ViewerState = !location
@@ -243,14 +246,14 @@ function StreetViewPanel({
           )}
         </div>
       </div>
-      {overlayDetail && (
+      {(overlayDetail || visualDetection) && (
         <div className="streetview-detection-toolbar">
-          <span>{detection
+          <span>{visualDetection ? `${visualDetection.label} · camera sighting` : detection
             ? `${detection.asset_type.replaceAll('_', ' ')} · ${Math.round(detection.confidence * 100)}% · AI detection`
             : `${buildingSightingIdentifier(buildingObservation!.observation_id)} · ${buildingUseCode(buildingObservation!.building_use)} ${buildingUseLabel(buildingObservation!.building_use)} · ${Math.round(buildingObservation!.confidence * 100)}% · camera sighting`}
           </span>
-          {detectionView(overlayDetail) ? <button type="button" onClick={() => {
-            const view = detectionView(overlayDetail)
+          {(visualDetection ?? detectionView(overlayDetail)) ? <button type="button" onClick={() => {
+            const view = visualDetection ?? detectionView(overlayDetail)
             if (!view || !panoramaRef.current) return
             const focus = detectionFocusPov(view)
             setCollapsedPanoramaId(null)
@@ -263,7 +266,9 @@ function StreetViewPanel({
       )}
       <div className="streetview-viewport">
         <div className="streetview-panorama" ref={panoramaContainer} />
-        {detection
+        {visualDetection
+          ? <StreetViewDetectionOverlay panorama={overlayPanorama} detail={visualDetection} selected />
+          : detection
           ? <StreetViewDetectionOverlay panorama={overlayPanorama} detail={detection} selected />
           : panoramaBuildingObservations.map((observation) => (
             <StreetViewDetectionOverlay

@@ -21,6 +21,33 @@ analysis-run, model-provenance, unified observation, domain-detail, OCR,
 evidence, canonical-object, and review-state foundation. It creates no model,
 observation, or inference data by itself and does not invoke any AI service.
 
+### Archived urban and building observations
+
+Urban and building observations marked with
+`metadata->>'observation_set' = 'old'` remain in `ai_observations` with their
+original details and evidence, but are excluded from active inventories,
+map overlays, dashboard counts, and identity review. New observations without
+this marker remain active. The marker does not reset image-retrieval quota or
+allow a previously consumed image request to be repeated.
+
+To restore archived observations when requested, remove the `observation_set`
+metadata key from the selected rows. For example, restore the entire old set:
+
+```sql
+UPDATE ai_observations
+SET metadata = metadata - 'observation_set'
+WHERE intelligence_type IN ('urban', 'building')
+  AND metadata->>'observation_set' = 'old';
+```
+
+The unverified AC sightings from building pilot run 703 are retained in
+`building_observations.attributes->'unverified_air_conditioners'`; the active
+`air_conditioners` array is empty until reviewed. Restore selected sightings
+only after review, without overwriting any newer active detections. For a
+reviewed building observation, append the approved values to its active array
+and remove them from `unverified_air_conditioners`; do not restore the entire
+array without checking each detection.
+
 ## Urban asset analysis scheduler
 
 The verified local database runtime is PostgreSQL 18.6 with PostGIS 3.6.2.

@@ -322,6 +322,7 @@ def count_saved_street_range_assets(
                       ON urban.observation_id = observation.observation_id
                     CROSS JOIN selection
                     WHERE observation.intelligence_type = 'urban'
+                      AND observation.metadata->>'observation_set' IS DISTINCT FROM 'old'
                       AND observation.road_id = ANY(%s)
                       AND urban.asset_type = ANY(%s)
                       AND (
@@ -390,6 +391,7 @@ def count_saved_street_range_assets(
                     FROM ai_observations AS observation
                     CROSS JOIN selection
                     WHERE observation.intelligence_type = 'building'
+                      AND observation.metadata->>'observation_set' IS DISTINCT FROM 'old'
                       AND observation.road_id = ANY(%s)
                       AND NOT COALESCE(
                           observation.metadata @> '{"retired": true}'::jsonb,

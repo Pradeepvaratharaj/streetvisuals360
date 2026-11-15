@@ -83,6 +83,8 @@ def review_queue(run_id, *, offset=0, connection_factory=get_database_connection
             cursor.execute(f"""
                 SELECT DISTINCT canonical_object_id, object_type
                 FROM ai_observations AS observation WHERE {group_scope}
+                  AND observation.metadata->>'observation_set' IS DISTINCT FROM 'old'
+                  AND observation.object_type NOT IN ('ac_condenser', 'urban_visual_analysis')
                   AND canonical_object_id IS NOT NULL AND review_status='human_verified'
                 ORDER BY canonical_object_id
             """, group_parameters)
@@ -98,6 +100,8 @@ def review_queue(run_id, *, offset=0, connection_factory=get_database_connection
                 FROM ai_observations AS observation
             """ + _PRIMARY_PANORAMA_SQL + f"""
                 WHERE {scope} AND intelligence_type='urban'
+                  AND observation.metadata->>'observation_set' IS DISTINCT FROM 'old'
+                  AND observation.object_type NOT IN ('ac_condenser', 'urban_visual_analysis')
                   AND (object_type <> 'dustbin' OR confidence > 0.90)
                 ORDER BY observation.observation_id LIMIT 201 OFFSET %s
             """, [*parameters, offset])
@@ -125,6 +129,8 @@ def confirm_asset_identity(run_id, observation_ids, reviewer, notes, existing_as
                 SELECT observation_id, object_type, canonical_object_id, review_status, confidence
                 FROM ai_observations AS observation
                 WHERE {scope} AND intelligence_type='urban'
+                  AND observation.metadata->>'observation_set' IS DISTINCT FROM 'old'
+                  AND observation.object_type NOT IN ('ac_condenser', 'urban_visual_analysis')
                   AND observation_id = ANY(%s) ORDER BY observation_id FOR UPDATE
             """, [*parameters, ids])
             rows = cursor.fetchall()
@@ -149,6 +155,8 @@ def confirm_asset_identity(run_id, observation_ids, reviewer, notes, existing_as
             if asset_id:
                 cursor.execute(f"""
                     SELECT 1 FROM ai_observations AS observation WHERE {group_scope} AND object_type=%s
+                      AND observation.metadata->>'observation_set' IS DISTINCT FROM 'old'
+                      AND observation.object_type NOT IN ('ac_condenser', 'urban_visual_analysis')
                       AND canonical_object_id=%s AND review_status='human_verified' LIMIT 1
                 """, [*group_parameters, rows[0][1], asset_id])
                 if cursor.fetchone() is None:

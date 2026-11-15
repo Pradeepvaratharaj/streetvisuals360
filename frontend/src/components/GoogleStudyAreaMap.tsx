@@ -52,6 +52,7 @@ import {
   buildingPanoramaKey,
   buildingUseLabel,
 } from '../utils/buildingSightings'
+import { coverageLines, urbanVisualPopup, urbanVisualRoadSegments, type UrbanVisualEntry, type UrbanVisualMarker } from '../utils/urbanVisualAnalysis'
 
 export type RoadClickLocation = {
   lat: number
@@ -70,35 +71,36 @@ function nearestStreetViewCoveragePoint(
   let nearest: { location: RoadClickLocation; distanceMeters: number } | null = null
 
   features.forEach(({ geometry }) => {
-    const coordinates = geometry.coordinates
-    for (let index = 1; index < coordinates.length; index += 1) {
-      const first = coordinates[index - 1]
-      const second = coordinates[index]
-      if (
-        !Number.isFinite(first[0])
-        || !Number.isFinite(first[1])
-        || !Number.isFinite(second[0])
-        || !Number.isFinite(second[1])
-      ) continue
+    for (const coordinates of coverageLines(geometry)) {
+      for (let index = 1; index < coordinates.length; index += 1) {
+        const first = coordinates[index - 1]
+        const second = coordinates[index]
+        if (
+          !Number.isFinite(first[0])
+          || !Number.isFinite(first[1])
+          || !Number.isFinite(second[0])
+          || !Number.isFinite(second[1])
+        ) continue
 
-      const firstX = (first[0] - point.lng) * metersPerDegreeLng
-      const firstY = (first[1] - point.lat) * metersPerDegreeLat
-      const deltaX = (second[0] - first[0]) * metersPerDegreeLng
-      const deltaY = (second[1] - first[1]) * metersPerDegreeLat
-      const lengthSquared = deltaX * deltaX + deltaY * deltaY
-      const fraction = lengthSquared === 0
-        ? 0
-        : Math.max(0, Math.min(1, -(firstX * deltaX + firstY * deltaY) / lengthSquared))
-      const x = firstX + fraction * deltaX
-      const y = firstY + fraction * deltaY
-      const distanceMeters = Math.hypot(x, y)
-      if (nearest && distanceMeters >= nearest.distanceMeters) continue
-      nearest = {
-        location: {
-          lat: point.lat + y / metersPerDegreeLat,
-          lng: point.lng + x / metersPerDegreeLng,
-        },
-        distanceMeters,
+        const firstX = (first[0] - point.lng) * metersPerDegreeLng
+        const firstY = (first[1] - point.lat) * metersPerDegreeLat
+        const deltaX = (second[0] - first[0]) * metersPerDegreeLng
+        const deltaY = (second[1] - first[1]) * metersPerDegreeLat
+        const lengthSquared = deltaX * deltaX + deltaY * deltaY
+        const fraction = lengthSquared === 0
+          ? 0
+          : Math.max(0, Math.min(1, -(firstX * deltaX + firstY * deltaY) / lengthSquared))
+        const x = firstX + fraction * deltaX
+        const y = firstY + fraction * deltaY
+        const distanceMeters = Math.hypot(x, y)
+        if (nearest && distanceMeters >= nearest.distanceMeters) continue
+        nearest = {
+          location: {
+            lat: point.lat + y / metersPerDegreeLat,
+            lng: point.lng + x / metersPerDegreeLng,
+          },
+          distanceMeters,
+        }
       }
     }
   })
@@ -120,6 +122,10 @@ type LoadState = 'loading' | 'ready' | 'empty' | 'error'
 
 export type GoogleStudyAreaMapProps = {
   activeModule: IntelligenceMapModule
+  urbanVisualActive?: boolean
+  urbanVisualMarkers?: UrbanVisualMarker[]
+  urbanVisualError?: string
+  onUrbanVisualEvidenceOpen?: (entry: UrbanVisualEntry) => void
   onRoadSelect: (road: RoadFeature | null, location: RoadClickLocation | null) => void
   onSummaryLoad: (summary: RoadSummary | null) => void
   dataRevision: number
@@ -282,6 +288,10 @@ function pointLocation(
 }
 
 function GoogleStudyAreaMap({
+  urbanVisualActive = false,
+  urbanVisualMarkers = [],
+  urbanVisualError = '',
+  onUrbanVisualEvidenceOpen,
   onRoadSelect,
   onSummaryLoad,
   dataRevision,
@@ -389,6 +399,32 @@ function GoogleStudyAreaMap({
     if (!map || !bounds || bounds.isEmpty()) return
     map.fitBounds(bounds, { top: 72, right: 72, bottom: 72, left: 72 })
   }, [])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || mapState !== 'ready' || !urbanVisualActive) return
+    const info = new google.maps.InfoWindow()
+    const lines = urbanVisualRoadSegments(urbanVisualMarkers, availableStreetViewCoverageRef.current)
+      .map(({ marker, coordinates }) => {
+        const line = new google.maps.Polyline({
+          map, path: coordinates.map(([lng, lat]) => ({ lat, lng })),
+          strokeColor: '#dc2626', strokeOpacity: 1, strokeWeight: 7, zIndex: 40,
+        })
+        line.addListener('click', (event: google.maps.MapMouseEvent) => {
+          info.setContent(urbanVisualPopup(marker, (entry) => onUrbanVisualEvidenceOpen?.(entry)))
+          if (event.latLng) info.setPosition(event.latLng)
+          info.open({ map })
+        })
+        return line
+      })
+    return () => {
+      info.close()
+      lines.forEach((line) => {
+        google.maps.event.clearInstanceListeners(line)
+        line.setMap(null)
+      })
+    }
+  }, [mapState, roadState, urbanVisualActive, urbanVisualMarkers, onUrbanVisualEvidenceOpen])
 
   useEffect(() => {
     onRoadSelectRef.current = onRoadSelect
@@ -1096,15 +1132,15 @@ function GoogleStudyAreaMap({
       zIndex: 6,
     })
     streetViewCoverageLayerRef.current?.setMap(
-      roadOverlaysVisible && layers.streetViewCoverage ? mapRef.current : null,
+      roadOverlaysVisible && (layers.streetViewCoverage || urbanVisualActive) ? mapRef.current : null,
     )
     verifiedCoverageLayerRef.current?.setMap(
-      roadOverlaysVisible && layers.streetViewCoverage ? mapRef.current : null,
+      roadOverlaysVisible && (layers.streetViewCoverage || urbanVisualActive) ? mapRef.current : null,
     )
     resolvedStreetLayerRef.current?.setMap(
       roadOverlaysVisible ? mapRef.current : null,
     )
-  }, [activeModule, layers, mapState])
+  }, [activeModule, layers, mapState, urbanVisualActive])
 
   useEffect(() => {
     if (mapState !== 'ready') return
@@ -1583,6 +1619,7 @@ function GoogleStudyAreaMap({
     <section className="map-preview" aria-label={activeModule === 'satellite'
       ? 'Google satellite map with official study area'
       : 'Google map with official study area and OSM roads'}>
+      {urbanVisualActive && urbanVisualError && <p role="alert">{urbanVisualError}</p>}
       <div className="map-toolbar">
         <div className="map-layer-control map-layer-control--toolbar" aria-label="Map layers">
           <strong>Layers</strong>

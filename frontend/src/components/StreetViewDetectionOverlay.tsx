@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { detectionView, projectDetection } from '../services/detectionProjection'
+import { detectionView, projectDetection, type DetectionView } from '../services/detectionProjection'
 import type { BuildingObservation, UrbanAssetInventoryItem } from '../services/api'
 import {
   buildingSightingIdentifier,
@@ -9,12 +9,12 @@ import {
 
 export default function StreetViewDetectionOverlay({ panorama, detail, selected = false }: {
   panorama: google.maps.StreetViewPanorama | null
-  detail: UrbanAssetInventoryItem | BuildingObservation
+  detail: UrbanAssetInventoryItem | BuildingObservation | DetectionView
   selected?: boolean
 }) {
   const host = useRef<HTMLDivElement>(null)
   const [projection, setProjection] = useState<{ points: number[][]; width: number; height: number } | null>(null)
-  const view = detectionView(detail)
+  const view = 'panoramaId' in detail ? detail : detectionView(detail)
   useEffect(() => {
     if (!panorama || !host.current) return
     const element = host.current
@@ -22,7 +22,7 @@ export default function StreetViewDetectionOverlay({ panorama, detail, selected 
     const update = () => {
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
-        const v = detectionView(detail), pov = panorama.getPov()
+        const v = 'panoramaId' in detail ? detail : detectionView(detail), pov = panorama.getPov()
         const { width, height } = element.getBoundingClientRect()
         const points = v && panorama.getPano() === v.panoramaId && panorama.getVisible() && panorama.getStatus() === 'OK'
           ? projectDetection(v, pov.heading, pov.pitch, panorama.getZoom(), width, height) : []

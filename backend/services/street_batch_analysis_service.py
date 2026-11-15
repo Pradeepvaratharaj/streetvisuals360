@@ -668,10 +668,12 @@ def get_street_batch_progress(
                              AND review_status='human_verified'
                        )::int
                 FROM ai_observations
-                WHERE run_id=%s OR metadata->>'analysis_job_id' IN (
+                WHERE (run_id=%s OR metadata->>'analysis_job_id' IN (
                     SELECT jsonb_array_elements_text(processing_metadata->'street_job_ids')
                     FROM analysis_runs WHERE run_id=%s
-                )
+                ))
+                  AND metadata->>'observation_set' IS DISTINCT FROM 'old'
+                  AND (intelligence_type <> 'urban' OR object_type <> 'ac_condenser')
                 GROUP BY {class_column}
                 ORDER BY {class_column}
                 """,
@@ -687,10 +689,13 @@ def get_street_batch_progress(
                        COUNT(*)::int
                 FROM ai_observations AS observation
                 JOIN ai_models AS model ON model.model_id=observation.model_id
-                WHERE observation.run_id=%s OR observation.metadata->>'analysis_job_id' IN (
+                WHERE (observation.run_id=%s OR observation.metadata->>'analysis_job_id' IN (
                     SELECT jsonb_array_elements_text(processing_metadata->'street_job_ids')
                     FROM analysis_runs WHERE run_id=%s
-                )
+                ))
+                  AND observation.metadata->>'observation_set' IS DISTINCT FROM 'old'
+                  AND (observation.intelligence_type <> 'urban'
+                       OR observation.object_type <> 'ac_condenser')
                 GROUP BY model.model_name, {model_class_column}
                 ORDER BY model.model_name, {model_class_column}
                 """,

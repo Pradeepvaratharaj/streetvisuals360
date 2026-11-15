@@ -44,6 +44,7 @@ class AuthorizedImageRequest(AnalysisContract):
     height: int | None = Field(default=None, ge=1, le=640)
     configuration_version: str | None = Field(default=None, min_length=1, max_length=100)
     authorization_reference: str = Field(min_length=1, max_length=1000)
+    require_fresh_physical_view: bool = False
 
 
 class AuthorizedImage(AnalysisContract):

@@ -1,6 +1,6 @@
 import io
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from PIL import Image
 from botocore.exceptions import UnauthorizedSSOTokenError
@@ -87,6 +87,30 @@ def building_response(buildings=None):
     }
 
 
+def combined_response(detections=None, buildings=None):
+    urban = response(detections)["output"]["message"]["content"][0]["toolUse"]["input"]
+    building = building_response(buildings)["output"]["message"]["content"][0]["toolUse"]["input"]
+    return {
+        "stopReason": "tool_use",
+        "output": {"message": {"content": [{"toolUse": {
+            "name": "report_combined_observations",
+            "input": {**urban, **building},
+        }}]}},
+        "usage": {"inputTokens": 320, "outputTokens": 80},
+    }
+
+
+def combined_visual_response(detections=None, buildings=None, *, road=None, findings=None):
+    result = combined_response(detections, buildings)
+    tool = result["output"]["message"]["content"][0]["toolUse"]
+    tool["name"] = "report_combined_visual_observations"
+    tool["input"].update({
+        "road": road or {"status": "unknown", "material": "unknown", "evidence": ""},
+        "findings": findings or [],
+    })
+    return result
+
+
 def rooftop_response(solar_status="visible"):
     return {
         "stopReason": "tool_use",
@@ -117,6 +141,85 @@ class NovaLiteInferenceTests(unittest.TestCase):
         )
         return service, client
 
+    def test_expired_sso_is_detected_before_client_is_created(self):
+        session = Mock()
+        session.get_credentials.return_value.get_frozen_credentials.side_effect = (
+            UnauthorizedSSOTokenError(error_msg="Expired")
+        )
+        service = NovaLiteInferenceService(NovaLiteSettings(
+            "ap-south-1", "streetvisuals-bedrock", NOVA_LITE_MODEL_ID_DEFAULT, 400,
+        ))
+        with patch("boto3.Session", return_value=session):
+            with self.assertRaisesRegex(InferenceConfigurationError, "SSO session"):
+                service.validate_configuration()
+        session.client.assert_not_called()
+
+    def test_combined_inference_uses_one_call_and_preserves_both_domains(self):
+        service, client = self.service(combined_response())
+        result = service.analyze_combined_image(image_bytes(), "image/jpeg")
+
+        client.converse.assert_called_once()
+        self.assertEqual(result["urban"]["detections"][0]["model_class"], "road_sign")
+        self.assertEqual(result["building"]["buildings"][0]["building_use"], "commercial")
+        self.assertEqual(len(result["building"]["buildings"][0]["air_conditioners"]), 1)
+        self.assertEqual(result["urban"]["image"]["sha256"], result["building"]["image"]["sha256"])
+        self.assertEqual(result["building"]["usage"], {})
+        schema = client.converse.call_args.kwargs["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"]
+        self.assertEqual(schema["required"], ["detections", "buildings"])
+
+    def test_combined_inference_accepts_empty_arrays(self):
+        service, _ = self.service(combined_response([], []))
+        result = service.analyze_combined_image(image_bytes(), "image/jpeg")
+        self.assertEqual(result["urban"]["detections"], [])
+        self.assertEqual(result["building"]["buildings"], [])
+
+    def test_combined_inference_rejects_truncation_or_missing_domain(self):
+        truncated = combined_response()
+        truncated["stopReason"] = "max_tokens"
+        missing = combined_response()
+        del missing["output"]["message"]["content"][0]["toolUse"]["input"]["buildings"]
+        for result in (truncated, missing):
+            with self.subTest(result=result), self.assertRaises(UrbanAssetInferenceError):
+                self.service(result)[0].analyze_combined_image(image_bytes(), "image/jpeg")
+
+    def test_combined_inference_rejects_invalid_domain(self):
+        invalid = combined_response()
+        invalid["output"]["message"]["content"][0]["toolUse"]["input"]["buildings"][0]["building_use"] = "unrecognized"
+        with self.assertRaises(UrbanAssetInferenceError):
+            self.service(invalid)[0].analyze_combined_image(image_bytes(), "image/jpeg")
+
+    def test_combined_visual_one_call_and_direction_fencing(self):
+        response_data = combined_visual_response(
+            road={"status": "damaged", "material": "asphalt", "evidence": "pothole"},
+            findings=[{
+                "category": "road_condition", "feature": "road_surface", "status": "damaged",
+                "description": "pothole", "recommendation": "", "confidence": .9,
+                "bbox_1000": [10, 200, 200, 500],
+            }],
+        )
+        service, client = self.service(response_data)
+        forward = service.analyze_combined_image(image_bytes(), "image/jpeg", road_forward=True)
+        client.converse.assert_called_once()
+        self.assertEqual(forward["visual"]["analysis"]["road"]["status"], "damaged")
+        self.assertEqual(len(forward["visual"]["analysis"]["findings"]), 1)
+        self.assertEqual(forward["urban"]["image"]["sha256"], forward["visual"]["image_sha256"])
+        schema = client.converse.call_args.kwargs["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"]
+        self.assertEqual(schema["required"], ["detections", "buildings", "road", "findings"])
+        side = service.analyze_combined_image(image_bytes(), "image/jpeg", road_forward=False)
+        self.assertEqual(side["visual"]["analysis"]["road"]["status"], "unknown")
+        self.assertEqual(side["visual"]["analysis"]["findings"], [])
+        self.assertEqual(side["visual"]["rejected_finding_reasons"], {"wrong_direction": 1})
+
+    def test_combined_visual_requires_all_domains_and_complete_tool_result(self):
+        for mutation in ("missing_visual", "truncated"):
+            result = combined_visual_response()
+            if mutation == "missing_visual":
+                del result["output"]["message"]["content"][0]["toolUse"]["input"]["findings"]
+            else:
+                result["stopReason"] = "max_tokens"
+            with self.subTest(mutation=mutation), self.assertRaises(UrbanAssetInferenceError):
+                self.service(result)[0].analyze_combined_image(image_bytes(), "image/jpeg", road_forward=True)
+
     def test_emits_existing_class_and_converts_boxes_to_image_coordinates(self):
         service, client = self.service()
         result = service.infer(image_bytes(), "image/jpeg")
@@ -143,7 +246,7 @@ class NovaLiteInferenceTests(unittest.TestCase):
             [
                 "road_sign", "electric_pole", "street_light", "dustbin",
                 "street_board", "transformer",
-                "tree", "ac_condenser", "government_building",
+                "tree", "government_building",
             ],
         )
 
@@ -169,12 +272,6 @@ class NovaLiteInferenceTests(unittest.TestCase):
                 "evidence_text": "",
             },
             {
-                "asset_type": "ac_condenser",
-                "confidence": 0.92,
-                "bbox_1000": {"x1": 300, "y1": 200, "x2": 450, "y2": 500},
-                "evidence_text": "",
-            },
-            {
                 "asset_type": "government_building",
                 "confidence": 0.94,
                 "bbox_1000": {"x1": 500, "y1": 100, "x2": 950, "y2": 900},
@@ -186,12 +283,23 @@ class NovaLiteInferenceTests(unittest.TestCase):
 
         self.assertEqual(
             [(item["class_id"], item["model_class"]) for item in result["detections"]],
-            [(6, "tree"), (7, "ac_condenser"), (8, "government_building")],
+            [(6, "tree"), (8, "government_building")],
         )
-        self.assertEqual(result["detections"][2]["evidence_text"], "அரசு")
+        self.assertEqual(result["detections"][1]["evidence_text"], "அரசு")
         prompt = client.converse.call_args.kwargs["messages"][0]["content"][0]["text"]
         self.assertIn("Government", prompt)
         self.assertIn("அரசு", prompt)
+
+    def test_rejects_ac_condenser_as_an_urban_detection(self):
+        service, _ = self.service(response([{
+            "asset_type": "ac_condenser",
+            "confidence": 0.92,
+            "bbox_1000": {"x1": 300, "y1": 200, "x2": 450, "y2": 500},
+            "evidence_text": "",
+        }]))
+
+        with self.assertRaisesRegex(UrbanAssetInferenceError, "unsupported asset class"):
+            service.infer(image_bytes(), "image/jpeg")
 
     def test_ignores_government_building_without_explicit_signage(self):
         service, _ = self.service(response([{

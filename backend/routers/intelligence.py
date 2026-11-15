@@ -56,6 +56,7 @@ from services.urban_asset_inference_service import (
     inference_is_enabled,
 )
 from services.nova_lite_inference_service import get_nova_lite_inference_service
+from services.urban_visual_analysis_service import list_urban_visual_analysis
 from services.urban_asset_query_service import (
     UrbanAssetQueryStreetNotFound,
     query_urban_asset_inventory,
@@ -622,6 +623,14 @@ def retry_urban_asset_street_batch(
         raise HTTPException(
             status_code=503, detail="Street batch retry is unavailable"
         ) from error
+
+
+@router.get("/urban-analysis/observations", tags=["urban-analysis"])
+def urban_visual_observations():
+    try:
+        return list_urban_visual_analysis()
+    except (psycopg.Error, OSError, ValueError) as error:
+        raise HTTPException(status_code=503, detail="Urban analysis observations are unavailable") from error
 
 
 @router.get(

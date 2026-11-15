@@ -4,6 +4,46 @@ let analysisSessionRequest: Promise<string> | null = null
 let analysisSessionRenewal: Promise<string> | null = null
 let analysisSessionGeneration = 0
 
+export type UrbanVisualCategory = 'road' | 'road-condition' | 'accessibility' | 'gap-analysis'
+export type UrbanGapAsset = 'road_sign' | 'electric_pole' | 'street_light' | 'transformer' | 'dustbin' | 'street_board' | 'tree' | 'government_building'
+export type UrbanVisualFinding = {
+  observation_id: number
+  category: 'road_condition' | 'road_features' | 'accessibility' | 'infrastructure_gap'
+  feature: string
+  status: 'visible' | 'damaged' | 'suggestion' | 'not_visible'
+  description: string
+  recommendation: string
+  confidence: number
+  bbox_1000: number[]
+}
+export type UrbanVisualView = {
+  job_id: number
+  road_id: number | null
+  panorama_id: string
+  heading: number
+  pitch: number
+  field_of_view: number
+  latitude: number
+  longitude: number
+  image_width: number
+  image_height: number
+  rejected_findings_count: number
+  road_assessment_rejected: boolean
+  road: {
+    status: 'good' | 'damaged' | 'unknown'
+    material: string
+    evidence: string
+  }
+  findings: UrbanVisualFinding[]
+}
+export type UrbanVisualResults = { run_id: number | null; views: UrbanVisualView[] }
+
+export async function fetchUrbanVisualResults(signal?: AbortSignal): Promise<UrbanVisualResults> {
+  const response = await fetch(`${API_BASE_URL}/intelligence/urban-analysis/observations`, { signal })
+  if (!response.ok) throw new Error('Urban analysis observations could not be loaded.')
+  return response.json() as Promise<UrbanVisualResults>
+}
+
 async function requestAnalysisSession(generation: number): Promise<string> {
   const response = await fetch(`${API_BASE_URL}/auth/analysis/session`, {
     method: 'POST',
@@ -133,7 +173,7 @@ export type StreetViewCoverageCollection = {
   features: Array<{
     type: 'Feature'
     id: number
-    geometry: { type: 'LineString'; coordinates: number[][] }
+    geometry: { type: 'LineString'; coordinates: number[][] } | { type: 'MultiLineString'; coordinates: number[][][] }
     properties: {
       road_id: number
       availability: 'available' | 'unavailable'
@@ -466,7 +506,6 @@ export type UrbanAssetType =
   | 'dustbin'
   | 'street_board'
   | 'tree'
-  | 'ac_condenser'
   | 'government_building'
 
 export type UrbanAssetModelProvider = 'ultralytics' | 'amazon-bedrock'

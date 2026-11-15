@@ -13,12 +13,19 @@ from tests import test_street_batch_analysis as fixtures
 from tests import test_analysis_session_auth as auth_fixtures
 from tests.scheduler_postgis_harness import TEST_DATABASE_ENV, EXPECTED_TEST_DATABASE, scheduler_test_connection
 from services.area_batch_analysis_service import (plan_area_batch, public_plan, schedule_area_batch,
-    area_batch_progress, execute_area_batch, pause_area_batch, AreaBatchError)
+    area_batch_progress, execute_area_batch, pause_area_batch, AreaBatchError,
+    plan_combined_area_batch, schedule_combined_area_batch, execute_combined_area_batch,
+    prepare_combined_area_resume, plan_urban_visual_refetch,
+    schedule_urban_visual_refetch, execute_urban_visual_refetch)
 from services.asset_identity_review_service import review_queue, confirm_asset_identity
 from services.urban_asset_analysis_service import UrbanAssetBatchWorker, claim_next_analysis_job
-from services.imagery_quota_service import register_authorization_quota
+from services.imagery_quota_service import (
+    register_authorization_quota, reserve_image_request, ImageryPhysicalDuplicateError,
+    get_quota_status, mark_retrieval_consumed,
+)
 from schemas.urban_asset_analysis import AuthorizedImage
 from services.authorized_imagery_service import ImageryAuthorizationError
+from services.urban_visual_analysis_service import list_urban_visual_analysis
 
 
 @unittest.skipUnless(os.getenv(TEST_DATABASE_ENV) == EXPECTED_TEST_DATABASE, 'Isolated test DB required')
@@ -40,6 +47,679 @@ class AreaBatchIntegrationTests(unittest.TestCase):
         plan = plan or self.plan()
         return schedule_area_batch(self.authorization,self.fixture.model,'test-owner',plan['plan_id'],budget,
             connection_factory=scheduler_test_connection,scope_validator=lambda *_: None)
+
+    def combined_plan(self, count=2):
+        return plan_combined_area_batch(
+            self.authorization, self.fixture.model, count,
+            connection_factory=scheduler_test_connection, scope_validator=lambda *_: None,
+        )
+
+    def schedule_combined(self, plan):
+        return schedule_combined_area_batch(
+            self.authorization, self.fixture.model, 'test-owner',
+            plan['plan_id'], plan['requested_image_count'],
+            connection_factory=scheduler_test_connection, scope_validator=lambda *_: None,
+        )
+
+    def combined_worker_setup(self):
+        from services.nova_lite_inference_service import NovaLiteInferenceService, NovaLiteSettings
+        from tests.test_nova_lite_inference_service import combined_visual_response
+        buffer = io.BytesIO()
+        Image.new('RGB', (640, 640)).save(buffer, format='PNG')
+        pixels = buffer.getvalue()
+        adapter = Mock()
+        def fetch(request, **_):
+            return AuthorizedImage(
+                pixels=pixels, content_type='image/png', source_provider=request.source_provider,
+                source_image_identifier=request.source_image_identifier,
+                view_identifier=request.view_identifier, evidence_source_type='streetview',
+                panorama_id=request.source_image_identifier, camera_location=request.camera_location,
+                heading=request.heading, pitch=request.pitch, field_of_view=request.field_of_view,
+                width=640, height=640, authorization=self.authorization,
+            )
+        adapter.fetch.side_effect = fetch
+        client = Mock()
+        client.converse.return_value = combined_visual_response()
+        service = NovaLiteInferenceService(
+            NovaLiteSettings.from_environment(), client_factory=lambda *_: client,
+        )
+        def worker_factory(*args, **kwargs):
+            return UrbanAssetBatchWorker(
+                *args, **kwargs, nova_lite_service_factory=lambda: service,
+            )
+        return adapter, client, worker_factory
+
+    def test_combined_batch_saves_both_domains_and_ac_with_one_call_per_image(self):
+        plan = self.combined_plan()
+        run = self.schedule_combined(plan)
+        adapter, client, worker_factory = self.combined_worker_setup()
+        result = execute_combined_area_batch(
+            run['urban_run_id'], connection_factory=scheduler_test_connection,
+            adapter_factory=lambda: adapter, worker_factory=worker_factory,
+        )
+        self.assertEqual(result['statuses'], {'completed': 2})
+        self.assertFalse(result['paused'])
+        self.assertEqual(adapter.fetch.call_count, 2)
+        self.assertEqual(client.converse.call_count, 2)
+        self.assertTrue(all(call.args[0].require_fresh_physical_view for call in adapter.fetch.call_args_list))
+        urban = area_batch_progress(run['urban_run_id'], connection_factory=scheduler_test_connection)
+        building = area_batch_progress(
+            run['building_run_id'], intelligence_type='building',
+            connection_factory=scheduler_test_connection,
+        )
+        self.assertEqual(urban['raw_counts'], {'road_sign': 2})
+        self.assertEqual(building['raw_counts'], {'commercial': 2})
+        with scheduler_test_connection() as connection:
+            ac_count = connection.execute(
+                "SELECT COUNT(*) FROM building_observations WHERE jsonb_array_length(attributes->'air_conditioners')=1"
+            ).fetchone()[0]
+            self.assertEqual(ac_count, 2)
+
+    def test_new_combined_batch_saves_three_domains_and_only_one_forward_view(self):
+        from tests.test_nova_lite_inference_service import combined_visual_response
+        plan = self.combined_plan(count=4)
+        self.assertEqual(plan['forward_road_views'], 1)
+        directions = {p.heading: p.source_metadata['road_forward'] for p in plan['_payloads']}
+        self.assertEqual(directions, {0: False, 90: True, 180: False, 270: False})
+        run = self.schedule_combined(plan)
+        adapter, client, worker_factory = self.combined_worker_setup()
+        client.converse.return_value = combined_visual_response(
+            road={'status': 'damaged', 'material': 'asphalt', 'evidence': 'pothole'},
+            findings=[
+                {'category': 'road_condition', 'feature': 'road_surface',
+                 'status': 'damaged', 'description': 'pothole', 'recommendation': '',
+                 'confidence': .8, 'bbox_1000': [100, 500, 300, 900]},
+                {'category': 'accessibility', 'feature': 'footpath',
+                 'status': 'visible', 'description': 'footpath', 'recommendation': '',
+                 'confidence': .8, 'bbox_1000': [100, 500, 300, 900]},
+            ],
+        )
+        result = execute_combined_area_batch(
+            run['urban_run_id'], connection_factory=scheduler_test_connection,
+            adapter_factory=lambda: adapter, worker_factory=worker_factory,
+        )
+        self.assertEqual(result['statuses'], {'completed': 4})
+        self.assertEqual(adapter.fetch.call_count, 4)
+        self.assertEqual(client.converse.call_count, 4)
+        visual = list_urban_visual_analysis(connection_factory=scheduler_test_connection)
+        self.assertEqual(visual['run_id'], run['urban_run_id'])
+        self.assertEqual(len(visual['views']), 4)
+        self.assertTrue(all(v['road_id'] == self.fixture.road_id for v in visual['views']))
+        self.assertEqual({v['heading']: v['road']['status'] for v in visual['views']},
+                         {0: 'unknown', 90: 'damaged', 180: 'unknown', 270: 'unknown'})
+        self.assertEqual(sum(len(v['findings']) for v in visual['views']), 5)
+        with scheduler_test_connection() as connection:
+            counts = dict(connection.execute(
+                "SELECT object_type, count(*) FROM ai_observations GROUP BY object_type"
+            ).fetchall())
+            metadata = connection.execute(
+                "SELECT result_metadata FROM urban_asset_analysis_jobs WHERE analysis_run_id=%s",
+                (run['urban_run_id'],),
+            ).fetchall()
+        self.assertEqual(counts, {'road_sign': 4, 'building': 4, 'urban_visual_analysis': 5})
+        self.assertTrue(all(len(item[0]['persisted_observation_ids']) == 2 for item in metadata))
+        self.assertEqual(sum(len(item[0]['visual_observation_ids']) for item in metadata), 5)
+        queue = review_queue(run['urban_run_id'], connection_factory=scheduler_test_connection)
+        self.assertEqual(len(queue['observations']), 4)
+        finding_id = next(f['observation_id'] for v in visual['views'] for f in v['findings'])
+        with self.assertRaises(ValueError):
+            confirm_asset_identity(
+                run['urban_run_id'], [finding_id], 'reviewer', 'not an asset identity',
+                connection_factory=scheduler_test_connection,
+            )
+        self.assertEqual(
+            area_batch_progress(run['urban_run_id'], connection_factory=scheduler_test_connection)['raw_counts'],
+            {'road_sign': 4},
+        )
+
+    def test_new_combined_visual_insert_failure_rolls_back_all_domains(self):
+        from tests.test_nova_lite_inference_service import combined_visual_response
+        run = self.schedule_combined(self.combined_plan(count=1))
+        adapter, client, worker_factory = self.combined_worker_setup()
+        client.converse.return_value = combined_visual_response(findings=[{
+            'category': 'accessibility', 'feature': 'footpath', 'status': 'visible',
+            'description': 'footpath', 'recommendation': '', 'confidence': .8,
+            'bbox_1000': [100, 500, 300, 900],
+        }])
+        with scheduler_test_connection() as connection:
+            connection.execute("""
+                ALTER TABLE urban_observations ADD CONSTRAINT reject_combined_visual_fixture
+                CHECK (asset_type <> 'urban_visual_analysis')
+            """)
+        try:
+            result = execute_combined_area_batch(
+                run['urban_run_id'], connection_factory=scheduler_test_connection,
+                adapter_factory=lambda: adapter, worker_factory=worker_factory,
+            )
+            self.assertNotEqual(result['statuses'], {'completed': 1})
+            self.assertEqual(client.converse.call_count, 1)
+            with scheduler_test_connection() as connection:
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM ai_observations").fetchone()[0], 0)
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM observation_evidence").fetchone()[0], 0)
+        finally:
+            with scheduler_test_connection() as connection:
+                connection.execute("ALTER TABLE urban_observations DROP CONSTRAINT reject_combined_visual_fixture")
+
+    def test_new_combined_rejects_modified_forward_flag_before_fetch(self):
+        run = self.schedule_combined(self.combined_plan(count=1))
+        adapter, client, worker_factory = self.combined_worker_setup()
+        with scheduler_test_connection() as connection:
+            connection.execute("""
+                UPDATE urban_asset_analysis_jobs
+                SET source_metadata=jsonb_set(source_metadata,'{road_forward}','true'::jsonb)
+                WHERE analysis_run_id=%s
+            """, (run['urban_run_id'],))
+        result = execute_combined_area_batch(
+            run['urban_run_id'], connection_factory=scheduler_test_connection,
+            adapter_factory=lambda: adapter, worker_factory=worker_factory,
+        )
+        self.assertEqual(result['statuses'], {'failed': 1})
+        adapter.fetch.assert_not_called()
+        client.converse.assert_not_called()
+
+    def test_new_combined_fences_lease_lost_during_inference(self):
+        from tests.test_nova_lite_inference_service import combined_visual_response
+        run = self.schedule_combined(self.combined_plan(count=1))
+        adapter, client, worker_factory = self.combined_worker_setup()
+        def lose_lease(**_):
+            with scheduler_test_connection() as connection:
+                connection.execute("""
+                    UPDATE urban_asset_analysis_jobs SET lease_generation=lease_generation+1
+                    WHERE analysis_run_id=%s
+                """, (run['urban_run_id'],))
+            return combined_visual_response()
+        client.converse.side_effect = lose_lease
+        result = execute_combined_area_batch(
+            run['urban_run_id'], connection_factory=scheduler_test_connection,
+            adapter_factory=lambda: adapter, worker_factory=worker_factory,
+        )
+        self.assertEqual(result['statuses'], {'running': 1})
+        self.assertTrue(result['paused'])
+        with scheduler_test_connection() as connection:
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM ai_observations").fetchone()[0], 0)
+            self.assertEqual(connection.execute("SELECT COUNT(*) FROM observation_evidence").fetchone()[0], 0)
+
+    def test_new_combined_rejects_protocol_downgrade_before_fetch(self):
+        from services.nova_lite_inference_service import NOVA_LITE_COMBINED_CONFIG_VERSION
+        run = self.schedule_combined(self.combined_plan(count=1))
+        adapter, client, worker_factory = self.combined_worker_setup()
+        with scheduler_test_connection() as connection:
+            connection.execute("""
+                UPDATE urban_asset_analysis_jobs SET inference_config_version=%s
+                WHERE analysis_run_id=%s
+            """, ('gsv-static-views-v1:' + NOVA_LITE_COMBINED_CONFIG_VERSION, run['urban_run_id']))
+        result = execute_combined_area_batch(
+            run['urban_run_id'], connection_factory=scheduler_test_connection,
+            adapter_factory=lambda: adapter, worker_factory=worker_factory,
+        )
+        self.assertEqual(result['statuses'], {'failed': 1})
+        adapter.fetch.assert_not_called()
+        client.converse.assert_not_called()
+
+    def test_new_combined_with_no_road_tangent_selects_no_forward_view(self):
+        with scheduler_test_connection() as connection:
+            connection.execute("""
+                UPDATE roads SET geometry=ST_GeomFromText(
+                    'MULTILINESTRING((76.983 11.03, 76.983 11.03))',4326
+                ) WHERE id=%s
+            """, (self.fixture.road_id,))
+        plan = self.combined_plan(count=4)
+        self.assertEqual(plan['forward_road_views'], 0)
+        self.assertFalse(any(p.source_metadata['road_forward'] for p in plan['_payloads']))
+
+    def test_legacy_combined_job_keeps_two_domain_protocol(self):
+        from services.nova_lite_inference_service import NOVA_LITE_COMBINED_CONFIG_VERSION
+        from tests.test_nova_lite_inference_service import combined_response
+        run = self.schedule_combined(self.combined_plan(count=1))
+        with scheduler_test_connection() as connection:
+            connection.execute("""
+                UPDATE urban_asset_analysis_jobs SET inference_config_version=%s
+                WHERE analysis_run_id=%s
+            """, ('gsv-static-views-v1:' + NOVA_LITE_COMBINED_CONFIG_VERSION, run['urban_run_id']))
+            connection.execute("""
+                UPDATE analysis_runs SET processing_metadata=processing_metadata - 'combined_visual_version'
+                WHERE run_id=ANY(%s)
+            """, ([run['urban_run_id'], run['building_run_id']],))
+        adapter, client, worker_factory = self.combined_worker_setup()
+        client.converse.return_value = combined_response()
+        result = execute_combined_area_batch(
+            run['urban_run_id'], connection_factory=scheduler_test_connection,
+            adapter_factory=lambda: adapter, worker_factory=worker_factory,
+        )
+        self.assertEqual(result['statuses'], {'completed': 1})
+        self.assertEqual(client.converse.call_count, 1)
+        self.assertEqual(list_urban_visual_analysis(connection_factory=scheduler_test_connection)['views'], [])
+
+    def test_visual_refetch_preserves_pilot_results_and_attempts_each_view_once(self):
+        run = self.schedule_combined(self.combined_plan())
+        adapter, client, worker_factory = self.combined_worker_setup()
+        execute_combined_area_batch(
+            run['urban_run_id'], connection_factory=scheduler_test_connection,
+            adapter_factory=lambda: adapter, worker_factory=worker_factory,
+        )
+        plan = plan_urban_visual_refetch(
+            run['urban_run_id'], self.authorization,
+            connection_factory=scheduler_test_connection, scope_validator=lambda *_: None,
+        )
+        self.assertEqual(plan['new_image_requests'], 2)
+        self.assertLessEqual(plan['forward_road_views'], 1)
+        visual = schedule_urban_visual_refetch(
+            run['urban_run_id'], self.authorization, 'test-owner', plan['plan_id'], 2,
+            connection_factory=scheduler_test_connection, scope_validator=lambda *_: None,
+        )
+        client.converse.return_value = {
+            'stopReason': 'tool_use', 'output': {'message': {'content': [{'toolUse': {
+                'name': 'report_urban_visual_analysis',
+                'input': {
+                    'road': {'status': 'unknown', 'material': 'unknown', 'evidence': ''},
+                    'findings': [{
+                        'category': 'accessibility', 'feature': 'footpath',
+                        'status': 'visible', 'description': 'Visible footpath',
+                        'recommendation': '', 'confidence': .8,
+                        'bbox_1000': [100, 500, 300, 900],
+                    }, {
+                        'category': 'accessibility', 'feature': 'footpath',
+                        'status': 'visible', 'description': 'Invalid box',
+                        'recommendation': '', 'confidence': .8,
+                        'bbox_1000': [300, 500, 100, 900],
+                    }],
+                },
+            }}]}},
+        }
+        adapter.reset_mock()
+        client.reset_mock()
+        for _ in range(2):
+            execute_urban_visual_refetch(
+                visual['run_id'], connection_factory=scheduler_test_connection,
+                adapter_factory=lambda: adapter, worker_factory=worker_factory,
+            )
+        self.assertEqual(adapter.fetch.call_count, 2)
+        self.assertEqual(client.converse.call_count, 2)
+        with scheduler_test_connection() as connection:
+            rows = connection.execute(
+                """SELECT object_type,count(*) FROM ai_observations
+                   GROUP BY object_type ORDER BY object_type"""
+            ).fetchall()
+            self.assertEqual(dict(rows), {
+                'building': 2, 'road_sign': 2, 'urban_visual_analysis': 2,
+            })
+            results = connection.execute(
+                """SELECT status,result_metadata->'analysis'->'road'->>'status',
+                          source_metadata->>'visual_refetch_of_job_id'
+                   FROM urban_asset_analysis_jobs WHERE analysis_run_id=%s""",
+                (visual['run_id'],),
+            ).fetchall()
+            self.assertTrue(all(status == 'completed' and road == 'unknown' and source
+                                for status, road, source in results))
+            roads_by_job = dict(connection.execute(
+                "SELECT job_id, road_id FROM urban_asset_analysis_jobs WHERE analysis_run_id=%s",
+                (visual['run_id'],),
+            ).fetchall())
+            self.assertTrue(all(road_id is not None for road_id in roads_by_job.values()))
+            connection.execute(
+                """UPDATE ai_observations SET metadata=metadata || '{"observation_set":"old"}'::jsonb
+                   WHERE observation_id=(SELECT MIN(observation_id) FROM ai_observations
+                                         WHERE object_type='urban_visual_analysis')"""
+            )
+        result = list_urban_visual_analysis(connection_factory=scheduler_test_connection)
+        self.assertEqual(result['run_id'], visual['run_id'])
+        self.assertEqual(len(result['views']), 4)
+        self.assertEqual(
+            {view['job_id']: view['road_id'] for view in result['views']
+             if view['job_id'] in roads_by_job},
+            roads_by_job,
+        )
+        self.assertEqual(sum(len(view['findings']) for view in result['views']), 1)
+        self.assertEqual(sum(view['rejected_findings_count'] for view in result['views']), 2)
+        self.schedule_combined(self.combined_plan(count=1))
+        self.assertEqual(
+            list_urban_visual_analysis(connection_factory=scheduler_test_connection)['run_id'],
+            visual['run_id'],
+        )
+
+    def test_visual_refetch_stops_after_consecutive_inference_failures(self):
+        run = self.schedule_combined(self.combined_plan(count=4))
+        adapter, _, worker_factory = self.combined_worker_setup()
+        execute_combined_area_batch(
+            run['urban_run_id'], connection_factory=scheduler_test_connection,
+            adapter_factory=lambda: adapter, worker_factory=worker_factory,
+        )
+        plan = plan_urban_visual_refetch(
+            run['urban_run_id'], self.authorization,
+            connection_factory=scheduler_test_connection, scope_validator=lambda *_: None,
+        )
+        visual = schedule_urban_visual_refetch(
+            run['urban_run_id'], self.authorization, 'test-owner', plan['plan_id'], 4,
+            connection_factory=scheduler_test_connection, scope_validator=lambda *_: None,
+        )
+        failing_worker = Mock()
+        failing_worker.run_one.return_value = SimpleNamespace(
+            status='failed', reason_code='inference_failure',
+        )
+        execute_urban_visual_refetch(
+            visual['run_id'], connection_factory=scheduler_test_connection,
+            adapter_factory=lambda: adapter, worker_factory=lambda *args, **kwargs: failing_worker,
+        )
+        self.assertEqual(failing_worker.run_one.call_count, 3)
+        failing_worker.reset_mock()
+        execute_urban_visual_refetch(
+            visual['run_id'], connection_factory=scheduler_test_connection,
+            adapter_factory=lambda: adapter, worker_factory=lambda *args, **kwargs: failing_worker,
+            max_new_attempts=1,
+        )
+        self.assertEqual(failing_worker.run_one.call_count, 1)
+
+    def test_visual_refetch_rejects_changed_view_before_fetch(self):
+        run = self.schedule_combined(self.combined_plan())
+        adapter, _, worker_factory = self.combined_worker_setup()
+        execute_combined_area_batch(
+            run['urban_run_id'], connection_factory=scheduler_test_connection,
+            adapter_factory=lambda: adapter, worker_factory=worker_factory,
+        )
+        plan = plan_urban_visual_refetch(
+            run['urban_run_id'], self.authorization,
+            connection_factory=scheduler_test_connection, scope_validator=lambda *_: None,
+        )
+        with self.assertRaises(AreaBatchError):
+            schedule_urban_visual_refetch(
+                run['urban_run_id'], self.authorization, 'test-owner', plan['plan_id'], 1,
+                connection_factory=scheduler_test_connection, scope_validator=lambda *_: None,
+            )
+        visual = schedule_urban_visual_refetch(
+            run['urban_run_id'], self.authorization, 'test-owner', plan['plan_id'], 2,
+            connection_factory=scheduler_test_connection, scope_validator=lambda *_: None,
+        )
+        with scheduler_test_connection() as connection:
+            connection.execute(
+                """UPDATE urban_asset_analysis_jobs SET heading=(heading+10)::int %% 360
+                   WHERE job_id=(SELECT MIN(job_id) FROM urban_asset_analysis_jobs
+                                 WHERE analysis_run_id=%s)""", (visual['run_id'],),
+            )
+        adapter.reset_mock()
+        execute_urban_visual_refetch(
+            visual['run_id'], connection_factory=scheduler_test_connection,
+            adapter_factory=lambda: adapter, worker_factory=worker_factory,
+        )
+        adapter.fetch.assert_not_called()
+        with scheduler_test_connection() as connection:
+            statuses = dict(connection.execute(
+                "SELECT status,COUNT(*) FROM urban_asset_analysis_jobs WHERE analysis_run_id=%s GROUP BY status",
+                (visual['run_id'],),
+            ).fetchall())
+        self.assertEqual(statuses, {'failed': 1, 'pending': 1})
+
+    def test_visual_refetch_reserves_a_new_ledger_entry_without_retrying_it(self):
+        run = self.schedule_combined(self.combined_plan(count=1))
+        adapter, _, worker_factory = self.combined_worker_setup()
+        execute_combined_area_batch(
+            run['urban_run_id'], connection_factory=scheduler_test_connection,
+            adapter_factory=lambda: adapter, worker_factory=worker_factory,
+        )
+        register_authorization_quota(
+            self.authorization.source_provider, self.authorization.reference, 40,
+            self.authorization.expires_at, connection_factory=scheduler_test_connection,
+        )
+        with scheduler_test_connection() as connection:
+            original = connection.execute(
+                """SELECT job_id,source_image_identifier,view_identifier
+                   FROM urban_asset_analysis_jobs WHERE analysis_run_id=%s""",
+                (run['urban_run_id'],),
+            ).fetchone()
+        retrieval, created = reserve_image_request(
+            self.authorization.source_provider, self.authorization.reference,
+            original[1], original[2], analysis_job_id=original[0],
+            connection_factory=scheduler_test_connection,
+        )
+        self.assertTrue(created)
+        mark_retrieval_consumed(retrieval.retrieval_id, connection_factory=scheduler_test_connection)
+        plan = plan_urban_visual_refetch(
+            run['urban_run_id'], self.authorization,
+            connection_factory=scheduler_test_connection, scope_validator=lambda *_: None,
+        )
+        visual = schedule_urban_visual_refetch(
+            run['urban_run_id'], self.authorization, 'test-owner', plan['plan_id'], 1,
+            connection_factory=scheduler_test_connection, scope_validator=lambda *_: None,
+        )
+        with scheduler_test_connection() as connection:
+            refetch = connection.execute(
+                """SELECT job_id,source_image_identifier,view_identifier
+                   FROM urban_asset_analysis_jobs WHERE analysis_run_id=%s""",
+                (visual['run_id'],),
+            ).fetchone()
+        with self.assertRaises(ImageryPhysicalDuplicateError):
+            reserve_image_request(
+                self.authorization.source_provider, self.authorization.reference,
+                refetch[1], refetch[2], analysis_job_id=refetch[0],
+                require_fresh_physical_view=True, connection_factory=scheduler_test_connection,
+            )
+        reservation, created = reserve_image_request(
+            self.authorization.source_provider, self.authorization.reference,
+            refetch[1], refetch[2], analysis_job_id=refetch[0],
+            connection_factory=scheduler_test_connection,
+        )
+        self.assertTrue(created)
+        mark_retrieval_consumed(reservation.retrieval_id, connection_factory=scheduler_test_connection)
+        repeated, created = reserve_image_request(
+            self.authorization.source_provider, self.authorization.reference,
+            refetch[1], refetch[2], analysis_job_id=refetch[0],
+            connection_factory=scheduler_test_connection,
+        )
+        self.assertFalse(created)
+        self.assertEqual(repeated.retrieval_id, reservation.retrieval_id)
+        quota = get_quota_status(
+            self.authorization.source_provider, self.authorization.reference,
+            connection_factory=scheduler_test_connection,
+        )
+        self.assertEqual((quota.consumed_requests, quota.reserved_requests), (2, 0))
+
+    def test_visual_refetch_rolls_back_findings_if_persistence_fails(self):
+        run = self.schedule_combined(self.combined_plan(count=1))
+        adapter, client, worker_factory = self.combined_worker_setup()
+        execute_combined_area_batch(
+            run['urban_run_id'], connection_factory=scheduler_test_connection,
+            adapter_factory=lambda: adapter, worker_factory=worker_factory,
+        )
+        plan = plan_urban_visual_refetch(
+            run['urban_run_id'], self.authorization,
+            connection_factory=scheduler_test_connection, scope_validator=lambda *_: None,
+        )
+        visual = schedule_urban_visual_refetch(
+            run['urban_run_id'], self.authorization, 'test-owner', plan['plan_id'], 1,
+            connection_factory=scheduler_test_connection, scope_validator=lambda *_: None,
+        )
+        client.converse.return_value = {
+            'stopReason': 'tool_use', 'output': {'message': {'content': [{'toolUse': {
+                'name': 'report_urban_visual_analysis',
+                'input': {
+                    'road': {'status': 'unknown', 'material': 'unknown', 'evidence': ''},
+                    'findings': [{
+                        'category': 'accessibility', 'feature': 'footpath',
+                        'status': 'visible', 'description': 'Visible footpath',
+                        'recommendation': '', 'confidence': .8,
+                        'bbox_1000': [100, 500, 300, 900],
+                    }],
+                },
+            }}]}},
+        }
+        with scheduler_test_connection() as connection:
+            connection.execute("""
+                ALTER TABLE urban_observations ADD CONSTRAINT reject_visual_fixture
+                CHECK (asset_type <> 'urban_visual_analysis')
+            """)
+        try:
+            execute_urban_visual_refetch(
+                visual['run_id'], connection_factory=scheduler_test_connection,
+                adapter_factory=lambda: adapter, worker_factory=worker_factory,
+            )
+            with scheduler_test_connection() as connection:
+                count = connection.execute(
+                    "SELECT COUNT(*) FROM ai_observations WHERE run_id=%s", (visual['run_id'],),
+                ).fetchone()[0]
+                status = connection.execute(
+                    "SELECT status FROM urban_asset_analysis_jobs WHERE analysis_run_id=%s",
+                    (visual['run_id'],),
+                ).fetchone()[0]
+            self.assertEqual((count, status), (0, 'failed'))
+        finally:
+            with scheduler_test_connection() as connection:
+                connection.execute("ALTER TABLE urban_observations DROP CONSTRAINT reject_visual_fixture")
+
+    def test_combined_rolls_back_both_domains_and_stops_after_first_failure(self):
+        run = self.schedule_combined(self.combined_plan())
+        adapter, client, worker_factory = self.combined_worker_setup()
+        with scheduler_test_connection() as connection:
+            connection.execute("""
+                ALTER TABLE building_observations ADD CONSTRAINT reject_combined_fixture
+                CHECK (building_use <> 'commercial')
+            """)
+        try:
+            result = execute_combined_area_batch(
+                run['urban_run_id'], connection_factory=scheduler_test_connection,
+                adapter_factory=lambda: adapter, worker_factory=worker_factory,
+            )
+            self.assertTrue(result['paused'])
+            self.assertEqual(adapter.fetch.call_count, 1)
+            self.assertEqual(client.converse.call_count, 1)
+            with scheduler_test_connection() as connection:
+                count = connection.execute("SELECT COUNT(*) FROM ai_observations").fetchone()[0]
+            self.assertEqual(count, 0)
+        finally:
+            with scheduler_test_connection() as connection:
+                connection.execute(
+                    "ALTER TABLE building_observations DROP CONSTRAINT reject_combined_fixture"
+                )
+
+    def test_combined_pause_blocks_standard_resume_and_stops_before_fetch(self):
+        run = self.schedule_combined(self.combined_plan())
+        pause_area_batch(
+            run['building_run_id'], True, intelligence_type='building',
+            connection_factory=scheduler_test_connection,
+        )
+        with self.assertRaises(AreaBatchError):
+            pause_area_batch(run['urban_run_id'], False, connection_factory=scheduler_test_connection)
+        with self.assertRaises(AreaBatchError):
+            execute_area_batch(
+                run['urban_run_id'], connection_factory=scheduler_test_connection,
+                adapter_factory=Mock, worker_factory=Mock,
+            )
+        adapter = Mock()
+        worker = Mock()
+        result = execute_combined_area_batch(
+            run['urban_run_id'], connection_factory=scheduler_test_connection,
+            adapter_factory=lambda: adapter, worker_factory=lambda *_args, **_kwargs: worker,
+        )
+        self.assertTrue(result['paused'])
+        self.assertEqual(result['statuses'], {'pending': 2})
+        worker.run_one.assert_not_called()
+        adapter.fetch.assert_not_called()
+
+    def test_explicit_resume_only_processes_pending_jobs_and_keeps_failures(self):
+        from tests.test_nova_lite_inference_service import combined_visual_response as combined_response
+        run = self.schedule_combined(self.combined_plan(count=3))
+        adapter, client, worker_factory = self.combined_worker_setup()
+        invalid = combined_response()
+        invalid['output']['message']['content'][0]['toolUse']['input']['buildings'][0]['air_conditioners'] = None
+        client.converse.side_effect = [combined_response(), invalid, combined_response()]
+        initial = execute_combined_area_batch(
+            run['urban_run_id'], connection_factory=scheduler_test_connection,
+            adapter_factory=lambda: adapter, worker_factory=worker_factory,
+        )
+        self.assertEqual(initial['statuses'], {'completed': 1, 'failed': 1, 'pending': 1})
+        with self.assertRaises(AreaBatchError):
+            prepare_combined_area_resume(
+                run['urban_run_id'], self.authorization, 2,
+                connection_factory=scheduler_test_connection,
+            )
+        pending = prepare_combined_area_resume(
+            run['urban_run_id'], self.authorization, 1,
+            connection_factory=scheduler_test_connection,
+        )
+        result = execute_combined_area_batch(
+            run['urban_run_id'], pending_job_ids=pending,
+            continue_on_inference_failure=True,
+            connection_factory=scheduler_test_connection,
+            adapter_factory=lambda: adapter, worker_factory=worker_factory,
+        )
+        self.assertEqual(result['statuses'], {'completed': 2, 'failed': 1})
+        self.assertFalse(result['paused'])
+        self.assertEqual(area_batch_progress(
+            run['urban_run_id'], connection_factory=scheduler_test_connection,
+        )['status'], 'partial')
+        requested_jobs = [call.args[0].job_id for call in adapter.fetch.call_args_list]
+        self.assertEqual(len(requested_jobs), 3)
+        self.assertEqual(len(set(requested_jobs)), 3)
+        with scheduler_test_connection() as connection:
+            category = connection.execute("""
+                SELECT result_metadata->'failure_diagnostic'->>'category'
+                FROM urban_asset_analysis_jobs WHERE analysis_run_id=%s AND status='failed'
+            """, (run['urban_run_id'],)).fetchone()[0]
+        self.assertEqual(category, 'invalid_air_conditioner_list_type')
+
+    def test_explicit_resume_continues_after_inference_failures_but_stops_on_authorization(self):
+        from tests.test_nova_lite_inference_service import combined_visual_response as combined_response
+        run = self.schedule_combined(self.combined_plan(count=4))
+        adapter, client, worker_factory = self.combined_worker_setup()
+        invalid = combined_response()
+        invalid['output']['message']['content'][0]['toolUse']['input']['buildings'][0]['air_conditioners'] = None
+        client.converse.side_effect = [invalid, combined_response()]
+        pending = prepare_combined_area_resume(
+            run['urban_run_id'], self.authorization, 4,
+            connection_factory=scheduler_test_connection,
+        )
+        original_fetch = adapter.fetch.side_effect
+        def fetch(request, **kwargs):
+            if adapter.fetch.call_count == 3:
+                raise ImageryAuthorizationError('Synthetic authorization failure')
+            return original_fetch(request, **kwargs)
+        adapter.fetch.side_effect = fetch
+        result = execute_combined_area_batch(
+            run['urban_run_id'], pending_job_ids=pending,
+            continue_on_inference_failure=True,
+            connection_factory=scheduler_test_connection,
+            adapter_factory=lambda: adapter, worker_factory=worker_factory,
+        )
+        self.assertEqual(result['statuses'], {'completed': 1, 'failed': 1, 'skipped': 1, 'pending': 1})
+        self.assertTrue(result['paused'])
+        self.assertEqual(adapter.fetch.call_count, 3)
+        self.assertEqual(client.converse.call_count, 2)
+
+    def test_fresh_guard_blocks_same_physical_view_under_another_identifier(self):
+        from services.urban_asset_analysis_service import create_or_get_analysis_job
+        plan = self.plan()
+        run = self.schedule(plan)
+        first_payload = plan['_payloads'][0]
+        with scheduler_test_connection() as connection:
+            model_id = connection.execute(
+                "SELECT model_id FROM urban_asset_analysis_jobs WHERE analysis_run_id=%s ORDER BY job_id LIMIT 1",
+                (run['run_id'],),
+            ).fetchone()[0]
+            first_job = connection.execute(
+                "SELECT job_id FROM urban_asset_analysis_jobs WHERE analysis_run_id=%s ORDER BY job_id LIMIT 1",
+                (run['run_id'],),
+            ).fetchone()[0]
+        alternate, created = create_or_get_analysis_job(
+            first_payload.model_copy(update={
+                'analysis_run_id': run['run_id'], 'model_id': model_id,
+                'view_identifier': 'alternate-view-id',
+            }), connection_factory=scheduler_test_connection,
+        )
+        self.assertTrue(created)
+        register_authorization_quota(
+            first_payload.source_provider, self.authorization.reference, 40,
+            self.authorization.expires_at, connection_factory=scheduler_test_connection,
+        )
+        reserve_image_request(
+            first_payload.source_provider, self.authorization.reference,
+            first_payload.source_image_identifier, first_payload.view_identifier,
+            analysis_job_id=first_job, connection_factory=scheduler_test_connection,
+        )
+        with self.assertRaises(ImageryPhysicalDuplicateError):
+            reserve_image_request(
+                first_payload.source_provider, self.authorization.reference,
+                first_payload.source_image_identifier, 'alternate-view-id',
+                analysis_job_id=alternate['job_id'], require_fresh_physical_view=True,
+                connection_factory=scheduler_test_connection,
+            )
 
     def test_building_area_uses_separate_views_and_only_nova_as_primary_model(self):
         from services.street_batch_analysis_service import StreetBatchModel
@@ -394,6 +1074,65 @@ class AreaBatchIntegrationTests(unittest.TestCase):
 
 
 class AreaRouteSecurityTests(unittest.TestCase):
+    def test_combined_resume_requires_explicit_budget_and_confirmation(self):
+        fixture = auth_fixtures.AnalysisSessionRouteTests()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        url = '/intelligence/urban-assets/area-batches/combined/9/resume'
+        payload = {'approved_remaining_images': 3, 'confirm_billable_requests': True,
+                   'continue_after_inference_failures': True}
+        self.assertEqual(fixture.client.post(url, json=payload).status_code, 401)
+        csrf = fixture.create_session()
+        headers = {'Origin': 'http://localhost:5173'}
+        self.assertEqual(fixture.client.post(url, json=payload, headers=headers).status_code, 403)
+        headers['X-SV360-CSRF-Token'] = csrf
+        self.assertEqual(fixture.client.post(url, json={
+            **payload, 'continue_after_inference_failures': False,
+        }, headers=headers).status_code, 422)
+        with (
+            patch('routers.area_analysis.require_analysis_run_access'),
+            patch('routers.area_analysis.GoogleStreetViewAdapterSettings.from_environment',
+                  return_value=Mock(enabled=True, allow_image_retrieval=True, api_key='test-only')),
+            patch('routers.area_analysis.NovaLiteInferenceService'),
+            patch('routers.area_analysis.load_configured_google_authorization'),
+            patch('routers.area_analysis.prepare_combined_area_resume', return_value=[101, 102, 103]),
+            patch('routers.area_analysis.execute_combined_area_batch') as execute,
+            patch('routers.area_analysis.audit_analysis_event'),
+        ):
+            response = fixture.client.post(url, json=payload, headers=headers)
+        self.assertEqual(response.status_code, 200)
+        execute.assert_called_once_with(9, pending_job_ids=[101, 102, 103], continue_on_inference_failure=True)
+
+    def test_combined_start_requires_session_csrf_and_explicit_confirmation(self):
+        fixture = auth_fixtures.AnalysisSessionRouteTests()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        url = '/intelligence/urban-assets/area-batches/combined'
+        payload = {'plan_id': '0' * 64, 'image_count': 2, 'confirm_billable_requests': True}
+        self.assertEqual(fixture.client.post(url, json=payload).status_code, 401)
+        csrf = fixture.create_session()
+        headers = {'Origin': 'http://localhost:5173'}
+        self.assertEqual(fixture.client.post(url, json=payload, headers=headers).status_code, 403)
+        headers['X-SV360-CSRF-Token'] = csrf
+        self.assertEqual(
+            fixture.client.post(url, json={**payload, 'confirm_billable_requests': False}, headers=headers).status_code,
+            422,
+        )
+        with (
+            patch('routers.area_analysis.GoogleStreetViewAdapterSettings.from_environment',
+                  return_value=Mock(enabled=True, allow_image_retrieval=True, api_key='test-only')),
+            patch('routers.area_analysis.NovaLiteInferenceService'),
+            patch('routers.area_analysis.load_configured_google_authorization'),
+            patch('routers.area_analysis.StreetBatchModel.from_environment'),
+            patch('routers.area_analysis.schedule_combined_area_batch',
+                  return_value={'urban_run_id': 9, 'building_run_id': 10}),
+            patch('routers.area_analysis.execute_combined_area_batch') as execute,
+            patch('routers.area_analysis.audit_analysis_event'),
+        ):
+            response = fixture.client.post(url, json=payload, headers=headers)
+        self.assertEqual(response.status_code, 200)
+        execute.assert_called_once_with(9)
+
     def test_missing_model_is_rejected_before_scheduling(self):
         from routers.area_analysis import require_live_configuration
         from services.urban_asset_inference_service import ModelArtifactError

@@ -36,6 +36,7 @@ from services.urban_asset_analysis_service import (
     _validate_inference_result,
 )
 from services.urban_asset_inference_service import UrbanAssetInferenceError
+from services.nova_lite_inference_service import NOVA_LITE_COMBINED_CONFIG_VERSION
 
 
 MODEL_SHA = "35344c03e2598c5b6c10e4378931929c9db702bc7aa415e3f63f663f2bbc0b90"
@@ -163,6 +164,43 @@ def nova_lite_result(image, detections=None):
     }
 
 
+def nova_building_result(image):
+    return {
+        "status": "success",
+        "persisted": False,
+        "model": {
+            "name": "nova-lite-building-intelligence",
+            "version": "apac.amazon.nova-lite-v1:0",
+            "provider": "amazon-bedrock",
+            "artifact_sha256": None,
+        },
+        "image": {
+            "sha256": hashlib.sha256(image.pixels).hexdigest(),
+            "width": image.width,
+            "height": image.height,
+        },
+        "buildings": [{
+            "bbox_pixels": {"x1": 10, "y1": 5, "x2": 90, "y2": 45},
+            "bbox_normalized": {"x1": 0.1, "y1": 0.1, "x2": 0.9, "y2": 0.9},
+            "confidence": 0.91,
+            "building_use": "commercial",
+            "use_confidence": 0.82,
+            "visible_floors": 2,
+            "floor_confidence": 0.76,
+            "commercial_activity": "shopfront",
+            "building_condition": "normal",
+            "frontage_type": "ground_floor_shop",
+            "signage_text": "CAFE",
+            "visible_indicators": ["shopfront"],
+            "air_conditioners": [{
+                "confidence": 0.8,
+                "bbox_pixels": {"x1": 20, "y1": 10, "x2": 30, "y2": 20},
+                "bbox_normalized": {"x1": 0.2, "y1": 0.2, "x2": 0.3, "y2": 0.4},
+            }],
+        }],
+    }
+
+
 class StaticAdapter(AuthorizedImageryAdapter):
     def __init__(self, image):
         self.image = image
@@ -226,6 +264,30 @@ class RecordingConnection:
 
     def cursor(self):
         return self._cursor
+
+
+class PairedRunCursor(RecordingCursor):
+    def __init__(self, *, valid_link=True, fail_on=None, lease_available=True):
+        super().__init__(fail_on=fail_on, lease_available=lease_available)
+        self.valid_link = valid_link
+
+    def execute(self, sql, parameters=None):
+        compact = " ".join(sql.split())
+        if compact.startswith("SELECT job.job_id") and self.lease_available:
+            self.executions.append((compact, parameters))
+            self.results.append((
+                20, self.intelligence_type, self.model_version,
+                {"paired_building_run_id": 30, "authorization_reference": "AUTH-2026-001"},
+                {"paired_building_run_id": 30},
+            ))
+        elif compact.startswith("SELECT processing_metadata FROM analysis_runs"):
+            self.executions.append((compact, parameters))
+            self.results.append(({
+                "paired_urban_run_id": 10 if self.valid_link else 99,
+                "authorization_reference": "AUTH-2026-001",
+            },))
+        else:
+            super().execute(sql, parameters)
 
 
 class DuplicateJobCursor:
@@ -424,6 +486,50 @@ class UrbanAssetTransactionalIngestionTests(unittest.TestCase):
             "Image bytes must never be sent to PostgreSQL",
         )
 
+    def test_combined_results_route_to_paired_runs_in_one_transaction(self):
+        cursor = PairedRunCursor()
+        connection = RecordingConnection(cursor)
+        image = authorized_image()
+        result = nova_lite_result(image, [self.detection()])
+        building = nova_building_result(image)
+
+        ids = ingest_completed_analysis_job(
+            job_claim(), image, None,
+            additional_inference_results=[result, building],
+            paired_building_run_id=30,
+            connection_factory=lambda: connection,
+        )
+
+        self.assertEqual(len(ids), 2)
+        observations = [
+            params for sql, params in cursor.executions
+            if sql.startswith("INSERT INTO ai_observations")
+        ]
+        self.assertEqual([(row[0], row[1]) for row in observations], [(10, "urban"), (30, "building")])
+        building_insert = next(
+            params for sql, params in cursor.executions
+            if sql.startswith("INSERT INTO building_observations")
+        )
+        self.assertIn('"air_conditioners"', building_insert[-1])
+        self.assertIsNone(connection.exit_exception)
+
+    def test_combined_rejects_unlinked_run_and_rolls_back_on_evidence_failure(self):
+        image = authorized_image()
+        results = [nova_lite_result(image, [self.detection()]), nova_building_result(image)]
+        for cursor, expected in (
+            (PairedRunCursor(valid_link=False), AnalysisJobValidationError),
+            (PairedRunCursor(fail_on="INSERT INTO observation_evidence"), RuntimeError),
+            (PairedRunCursor(lease_available=False), AnalysisJobLeaseLost),
+        ):
+            connection = RecordingConnection(cursor)
+            with self.subTest(expected=expected), self.assertRaises(expected):
+                ingest_completed_analysis_job(
+                    job_claim(), image, None, additional_inference_results=results,
+                    paired_building_run_id=30, connection_factory=lambda: connection,
+                )
+            self.assertIsNotNone(connection.exit_exception)
+            self.assertFalse(any("status = 'completed'" in sql for sql, _ in cursor.executions))
+
     def test_building_observations_and_evidence_are_persisted_atomically(self):
         cursor = RecordingCursor(
             intelligence_type="building",
@@ -584,6 +690,59 @@ class UrbanAssetTransactionalIngestionTests(unittest.TestCase):
 
 
 class UrbanAssetBatchWorkerTests(unittest.TestCase):
+    def test_combined_worker_fetches_once_and_calls_combined_nova_once(self):
+        claim = job_claim(
+            inference_config_version=f"gsv-static-views-v1:{NOVA_LITE_COMBINED_CONFIG_VERSION}",
+            source_metadata={"paired_building_run_id": 30},
+        )
+        adapter = StaticAdapter(authorized_image())
+        adapter.fetch = Mock(wraps=adapter.fetch)
+        nova = SimpleNamespace(
+            analyze_combined_image=Mock(return_value={
+                "urban": nova_lite_result(adapter.image),
+                "building": nova_building_result(adapter.image),
+            }),
+            infer=Mock(),
+        )
+        yolo_factory = Mock()
+        with (
+            patch("services.urban_asset_analysis_service.claim_next_analysis_job", return_value=claim),
+            patch("services.urban_asset_analysis_service._validate_combined_job_before_fetch") as preflight,
+            patch("services.urban_asset_analysis_service.ingest_completed_analysis_job", return_value=[]) as ingest,
+        ):
+            result = UrbanAssetBatchWorker(
+                "combined-worker", adapter,
+                connection_factory=Mock(),
+                inference_service_factory=yolo_factory,
+                nova_lite_service_factory=lambda: nova,
+            ).run_one()
+        self.assertEqual(result.status, "completed")
+        preflight.assert_called_once()
+        adapter.fetch.assert_called_once()
+        nova.analyze_combined_image.assert_called_once()
+        nova.infer.assert_not_called()
+        yolo_factory.assert_not_called()
+        self.assertEqual(ingest.call_args.kwargs["paired_building_run_id"], 30)
+
+    def test_combined_worker_does_not_fetch_when_linkage_is_invalid(self):
+        claim = job_claim(
+            inference_config_version=f"gsv-static-views-v1:{NOVA_LITE_COMBINED_CONFIG_VERSION}",
+            source_metadata={"paired_building_run_id": 30},
+        )
+        adapter = StaticAdapter(authorized_image())
+        adapter.fetch = Mock(wraps=adapter.fetch)
+        with (
+            patch("services.urban_asset_analysis_service.claim_next_analysis_job", return_value=claim),
+            patch(
+                "services.urban_asset_analysis_service._validate_combined_job_before_fetch",
+                side_effect=AnalysisJobValidationError("Invalid linkage"),
+            ),
+            patch("services.urban_asset_analysis_service.mark_analysis_job_failed"),
+        ):
+            result = UrbanAssetBatchWorker("combined-worker", adapter).run_one()
+        self.assertEqual(result.reason_code, "analysis_validation_failure")
+        adapter.fetch.assert_not_called()
+
     def test_worker_reuses_internal_inference_and_persists_once(self):
         claim = job_claim()
         adapter = StaticAdapter(authorized_image())

@@ -9,7 +9,7 @@ import IntelligenceWorkspace from './IntelligenceWorkspace'
 import DownloadReportDialog from './DownloadReportDialog'
 import StreetViewPanel, { type StreetViewDisplayResult } from './StreetViewPanel'
 import { reverseGeocodeLocation } from '../services/googleMaps'
-import { detectionFocusPov, detectionView } from '../services/detectionProjection'
+import { detectionFocusPov, detectionView, type DetectionView } from '../services/detectionProjection'
 import {
   analyzeStreetRange,
   checkClickedStreetView,
@@ -18,6 +18,7 @@ import {
   fetchSolarPotentialScan,
   fetchStreetViewCoverage,
   fetchUrbanAssetCounts,
+  fetchUrbanVisualResults,
   fetchUrbanAssetObservation,
   fetchUrbanAssetObservations,
   fetchUrbanAssetStreetBatch,
@@ -46,6 +47,9 @@ import {
   type UrbanAssetModelView,
   type UrbanAssetBatchProgress,
   type UrbanAssetType,
+  type UrbanGapAsset,
+  type UrbanVisualCategory,
+  type UrbanVisualResults,
   updateRoadSelection,
   type ClickedStreetViewResult,
   type RoadFeature,
@@ -90,6 +94,7 @@ import {
   filterBuildingObservations,
   scopeBuildingObservationsToStreet,
 } from '../utils/buildingSightings'
+import { urbanVisualMarkers, type UrbanVisualEntry } from '../utils/urbanVisualAnalysis'
 
 type PlatformWorkspaceProps = {
   onExit: () => void
@@ -146,7 +151,6 @@ const EMPTY_URBAN_ASSET_COUNTS: UrbanAssetCategoryCounts = {
   dustbin: 0,
   street_board: 0,
   tree: 0,
-  ac_condenser: 0,
   government_building: 0,
 }
 
@@ -206,6 +210,11 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [inventoryDetailState, setInventoryDetailState] = useState<InventoryLoadState>('idle')
   const [inventoryEvidenceNotice, setInventoryEvidenceNotice] = useState('')
   const [inventoryStreetViewEvidence, setInventoryStreetViewEvidence] = useState<InventoryStreetViewEvidence | null>(null)
+  const [visualDetection, setVisualDetection] = useState<DetectionView | null>(null)
+  const [urbanVisualCategory, setUrbanVisualCategory] = useState<UrbanVisualCategory | null>(null)
+  const [urbanGapAsset, setUrbanGapAsset] = useState<UrbanGapAsset>('street_light')
+  const [urbanVisualResults, setUrbanVisualResults] = useState<UrbanVisualResults | null>(null)
+  const [urbanVisualError, setUrbanVisualError] = useState('')
   const [assetBatch, setAssetBatch] = useState<UrbanAssetBatchProgress | null>(null)
   const [assetBatchState, setAssetBatchState] = useState<AssetBatchLoadState>('not_analyzed')
   const [assetBatchError, setAssetBatchError] = useState('')
@@ -228,6 +237,29 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [buildingRefreshRevision, setBuildingRefreshRevision] = useState(0)
   const [inventoryRefreshRevision, setInventoryRefreshRevision] = useState(0)
   const [activeIntelligenceModule, setActiveIntelligenceModule] = useState<IntelligenceMapModule>('urban')
+  useEffect(() => {
+    if (activeIntelligenceModule !== 'urban' || !urbanVisualCategory) return
+    const controller = new AbortController()
+    setUrbanVisualError('')
+    fetchUrbanVisualResults(controller.signal)
+      .then(setUrbanVisualResults)
+      .catch((error: unknown) => {
+        if (!controller.signal.aborted) {
+          setUrbanVisualResults(null)
+          setUrbanVisualError(error instanceof Error ? error.message : 'Urban analysis observations could not be loaded.')
+        }
+      })
+    return () => controller.abort()
+  }, [activeIntelligenceModule, urbanVisualCategory])
+  const visualMarkers = useMemo(() => urbanVisualMarkers(
+    urbanVisualResults?.views ?? [], urbanVisualCategory, urbanGapAsset,
+  ), [urbanVisualResults, urbanVisualCategory, urbanGapAsset])
+  const visualRejectedCount = urbanVisualResults?.views.reduce(
+    (total, view) => total + view.rejected_findings_count, 0,
+  ) ?? 0
+  const visualRejectedRoads = urbanVisualResults?.views.filter(
+    (view) => view.road_assessment_rejected,
+  ).length ?? 0
   const [streetRangeDrawing, setStreetRangeDrawing] = useState(false)
   const [streetRangeBusy, setStreetRangeBusy] = useState(false)
   const [streetRangeDomain, setStreetRangeDomain] = useState<StreetRangeDomain | null>(null)
@@ -453,6 +485,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
 
   const handlePrimaryModuleChange = useCallback((module: IntelligenceMapModule) => {
     setActiveIntelligenceModule(module)
+    setUrbanVisualCategory(null)
     if (module !== 'satellite') {
       setSatelliteAnalysis('')
       setSolarPotentialSelected(false)
@@ -974,7 +1007,6 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
               dustbin: yoloCounts.counts.dustbin + novaCounts.counts.dustbin,
               street_board: yoloCounts.counts.street_board + novaCounts.counts.street_board,
               tree: yoloCounts.counts.tree + novaCounts.counts.tree,
-              ac_condenser: yoloCounts.counts.ac_condenser + novaCounts.counts.ac_condenser,
               government_building: yoloCounts.counts.government_building + novaCounts.counts.government_building,
             }
           : inventoryModelProvider === 'ultralytics'
@@ -1269,6 +1301,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   }, [selectedInventoryObservationId])
 
   const handleInventoryCategoryChange = useCallback((category: UrbanAssetType | null) => {
+    setVisualDetection(null)
     setInventoryCategory(category)
     setUrbanQueryObservations(null)
     setResultObservations([])
@@ -1279,7 +1312,32 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   }, [streetViewSelectionSource])
 
   const handleInventoryObservationSelect = useCallback((observationId: number) => {
+    setVisualDetection(null)
     setSelectedInventoryObservationId(observationId)
+  }, [])
+
+  const handleVisualEvidenceOpen = useCallback(({ view, finding }: UrbanVisualEntry) => {
+    const box = finding?.bbox_1000
+    const detection: DetectionView | null = box?.length === 4 ? {
+      panoramaId: view.panorama_id, heading: view.heading, pitch: view.pitch,
+      fov: view.field_of_view, width: view.image_width, height: view.image_height,
+      box: box.map((value, index) => value * (index % 2 === 0 ? view.image_width : view.image_height) / 1000),
+      label: finding ? finding.feature.replaceAll('_', ' ') : 'Road evidence',
+    } : null
+    const focus = detection ? detectionFocusPov(detection) : null
+    const location = { lat: view.latitude, lng: view.longitude }
+    setSelectedInventoryObservationId(null)
+    setInventoryDetail(null)
+    setInventoryFocusItem(null)
+    setVisualDetection(detection)
+    setInventoryStreetViewEvidence({
+      result: { availability: 'available', panorama_id: view.panorama_id, imagery_date: null },
+      location, heading: focus?.heading ?? view.heading, pitch: focus?.pitch ?? view.pitch,
+    })
+    setStreetViewSelectionSource('inventory')
+    setStreetViewPosition(location)
+    setStreetViewCheckPending(false)
+    setStreetViewVisible(true)
   }, [])
 
   const handleInventoryPanoramaLoadFailure = useCallback(() => {
@@ -1546,6 +1604,10 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       streetId,
     }),
     onClearMapResults: () => setMapFocusTarget(null),
+    onUrbanVisualSelection: (category, gapAsset) => {
+      setUrbanVisualCategory(category)
+      setUrbanGapAsset(gapAsset)
+    },
   }), [])
 
   const handleReportDownload = useCallback(async (sections: ReportSection[]) => {
@@ -1650,6 +1712,14 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       <div className="workspace-grid">
         <ActiveStudyAreaMap
           activeModule={activeIntelligenceModule}
+          urbanVisualActive={activeIntelligenceModule === 'urban' && urbanVisualCategory !== null}
+          urbanVisualMarkers={activeIntelligenceModule === 'urban' ? visualMarkers : []}
+          urbanVisualError={urbanVisualError || (urbanVisualResults && !urbanVisualResults.views.length
+            ? 'No completed visual-analysis results are available; an empty map does not mean there are no defects.'
+            : visualRejectedCount || visualRejectedRoads
+              ? `Results are incomplete: ${visualRejectedCount} invalid or duplicate findings and ${visualRejectedRoads} uncertain road assessments were excluded.`
+              : '')}
+          onUrbanVisualEvidenceOpen={handleVisualEvidenceOpen}
           streetRangeDrawing={streetRangeDrawing}
           streetRangeBusy={streetRangeBusy}
           onStreetRangeComplete={handleStreetRangeComplete}
@@ -1734,6 +1804,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
                 ? (inventoryDetail
                   ?? (inventoryFocusItem?.observation_id === selectedInventoryObservationId ? inventoryFocusItem : null))
                 : null}
+              visualDetection={inventoryStreetViewEvidence ? visualDetection : null}
               initialHeading={inventoryStreetViewEvidence?.heading}
               initialPitch={inventoryStreetViewEvidence?.pitch}
               loading={streetViewCheckPending}

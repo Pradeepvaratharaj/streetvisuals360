@@ -26,7 +26,6 @@ SUPPORTED_URBAN_ASSET_TYPES = (
     "dustbin",
     "street_board",
     "tree",
-    "ac_condenser",
     "government_building",
 )
 
@@ -335,6 +334,7 @@ def _inventory_filter_sql(
 
     clauses = [
         "observation.intelligence_type = 'urban'",
+        "observation.metadata->>'observation_set' IS DISTINCT FROM 'old'",
         "urban.asset_type = ANY(%s)",
         "(urban.asset_type <> 'dustbin' OR observation.confidence > 0.90)",
     ]
@@ -722,6 +722,7 @@ def get_urban_asset_observation(observation_id: int) -> dict | None:
                 {_PRIMARY_PANORAMA_SQL}
                 WHERE observation.observation_id = %s
                   AND observation.intelligence_type = 'urban'
+                  AND observation.metadata->>'observation_set' IS DISTINCT FROM 'old'
                   AND urban.asset_type = ANY(%s)
                 """,
                 (observation_id, list(SUPPORTED_URBAN_ASSET_TYPES)),
@@ -752,7 +753,10 @@ def list_building_observations(
         raise ValueError("street_id cannot be empty")
     if not 1 <= limit <= 1000 or offset < 0:
         raise ValueError("limit or offset is invalid")
-    clauses = ["observation.intelligence_type = 'building'"]
+    clauses = [
+        "observation.intelligence_type = 'building'",
+        "observation.metadata->>'observation_set' IS DISTINCT FROM 'old'",
+    ]
     parameters: list = []
     if area_run_id is not None:
         if area_run_id < 1:

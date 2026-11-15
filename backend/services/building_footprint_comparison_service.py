@@ -101,6 +101,7 @@ WITH sightings AS (
     JOIN building_observations b ON b.observation_id = a.observation_id
     JOIN observation_evidence e ON e.observation_id = a.observation_id
     WHERE a.intelligence_type = 'building'
+      AND a.metadata->>'observation_set' IS DISTINCT FROM 'old'
       AND b.building_use IS NOT NULL AND b.building_use <> 'unknown'
       AND e.heading IS NOT NULL
       AND b.attributes #>> '{bbox_normalized,x1}' IS NOT NULL

@@ -2,7 +2,14 @@ import unittest
 from contextlib import contextmanager
 from unittest.mock import patch
 
-from services.ai_observation_service import list_building_observations
+from database import get_database_connection
+from services.ai_observation_service import (
+    count_urban_asset_observations,
+    get_urban_asset_observation,
+    list_building_observations,
+    list_urban_asset_observations,
+)
+from services.building_footprint_comparison_service import _USE_OVERLAY_SQL
 
 
 class _EmptyCursor:
@@ -123,6 +130,105 @@ class BuildingObservationQueryTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "study_area cannot be combined"):
             list_building_observations(run_id=529, study_area=True)
+
+
+class ObservationSetIntegrationTests(unittest.TestCase):
+    def test_old_observations_are_hidden_and_can_be_restored(self):
+        # Temporary tables isolate the test from the configured database's records.
+        with get_database_connection() as connection:
+            for table in (
+                "ai_observations", "urban_observations", "building_observations",
+                "ai_models", "analysis_runs", "canonical_objects",
+                "observation_evidence", "open_building_footprints",
+            ):
+                connection.execute(
+                    f"CREATE TEMP TABLE {table} ON COMMIT DROP AS "
+                    f"SELECT * FROM public.{table} WITH NO DATA"
+                )
+            connection.execute(
+                """INSERT INTO ai_models (model_id, model_name, model_version, provider, model_type)
+                   VALUES (1, 'test-model', '1', 'test', 'test')"""
+            )
+            connection.execute(
+                """INSERT INTO analysis_runs (run_id, status, target_type)
+                   VALUES (1, 'completed', 'street')"""
+            )
+            connection.execute(
+                """
+                INSERT INTO ai_observations
+                    (observation_id, run_id, intelligence_type, object_type,
+                     object_subtype, street_id, geom, confidence, model_id,
+                     review_status, metadata)
+                VALUES
+                    (1, 1, 'urban', 'tree', 'tree', 'test-street',
+                     ST_SetSRID(ST_MakePoint(77, 11), 4326), 0.9, 1, 'pending',
+                     '{"observation_set":"old"}'),
+                    (2, 1, 'urban', 'tree', 'tree', 'test-street',
+                     ST_SetSRID(ST_MakePoint(77, 11), 4326), 0.9, 1, 'pending', '{}'),
+                    (3, 1, 'building', 'building', 'residential', 'test-street',
+                     ST_SetSRID(ST_MakePoint(77, 11), 4326), 0.9, 1, 'pending',
+                     '{"observation_set":"old"}'),
+                    (4, 1, 'building', 'building', 'commercial', 'test-street',
+                     ST_SetSRID(ST_MakePoint(77, 11), 4326), 0.9, 1, 'pending', '{}'),
+                    (5, 1, 'urban', 'ac_condenser', 'ac_condenser', 'test-street',
+                     ST_SetSRID(ST_MakePoint(77, 11), 4326), 0.9, 1, 'pending', '{}')
+                """
+            )
+            connection.execute(
+                """INSERT INTO urban_observations (observation_id, asset_type)
+                   VALUES (1, 'tree'), (2, 'tree'), (5, 'ac_condenser')"""
+            )
+            connection.execute(
+                """
+                INSERT INTO building_observations (observation_id, building_use, attributes)
+                VALUES (3, 'residential', '{"bbox_normalized":{"x1":0.4,"x2":0.6}}'),
+                       (4, 'commercial', '{"bbox_normalized":{"x1":0.4,"x2":0.6},
+                                           "air_conditioners":[{"confidence":0.9}]}')
+                """
+            )
+            connection.execute(
+                """INSERT INTO observation_evidence
+                       (evidence_id, observation_id, source_type, heading, field_of_view)
+                   VALUES (3, 3, 'streetview', 90, 90), (4, 4, 'streetview', 90, 90)"""
+            )
+            connection.execute(
+                """
+                INSERT INTO open_building_footprints (id, geom, area_in_meters, confidence)
+                VALUES (1, ST_GeomFromText(
+                    'POLYGON((77.0001 10.9999,77.0002 10.9999,77.0002 11.0001,77.0001 11.0001,77.0001 10.9999))',
+                    4326), 1, 1)
+                """
+            )
+
+            @contextmanager
+            def same_connection():
+                yield connection
+
+            with patch(
+                "services.ai_observation_service.get_database_connection",
+                same_connection,
+            ):
+                inventory = list_urban_asset_observations(street_id="test-street")
+                counts = count_urban_asset_observations(street_id="test-street")
+                buildings = list_building_observations("test-street")
+                self.assertEqual([x["observation_id"] for x in inventory["observations"]], [2])
+                self.assertEqual(counts["counts"]["tree"], 1)
+                self.assertNotIn("ac_condenser", counts["counts"])
+                self.assertIsNone(get_urban_asset_observation(1))
+                self.assertIsNone(get_urban_asset_observation(5))
+                self.assertEqual([x["observation_id"] for x in buildings["observations"]], [4])
+                self.assertEqual(len(buildings["observations"][0]["attributes"]["air_conditioners"]), 1)
+                overlay = connection.execute(_USE_OVERLAY_SQL, {"reach": 40}).fetchone()
+                self.assertEqual((float(overlay[4]), float(overlay[5]), overlay[7]), (0, 1, 1))
+
+                connection.execute(
+                    """UPDATE ai_observations SET metadata=metadata-'observation_set'
+                       WHERE metadata->>'observation_set'='old'"""
+                )
+                self.assertEqual(count_urban_asset_observations(street_id="test-street")["counts"]["tree"], 2)
+                self.assertEqual(list_building_observations("test-street")["total"], 2)
+                overlay = connection.execute(_USE_OVERLAY_SQL, {"reach": 40}).fetchone()
+                self.assertEqual((float(overlay[4]), float(overlay[5]), overlay[7]), (1, 1, 2))
 
 
 if __name__ == "__main__":

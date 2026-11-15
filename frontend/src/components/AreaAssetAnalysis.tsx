@@ -9,9 +9,6 @@ const categories = [
   'transformer',
   'dustbin',
   'street_board',
-  'tree',
-  'ac_condenser',
-  'government_building',
 ] as const
 export default function AreaAssetAnalysis({ onEvidence, onReviewed, onScope }: {
   onEvidence: (id: number) => void; onReviewed: () => void

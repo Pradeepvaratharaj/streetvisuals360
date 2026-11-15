@@ -10,10 +10,12 @@ from services.analysis_session_service import (AnalysisSessionSettings, MUTATION
 from services.authorized_imagery_service import GoogleStreetViewAdapterSettings
 from services.street_batch_analysis_service import load_configured_google_authorization, StreetBatchModel, StreetBatchConfigurationError
 from services.urban_asset_inference_service import UrbanAssetInferenceError, inference_is_enabled, get_urban_asset_inference_service
-from services.nova_lite_inference_service import get_nova_lite_inference_service
+from services.nova_lite_inference_service import get_nova_lite_inference_service, NovaLiteInferenceService
 from services.area_batch_analysis_service import (AreaBatchError, plan_area_batch, public_plan,
     schedule_area_batch, area_batch_progress, pause_area_batch, execute_area_batch,
-    plan_building_failed_refetch, schedule_building_failed_refetch)
+    plan_building_failed_refetch, schedule_building_failed_refetch,
+    plan_combined_area_batch, schedule_combined_area_batch, execute_combined_area_batch,
+    prepare_combined_area_resume)
 
 router = APIRouter(prefix='/intelligence/urban-assets/area-batches', tags=['urban-asset-area-analysis'])
 building_router = APIRouter(
@@ -36,6 +38,18 @@ class BuildingFailedRefetchStart(BaseModel):
     plan_id: str = Field(pattern=r'^[0-9a-f]{64}$')
     image_count: int = Field(ge=1, le=50)
     confirm_duplicate_image_requests: Literal[True]
+
+
+class CombinedAreaStart(BaseModel):
+    plan_id: str = Field(pattern=r'^[0-9a-f]{64}$')
+    image_count: int = Field(ge=1, le=50)
+    confirm_billable_requests: Literal[True]
+
+
+class CombinedAreaResume(BaseModel):
+    approved_remaining_images: int = Field(ge=1, le=50)
+    confirm_billable_requests: Literal[True]
+    continue_after_inference_failures: Literal[True]
 
 
 def require_live_configuration():
@@ -64,6 +78,73 @@ def preview_area(request: Request):
         raise HTTPException(status_code=409, detail=str(error)) from error
     except (psycopg.Error, OSError, ValueError) as error:
         raise HTTPException(status_code=503, detail='Area preview is unavailable') from error
+
+
+@router.get('/combined/preview')
+def preview_combined_area(request: Request, image_count: int = 50):
+    require_analysis_session(request)
+    try:
+        return public_plan(plan_combined_area_batch(
+            load_configured_google_authorization(), StreetBatchModel.from_environment(),
+            image_count,
+        ))
+    except (AreaBatchError, StreetBatchConfigurationError, UrbanAssetInferenceError, ValueError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except (psycopg.Error, OSError) as error:
+        raise HTTPException(status_code=503, detail='Combined area preview is unavailable') from error
+
+
+@router.post('/combined')
+def start_combined_area(payload: CombinedAreaStart, request: Request, background: BackgroundTasks):
+    session = require_analysis_session(request)
+    require_csrf(request, session)
+    imagery = GoogleStreetViewAdapterSettings.from_environment()
+    if not imagery.enabled or not imagery.allow_image_retrieval or not imagery.api_key:
+        raise HTTPException(status_code=503, detail='Live imagery retrieval is disabled or not configured')
+    try:
+        NovaLiteInferenceService().validate_configuration()
+        with MUTATION_LIMITER.acquire(session, AnalysisSessionSettings.from_environment()):
+            result = schedule_combined_area_batch(
+                load_configured_google_authorization(), StreetBatchModel.from_environment(),
+                session.user_id, payload.plan_id, payload.image_count,
+            )
+        background.add_task(execute_combined_area_batch, result['urban_run_id'])
+        audit_analysis_event('combined_area_started', session, run_id=result['urban_run_id'])
+        return result
+    except (AreaBatchError, StreetBatchConfigurationError, UrbanAssetInferenceError, ValueError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except (psycopg.Error, OSError) as error:
+        raise HTTPException(status_code=503, detail='Combined area scheduling is unavailable') from error
+
+
+@router.post('/combined/{run_id}/resume')
+def resume_combined_area(
+    payload: CombinedAreaResume, request: Request, background: BackgroundTasks,
+    run_id: int = Path(ge=1),
+):
+    session = require_analysis_session(request)
+    require_csrf(request, session)
+    require_analysis_run_access(run_id, session)
+    imagery = GoogleStreetViewAdapterSettings.from_environment()
+    if not imagery.enabled or not imagery.allow_image_retrieval or not imagery.api_key:
+        raise HTTPException(status_code=503, detail='Live imagery retrieval is disabled or not configured')
+    try:
+        NovaLiteInferenceService().validate_configuration()
+        with MUTATION_LIMITER.acquire(session, AnalysisSessionSettings.from_environment()):
+            pending_ids = prepare_combined_area_resume(
+                run_id, load_configured_google_authorization(),
+                payload.approved_remaining_images,
+            )
+        background.add_task(
+            execute_combined_area_batch, run_id, pending_job_ids=pending_ids,
+            continue_on_inference_failure=True,
+        )
+        audit_analysis_event('combined_area_resumed', session, run_id=run_id)
+        return {'urban_run_id': run_id, 'approved_remaining_images': len(pending_ids)}
+    except (AreaBatchError, StreetBatchConfigurationError, UrbanAssetInferenceError, ValueError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except (psycopg.Error, OSError) as error:
+        raise HTTPException(status_code=503, detail='Combined area resume is unavailable') from error
 
 
 @router.post('')

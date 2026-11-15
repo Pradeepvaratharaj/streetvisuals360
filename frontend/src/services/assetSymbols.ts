@@ -9,7 +9,6 @@ export const assetSymbolDrawing: Record<UrbanAssetType, string> = {
   dustbin: '<path d="M14 14h20l-2 28H16zM11 14h26M19 9h10M20 20v15M28 20v15"/>',
   street_board: '<rect x="8" y="8" width="32" height="20" rx="2"/><path d="M14 15h20M14 21h13M24 28v15M18 43h12"/>',
   tree: '<path d="M24 43V29M17 43h14"/><path d="M24 7c-7 0-11 5-10 11-5 2-6 9-2 13 3 3 8 3 12 0 4 3 9 3 12 0 4-4 3-11-2-13 1-6-3-11-10-11z"/>',
-  ac_condenser: '<rect x="8" y="13" width="32" height="24" rx="4"/><circle cx="24" cy="25" r="7"/><path d="M24 18v14M17 25h14M19 20l10 10M29 20L19 30M13 42h22M16 37v5M32 37v5"/>',
   government_building: '<path d="M5 18h38L24 7zM9 22h30M11 39h26M7 43h34"/><path d="M14 22v17M21 22v17M28 22v17M35 22v17"/>',
 }
 

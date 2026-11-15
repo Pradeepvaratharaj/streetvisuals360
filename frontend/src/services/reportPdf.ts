@@ -45,9 +45,6 @@ const URBAN_ASSET_TYPES: Array<{ type: UrbanAssetType; label: string }> = [
   { type: 'transformer', label: 'Transformers' },
   { type: 'dustbin', label: 'Dustbins' },
   { type: 'street_board', label: 'Street & Name Boards' },
-  { type: 'tree', label: 'Trees' },
-  { type: 'ac_condenser', label: 'AC Condensing Units' },
-  { type: 'government_building', label: 'Government Buildings' },
 ]
 
 function loadImageDataUrl(source: string): Promise<string> {
@@ -80,6 +77,10 @@ function buildingMetrics(observations: BuildingObservation[]): Array<[string, nu
   })
   return [
     ['Building Sightings', observations.length],
+    ['AC Condensing Unit Sightings', observations.reduce((total, observation) => {
+      const detections = observation.attributes.air_conditioners
+      return total + (Array.isArray(detections) ? detections.length : 0)
+    }, 0)],
     ...[...uses.entries()]
       .sort(([first], [second]) => first.localeCompare(second))
       .map(([use, count]) => [

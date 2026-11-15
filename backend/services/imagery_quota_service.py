@@ -48,6 +48,10 @@ class ImageryRetrievalStateError(ImageryQuotaError):
     pass
 
 
+class ImageryPhysicalDuplicateError(ImageryQuotaError):
+    pass
+
+
 class ImageryRetrievalReleaseError(ImageryQuotaError):
     pass
 
@@ -296,6 +300,7 @@ def reserve_image_request(
     view_identifier: str,
     *,
     analysis_job_id: int | None = None,
+    require_fresh_physical_view: bool = False,
     connection_factory: ConnectionFactory = get_database_connection,
 ) -> tuple[ImageryRetrieval, bool]:
     """Atomically reserve one slot, returning duplicates without consuming another."""
@@ -305,10 +310,16 @@ def reserve_image_request(
     view = _required(view_identifier, "view_identifier")
     if analysis_job_id is not None and analysis_job_id <= 0:
         raise ValueError("analysis_job_id must be greater than zero")
+    if require_fresh_physical_view and analysis_job_id is None:
+        raise ValueError("A fresh physical view requires an analysis job")
     key = build_retrieval_idempotency_key(provider, reference, source_identifier, view)
 
     with connection_factory() as connection:
         with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                (f"imagery-physical:{provider}:{source_identifier}",),
+            )
             cursor.execute(
                 """
                 SELECT quota_id, authorization_expires_at,
@@ -340,6 +351,56 @@ def reserve_image_request(
                 return _retrieval_from_row(existing), False
             if is_expired:
                 raise ImageryQuotaExpiredError("Imagery authorization has expired")
+
+            if require_fresh_physical_view:
+                cursor.execute(
+                    """
+                    SELECT heading, pitch, field_of_view,
+                           source_metadata->'requested_size'->>'width',
+                           source_metadata->'requested_size'->>'height'
+                    FROM urban_asset_analysis_jobs
+                    WHERE job_id = %s AND source_provider = %s
+                      AND source_image_identifier = %s AND view_identifier = %s
+                    """,
+                    (analysis_job_id, provider, source_identifier, view),
+                )
+                physical_view = cursor.fetchone()
+                if physical_view is None or any(value is None for value in physical_view):
+                    raise ImageryQuotaError("Fresh physical view identity is unavailable")
+                heading, pitch, field_of_view, width, height = physical_view
+                cursor.execute(
+                    """
+                    SELECT EXISTS (
+                        SELECT 1
+                        FROM imagery_retrieval_ledger ledger
+                        JOIN imagery_authorization_quotas quota USING (quota_id)
+                        LEFT JOIN urban_asset_analysis_jobs prior
+                          ON prior.job_id = ledger.analysis_job_id
+                        WHERE quota.source_provider = %s
+                          AND ledger.source_image_identifier = %s
+                          AND ledger.retrieval_status <> 'released'
+                          AND (
+                            prior.job_id IS NULL OR (
+                              prior.heading = %s AND prior.pitch = %s
+                              AND prior.field_of_view = %s
+                              AND (
+                                prior.source_metadata->'requested_size'->>'width' IS NULL
+                                OR prior.source_metadata->'requested_size'->>'height' IS NULL
+                                OR (
+                                  prior.source_metadata->'requested_size'->>'width' = %s
+                                  AND prior.source_metadata->'requested_size'->>'height' = %s
+                                )
+                              )
+                            )
+                          )
+                    )
+                    """,
+                    (provider, source_identifier, heading, pitch, field_of_view, width, height),
+                )
+                if cursor.fetchone()[0]:
+                    raise ImageryPhysicalDuplicateError(
+                        "Physical view was already requested or has an unresolved reservation"
+                    )
 
             cursor.execute(
                 f"""

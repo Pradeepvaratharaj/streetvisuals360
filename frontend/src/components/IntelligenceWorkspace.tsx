@@ -29,6 +29,8 @@ import type {
   UrbanAssetModelProvider,
   UrbanAssetModelView,
   UrbanAssetType,
+  UrbanGapAsset,
+  UrbanVisualCategory,
   StreetRangeAnalysisResult,
   StreetRangeDomain,
 } from '../services/api'
@@ -59,6 +61,16 @@ type UrbanAnalysis =
   | 'gap-analysis'
   | 'maintenance'
   | 'field-verification'
+
+function isUrbanVisualCategory(value: UrbanAnalysis | null): value is UrbanVisualCategory {
+  return value === 'road' || value === 'road-condition' || value === 'accessibility' || value === 'gap-analysis'
+}
+
+function isUrbanGapAsset(value: string): value is UrbanGapAsset {
+  return value === 'road_sign' || value === 'electric_pole' || value === 'street_light'
+    || value === 'transformer' || value === 'dustbin' || value === 'street_board' || value === 'tree'
+    || value === 'government_building'
+}
 
 type VisualKind =
   | 'urban'
@@ -201,9 +213,11 @@ const assetCategories: Array<{ id: VisualKind; label: string; assetType: UrbanAs
   { id: 'dustbin', label: 'Dustbin', assetType: 'dustbin' },
   { id: 'signboard', label: 'Street & Name Board', assetType: 'street_board' },
   { id: 'trees', label: 'Trees', assetType: 'tree' },
-  { id: 'air-conditioner', label: 'AC Condensing Unit', assetType: 'ac_condenser' },
-  { id: 'government-building', label: 'Government Building', assetType: 'government_building' },
 ]
+
+function sumUrbanAssetCounts(counts: UrbanAssetCategoryCounts): number {
+  return assetCategories.reduce((total, { assetType }) => total + counts[assetType], 0)
+}
 
 const streetAssetCategories: Array<{
   id: VisualKind
@@ -216,9 +230,7 @@ const streetAssetCategories: Array<{
   { id: 'transformer', label: 'Transformer', assetType: 'transformer' },
   { id: 'dustbin', label: 'Dustbin', assetType: 'dustbin' },
   { id: 'signboard', label: 'Street & Name Board', assetType: 'street_board' },
-  { id: 'trees', label: 'Trees', assetType: 'tree' },
-  { id: 'air-conditioner', label: 'AC Condensing Unit', assetType: 'ac_condenser' },
-  { id: 'government-building', label: 'Government Building', assetType: 'government_building' },
+  { id: 'trees', label: 'Tree', assetType: 'tree' },
 ]
 
 const urbanAnalysisCategories: Array<{
@@ -291,9 +303,9 @@ const characteristicCategories: Array<{ id: VisualKind; label: string }> = [
   { id: 'commercial', label: 'Commercial' },
   { id: 'mixed-use', label: 'Residential + Commercial' },
   { id: 'floors', label: 'Visible Floors' },
-  { id: 'air-conditioner', label: 'Air Conditioner' },
+  { id: 'air-conditioner', label: 'AC Condensing Unit' },
   { id: 'education', label: 'Educational' },
-  { id: 'government-building', label: 'Government' },
+  { id: 'government-building', label: 'Government Building' },
   { id: 'religious-place', label: 'Religious' },
   { id: 'industry', label: 'Industrial' },
   { id: 'ocr', label: 'Visible Signage / OCR' },
@@ -310,7 +322,7 @@ function VisualIcon({ kind }: { kind: VisualKind }) {
   const assetKinds: Partial<Record<VisualKind, UrbanAssetType>> = {
     'traffic-signal': 'road_sign', 'electric-pole': 'electric_pole',
     streetlight: 'street_light', dustbin: 'dustbin', signboard: 'street_board',
-    trees: 'tree', 'air-conditioner': 'ac_condenser',
+    trees: 'tree',
     'government-building': 'government_building',
   }
   const assetType = assetKinds[kind]
@@ -496,7 +508,7 @@ function UrbanAssetInventoryPanel({
         </div>
         <b>{category
           ? `${counts[category]} ${selectedLabel ?? 'assets'} · ${modelLabel}`
-          : `${modelLabel}: ${Object.values(counts).reduce((sum, count) => sum + count, 0)} total`}</b>
+          : `${modelLabel}: ${sumUrbanAssetCounts(counts)} total`}</b>
       </header>
       <div className="urban-asset-model-counts-wrap">
         <table className="urban-asset-model-counts" aria-label="Observation counts by model and asset type">
@@ -520,7 +532,7 @@ function UrbanAssetInventoryPanel({
               <th scope="row">Total</th>
               {modelRows.map(({ provider }) => (
                 <td key={provider}>
-                  {Object.values(modelCounts[provider]).reduce((sum, count) => sum + count, 0)}
+                  {sumUrbanAssetCounts(modelCounts[provider])}
                 </td>
               ))}
             </tr>
@@ -622,8 +634,8 @@ function UrbanObservationDashboard({
   scopeLabel?: string
 }) {
   const [modelFilter, setModelFilter] = useState<DashboardModelFilter>('all')
-  const yoloTotal = Object.values(countsByModel.ultralytics).reduce((sum, count) => sum + count, 0)
-  const novaTotal = Object.values(countsByModel['amazon-bedrock']).reduce((sum, count) => sum + count, 0)
+  const yoloTotal = sumUrbanAssetCounts(countsByModel.ultralytics)
+  const novaTotal = sumUrbanAssetCounts(countsByModel['amazon-bedrock'])
   const total = modelFilter === 'ultralytics'
     ? yoloTotal
     : modelFilter === 'amazon-bedrock'
@@ -989,21 +1001,30 @@ function UrbanModule({
   | 'onBuildingAreaRunChange'
 >) {
   const [selectedAnalysis, setSelectedAnalysis] = useState<UrbanAnalysis | null>(null)
+  const [gapAsset, setGapAsset] = useState<UrbanGapAsset>('street_light')
 
   const selectAsset = (assetType: UrbanAssetType) => {
     onInventoryCategoryChange(inventoryCategory === assetType ? null : assetType)
     setSelectedAnalysis(null)
+    mapCallbacks.onUrbanVisualSelection(null, gapAsset)
     mapCallbacks.onClearMapResults('urban')
   }
 
   const selectAnalysis = (analysisId: UrbanAnalysis) => {
-    setSelectedAnalysis((current) => current === analysisId ? null : analysisId)
-    onInventoryCategoryChange(null)
+    const next = selectedAnalysis === analysisId && (analysisId !== 'trees' || inventoryCategory === 'tree')
+      ? null
+      : analysisId
+    setSelectedAnalysis(next)
+    mapCallbacks.onUrbanVisualSelection(
+      isUrbanVisualCategory(next) ? next : null,
+      gapAsset,
+    )
+    onInventoryCategoryChange(next === 'trees' ? 'tree' : null)
     mapCallbacks.onClearMapResults('urban')
   }
 
   const selectedAnalysisDefinition = urbanAnalysisCategories.find(
-    (item) => item.id === selectedAnalysis,
+    (item) => item.id === selectedAnalysis && (item.id !== 'trees' || inventoryCategory === 'tree'),
   )
 
   return (
@@ -1015,7 +1036,7 @@ function UrbanModule({
             <h2>Street asset observations</h2>
             <p>{analysisStreet ? `Showing saved observations for ${analysisStreet.display_name} only.` : 'Showing study-area totals. Choose an asset to display its markers, or analyze a street for street-only results.'}</p>
           </div>
-          <span>6 asset types</span>
+          <span>{streetAssetCategories.length} asset types</span>
         </div>
         <div className="visual-card-grid compact-five-grid">
           {streetAssetCategories.map((category) => {
@@ -1043,8 +1064,8 @@ function UrbanModule({
           {urbanAnalysisCategories.map((category) => (
             <button
               aria-label={category.label}
-              aria-pressed={selectedAnalysis === category.id}
-              className={selectedAnalysis === category.id ? 'is-active' : ''}
+              aria-pressed={selectedAnalysisDefinition?.id === category.id}
+              className={selectedAnalysisDefinition?.id === category.id ? 'is-active' : ''}
               key={category.id}
               onClick={() => selectAnalysis(category.id)}
               title={category.label}
@@ -1078,9 +1099,39 @@ function UrbanModule({
               ))}
             </ul>
           </div>
-          <p className="urban-analysis-detail__notice">
-            This capability describes visible evidence only. It does not confirm asset condition, absence, ownership, or a municipal record mismatch without officer review.
-          </p>
+          {selectedAnalysis === 'gap-analysis' && (
+            <label>
+              Asset to inspect
+              <select value={gapAsset} onChange={(event) => {
+                const asset = event.target.value
+                if (!isUrbanGapAsset(asset)) return
+                setGapAsset(asset)
+                mapCallbacks.onUrbanVisualSelection('gap-analysis', asset)
+              }}>
+                <option value="street_light">Street light</option>
+                <option value="electric_pole">Electric pole</option>
+                <option value="transformer">Transformer</option>
+                <option value="road_sign">Road sign</option>
+                <option value="street_board">Street board</option>
+                <option value="dustbin">Dustbin</option>
+                <option value="tree">Tree</option>
+                <option value="government_building">Government building (visible signs only)</option>
+              </select>
+            </label>
+          )}
+          {selectedAnalysis === 'trees' ? (
+            <p className="urban-analysis-detail__notice">
+              Showing saved tree sightings. Markers without verified asset locations indicate camera locations, not exact tree positions. Sightings may include duplicates and require field review.
+            </p>
+          ) : isUrbanVisualCategory(selectedAnalysis) ? (
+            <p className="urban-analysis-detail__notice">
+              Street View coverage keeps its normal color. Red sections mark up to five metres near a camera with a possible issue or suggestion, not its measured extent. An asset not visible in an image is not confirmed absent. Unmarked coverage may be unexamined; results require field review.
+            </p>
+          ) : (
+            <p className="urban-analysis-detail__notice">
+              This capability describes visible evidence only. It does not confirm asset condition, absence, ownership, or a municipal record mismatch without officer review.
+            </p>
+          )}
         </section>
       )}
       {inventoryCategory && (

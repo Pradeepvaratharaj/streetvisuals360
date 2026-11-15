@@ -23,9 +23,10 @@ import {
   type RoadFeature,
 } from '../services/api'
 import type { GoogleStudyAreaMapProps, LogicalStreetContext, RoadClickLocation } from './GoogleStudyAreaMap'
-import type { CorridorCollection } from '../services/api'
+import type { CorridorCollection, StreetViewCoverageCollection } from '../services/api'
 import { FOOTPRINT_USE_COLOR_EXPRESSION, footprintInfoContent } from '../utils/buildingFootprintOverlay'
 import { buildingFloorMarkerColor, buildingPanoramaFloorCount, buildingPanoramaKey, buildingUseLabel } from '../utils/buildingSightings'
+import { urbanVisualPopup, urbanVisualRoadSegments } from '../utils/urbanVisualAnalysis'
 import {
   calculateScaledSolarEstimates,
   createManualSolarCapacityRow,
@@ -113,6 +114,7 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
   const studyAreaBoundsRef = useRef<LngLatBounds | null>(null)
   const reloadRoadsRef = useRef<(() => Promise<void>) | null>(null)
   const roadsByIdRef = useRef(new Map<number, RoadFeature>())
+  const coverageRef = useRef<StreetViewCoverageCollection['features']>([])
   const corridorsRef = useRef<CorridorCollection['features']>([])
   const corridorCentersRef = useRef(new Map<string, RoadClickLocation>())
   const propsRef = useRef(props)
@@ -219,6 +221,8 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
       addLine('road-network-hit', 'road-network', '#000000', 14, 0.01)
       addGeoJsonSource('streetview-verified', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
       addLine('streetview-verified', 'streetview-verified', '#38bdf8', 4, 0.95, 'none')
+      addGeoJsonSource('urban-visual-road-segments', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
+      addLine('urban-visual-road-segments', 'urban-visual-road-segments', '#dc2626', 7, 1)
       addGeoJsonSource('logical-corridors', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
       addLine('logical-corridors', 'logical-corridors', '#6d28d9', 2, 0.8, 'none')
       addGeoJsonSource('logical-corridor-labels', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
@@ -372,6 +376,7 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
           ...coverage,
           features: coverage.features.filter((feature) => feature.properties.availability === 'available'),
         }
+        coverageRef.current = verified.features
         setData('road-network', roads as GeoJSONSourceSpecification['data'])
         setData('streetview-verified', verified as GeoJSONSourceSpecification['data'])
         setData('logical-corridors', corridors as GeoJSONSourceSpecification['data'])
@@ -493,7 +498,7 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
 
     const selectMapFeature = (event: MapMouseEvent) => {
       const feature = map.queryRenderedFeatures(event.point, {
-        layers: ['building-observations', 'inventory-observations', 'solar-potential', 'logical-corridors', 'streetview-verified', 'road-network-hit'],
+        layers: ['urban-visual-road-segments', 'building-observations', 'inventory-observations', 'solar-potential', 'logical-corridors', 'streetview-verified', 'road-network-hit'],
       })[0]
       if (propsRef.current.streetRangeDrawing) {
         addRangePoint({ lat: event.lngLat.lat, lng: event.lngLat.lng })
@@ -508,6 +513,17 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
             .addTo(map)
           return
         }
+      }
+      if (feature?.layer.id === 'urban-visual-road-segments') {
+        const panoramaId = String(feature.properties?.panorama_id ?? '')
+        const marker = propsRef.current.urbanVisualMarkers?.find((item) => item.panoramaId === panoramaId)
+        if (marker) {
+          new Popup({ closeButton: true, maxWidth: '320px' })
+            .setLngLat(event.lngLat)
+            .setDOMContent(urbanVisualPopup(marker, (entry) => propsRef.current.onUrbanVisualEvidenceOpen?.(entry)))
+            .addTo(map)
+        }
+        return
       }
       if (feature?.layer.id === 'building-observations') {
         const observationId = Number(feature.properties?.observation_id)
@@ -626,7 +642,7 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
         return
       }
       const features = map.queryRenderedFeatures(event.point, {
-        layers: ['building-observations', 'inventory-observations', 'solar-potential', 'logical-corridors', 'streetview-verified'],
+        layers: ['urban-visual-road-segments', 'building-observations', 'inventory-observations', 'solar-potential', 'logical-corridors', 'streetview-verified'],
       })
       map.getCanvas().style.cursor = features.length > 0 ? 'pointer' : ''
     }
@@ -667,12 +683,12 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
     if (!mapRef.current || loadState !== 'ready') return
     mapRef.current.setLayoutProperty('official-study-area-fill', 'visibility', layers.studyArea ? 'visible' : 'none')
     mapRef.current.setLayoutProperty('official-study-area-outline', 'visibility', layers.studyArea ? 'visible' : 'none')
-    const coverageVisible = layers.streetViewCoverage || streetRangeDrawing
+    const coverageVisible = layers.streetViewCoverage || streetRangeDrawing || props.urbanVisualActive
     mapRef.current.setLayoutProperty('streetview-verified', 'visibility', coverageVisible ? 'visible' : 'none')
     mapRef.current.setLayoutProperty('road-network-hit', 'visibility', coverageVisible ? 'visible' : 'none')
     mapRef.current.setLayoutProperty('logical-corridors', 'visibility', 'none')
     mapRef.current.setLayoutProperty('logical-corridor-labels', 'visibility', 'none')
-  }, [layers, loadState, streetRangeDrawing])
+  }, [layers, loadState, streetRangeDrawing, props.urbanVisualActive])
 
   useEffect(() => {
     onLogicalStreetChange?.(selectedLogicalStreet)
@@ -730,6 +746,20 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
       { category: observation.category, observation_id: observation.observation_id },
     ))) as GeoJSONSourceSpecification['data'])
   }, [loadState, props.resultObservations, setData])
+
+  useEffect(() => {
+    if (!mapRef.current || loadState !== 'ready') return
+    const segments = props.urbanVisualActive
+      ? urbanVisualRoadSegments(props.urbanVisualMarkers ?? [], coverageRef.current)
+      : []
+    setData('urban-visual-road-segments', {
+      type: 'FeatureCollection',
+      features: segments.map(({ marker, coordinates }) => ({
+        type: 'Feature', geometry: { type: 'LineString', coordinates },
+        properties: { panorama_id: marker.panoramaId },
+      })),
+    } as GeoJSONSourceSpecification['data'])
+  }, [loadState, roadState, props.urbanVisualActive, props.urbanVisualMarkers, setData])
 
   useEffect(() => {
     if (!mapRef.current || loadState !== 'ready') return
@@ -860,6 +890,7 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
 
   return (
     <section className="map-preview" aria-label="MapLibre map with official study area and OSM roads">
+      {props.urbanVisualActive && props.urbanVisualError && <p role="alert">{props.urbanVisualError}</p>}
       <div className="map-toolbar">
         <div className="map-layer-control map-layer-control--toolbar" aria-label="Map layers">
           <strong>Layers</strong>

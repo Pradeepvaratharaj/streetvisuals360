@@ -20,15 +20,18 @@ from services.urban_asset_inference_service import (
 NOVA_LITE_MODEL_NAME = "nova-lite-urban-assets"
 NOVA_LITE_PROVIDER = "amazon-bedrock"
 NOVA_LITE_MODEL_ID_DEFAULT = "apac.amazon.nova-lite-v1:0"
-NOVA_LITE_CONFIG_VERSION = "nova-lite-urban-assets-v3"
+NOVA_LITE_CONFIG_VERSION = "nova-lite-urban-assets-v4"
 NOVA_LITE_BUILDING_MODEL_NAME = "nova-lite-building-intelligence"
 NOVA_LITE_BUILDING_CONFIG_VERSION = "nova-lite-building-intelligence-v4"
 NOVA_LITE_BUILDING_MAX_OUTPUT_TOKENS = 3000
+NOVA_LITE_COMBINED_CONFIG_VERSION = "nova-lite-combined-urban-building-v1"
+NOVA_LITE_COMBINED_MAX_OUTPUT_TOKENS = 4000
+NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION = "nova-lite-combined-urban-building-visual-v2"
+NOVA_LITE_COMBINED_VISUAL_MAX_OUTPUT_TOKENS = 4000
 NOVA_LITE_URBAN_CLASSES = {
     **EXPECTED_CLASSES,
     5: "transformer",
     6: "tree",
-    7: "ac_condenser",
     8: "government_building",
 }
 logger = logging.getLogger(__name__)
@@ -36,6 +39,85 @@ _CLASS_IDS = {
     asset_type: class_id
     for class_id, asset_type in NOVA_LITE_URBAN_CLASSES.items()
 }
+
+_URBAN_INSTRUCTIONS = (
+    "Inspect this street image and detect only these exact asset_type values: "
+    "road_sign, electric_pole, street_light, transformer, dustbin, street_board, "
+    "tree, government_building. "
+    "Do not return any other classes. Include each clearly visible instance "
+    "once. Do not infer objects hidden or too unclear to identify. "
+    "A tree is an individual visible roadside tree, not a shrub. "
+    "Only classify a government_building when its visible name board clearly "
+    "contains the word Government or the Tamil word அரசு; never infer government "
+    "ownership from the building's appearance. For government_building, evidence_text "
+    "must quote the visible matching word; use an empty string for other classes. "
+    "For each detection, give a confidence estimate from 0 to 1 and bbox_1000 "
+    "as integer x1,y1,x2,y2 coordinates scaled from 0 to 1000, with (0,0) at "
+    "the top-left. Tight boxes must enclose the visible asset. "
+    "If none are clearly visible, return an empty detections array."
+)
+
+_BUILDING_INSTRUCTIONS = (
+    "Inspect this authorized street-level image for distinct "
+    "visible building facades. Report only structures whose "
+    "facade is visible. Estimate visible floors from facade "
+    "floor divisions; use 0 and confidence 0 when it cannot be "
+    "determined. Classify use only from visible facade and "
+    "signage cues; otherwise use unknown. Use mixed_use when "
+    "the same facade visibly combines a residence with a "
+    "ground-floor shopfront or other clear commercial frontage; "
+    "do not label that facade residential-only or commercial-only. "
+    "Record shopfront evidence in commercial_activity, frontage_type, "
+    "and visible_indicators when supported. Use religious only "
+    "when visible signage or distinctive purpose-built features "
+    "support that apparent use; never infer denomination or the "
+    "beliefs of people. Use educational or government only when "
+    "clear visible signage or purpose-specific features support "
+    "that apparent use; use institutional when the subtype is not "
+    "visually clear. Never infer ownership, "
+    "legal use, address, parcel identity, or property-record "
+    "matches. Transcribe signage only when legible. Describe "
+    "commercial activity and condition only when visible. "
+    "For each facade, report air_conditioners only for clearly "
+    "visible exterior air-conditioning units; provide a tight "
+    "box and confidence for every unit, and do not confuse "
+    "windows, vents, fans, or electrical boxes with AC units. A "
+    "camera view is evidence of a sighting, not a surveyed "
+    "building footprint."
+)
+
+
+def _validate_input_image(
+    image_bytes: bytes, content_type: str, confidence_threshold: float
+) -> tuple[str, int, int]:
+    if not 0 < confidence_threshold <= 1:
+        raise InferenceInputError(
+            "Confidence threshold must be greater than 0 and at most 1"
+        )
+    image_format = ALLOWED_CONTENT_TYPES.get(content_type.lower())
+    if image_format not in {"JPEG", "PNG", "WEBP"}:
+        raise InferenceInputError("Nova Lite accepts JPEG, PNG, or WEBP images")
+    if not image_bytes:
+        raise InferenceInputError("Image is empty")
+    try:
+        from PIL import Image, UnidentifiedImageError
+    except ImportError as error:
+        raise InferenceConfigurationError("Pillow is required for Nova Lite inference") from error
+    try:
+        with Image.open(io.BytesIO(image_bytes)) as image:
+            if (image.format or "").upper() != image_format:
+                raise InferenceInputError(
+                    "Image content does not match its declared content type"
+                )
+            width, height = image.size
+            if width <= 0 or height <= 0 or width * height > 40_000_000:
+                raise InferenceInputError("Image dimensions are invalid or too large")
+            image.verify()
+    except InferenceInputError:
+        raise
+    except (UnidentifiedImageError, OSError, ValueError) as error:
+        raise InferenceInputError("Uploaded content is not a valid image") from error
+    return image_format, width, height
 
 
 @dataclass(frozen=True)
@@ -66,9 +148,13 @@ class NovaLiteInferenceService:
         settings: NovaLiteSettings | None = None,
         *,
         client_factory: Callable[[str, str | None], Any] | None = None,
+        total_max_attempts: int | None = None,
     ):
+        if total_max_attempts is not None and total_max_attempts < 1:
+            raise ValueError("total_max_attempts must be at least one")
         self.settings = settings or NovaLiteSettings.from_environment()
         self._client_factory = client_factory
+        self._total_max_attempts = total_max_attempts
         self._client: Any | None = None
 
     def validate_configuration(self) -> None:
@@ -98,14 +184,20 @@ class NovaLiteInferenceService:
                 profile_name=self.settings.profile,
                 region_name=self.settings.region,
             )
-            if session.get_credentials() is None:
+            credentials = session.get_credentials()
+            if credentials is None:
                 raise InferenceConfigurationError("AWS credentials are unavailable for Nova Lite")
+            credentials.get_frozen_credentials()
             self._client = session.client(
                 "bedrock-runtime",
                 config=Config(
                     connect_timeout=10,
                     read_timeout=120,
-                    retries={"max_attempts": 5, "mode": "adaptive"},
+                    retries=(
+                        {"total_max_attempts": self._total_max_attempts, "mode": "adaptive"}
+                        if self._total_max_attempts is not None
+                        else {"max_attempts": 5, "mode": "adaptive"}
+                    ),
                 ),
             )
         except InferenceConfigurationError:
@@ -133,7 +225,7 @@ class NovaLiteInferenceService:
                 "toolSpec": {
                     "name": "report_asset_detections",
                     "description": (
-                        "Return only clearly visible instances of the nine allowed "
+                        "Return only clearly visible instances of the allowed "
                         "urban-asset classes and their image bounding boxes."
                     ),
                     "inputSchema": {
@@ -215,7 +307,7 @@ class NovaLiteInferenceService:
                                     "enum": [
                                         "all", "road_sign", "electric_pole",
                                         "street_light", "transformer", "dustbin", "street_board",
-                                        "tree", "ac_condenser", "government_building",
+                                        "tree", "government_building",
                                         "unknown",
                                     ],
                                 },
@@ -472,35 +564,9 @@ class NovaLiteInferenceService:
         content_type: str,
         confidence_threshold: float = 0.25,
     ) -> dict[str, Any]:
-        if not 0 < confidence_threshold <= 1:
-            raise InferenceInputError(
-                "Confidence threshold must be greater than 0 and at most 1"
-            )
-        image_format = ALLOWED_CONTENT_TYPES.get(content_type.lower())
-        if image_format not in {"JPEG", "PNG", "WEBP"}:
-            raise InferenceInputError("Nova Lite accepts JPEG, PNG, or WEBP images")
-        if not image_bytes:
-            raise InferenceInputError("Image is empty")
-        try:
-            from PIL import Image, UnidentifiedImageError
-        except ImportError as error:
-            raise InferenceConfigurationError(
-                "Pillow is required for Nova Lite inference"
-            ) from error
-        try:
-            with Image.open(io.BytesIO(image_bytes)) as image:
-                if (image.format or "").upper() != image_format:
-                    raise InferenceInputError(
-                        "Image content does not match its declared content type"
-                    )
-                width, height = image.size
-                if width <= 0 or height <= 0 or width * height > 40_000_000:
-                    raise InferenceInputError("Image dimensions are invalid or too large")
-                image.verify()
-        except InferenceInputError:
-            raise
-        except (UnidentifiedImageError, OSError, ValueError) as error:
-            raise InferenceInputError("Uploaded content is not a valid image") from error
+        image_format, width, height = _validate_input_image(
+            image_bytes, content_type, confidence_threshold
+        )
 
         started = time.perf_counter()
         client = self._get_client()
@@ -516,36 +582,7 @@ class NovaLiteInferenceService:
         try:
             response = client.converse(
                 modelId=self.settings.model_id,
-                system=[{
-                    "text": (
-                        "Inspect this authorized street-level image for distinct "
-                        "visible building facades. Report only structures whose "
-                        "facade is visible. Estimate visible floors from facade "
-                        "floor divisions; use 0 and confidence 0 when it cannot be "
-                        "determined. Classify use only from visible facade and "
-                        "signage cues; otherwise use unknown. Use mixed_use when "
-                        "the same facade visibly combines a residence with a "
-                        "ground-floor shopfront or other clear commercial frontage; "
-                        "do not label that facade residential-only or commercial-only. "
-                        "Record shopfront evidence in commercial_activity, frontage_type, "
-                        "and visible_indicators when supported. Use religious only "
-                        "when visible signage or distinctive purpose-built features "
-                        "support that apparent use; never infer denomination or the "
-                        "beliefs of people. Use educational or government only when "
-                        "clear visible signage or purpose-specific features support "
-                        "that apparent use; use institutional when the subtype is not "
-                        "visually clear. Never infer ownership, "
-                        "legal use, address, parcel identity, or property-record "
-                        "matches. Transcribe signage only when legible. Describe "
-                        "commercial activity and condition only when visible. "
-                        "For each facade, report air_conditioners only for clearly "
-                        "visible exterior air-conditioning units; provide a tight "
-                        "box and confidence for every unit, and do not confuse "
-                        "windows, vents, fans, or electrical boxes with AC units. A "
-                        "camera view is evidence of a sighting, not a surveyed "
-                        "building footprint."
-                    ),
-                }],
+                system=[{"text": _BUILDING_INSTRUCTIONS}],
                 messages=[{
                     "role": "user",
                     "content": [
@@ -586,6 +623,16 @@ class NovaLiteInferenceService:
                 "Nova Lite returned no valid structured building observations"
             )
         payload = tool_calls[0].get("input")
+        return self._parse_building_payload(
+            payload, image_bytes, image_format, width, height,
+            confidence_threshold, response, started,
+        )
+
+    def _parse_building_payload(
+        self, payload: Any, image_bytes: bytes, image_format: str,
+        width: int, height: int, confidence_threshold: float,
+        response: dict[str, Any], started: float,
+    ) -> dict[str, Any]:
         if not isinstance(payload, dict) or set(payload) != {"buildings"}:
             raise UrbanAssetInferenceError(
                 "Nova Lite returned an invalid building observation payload"
@@ -690,10 +737,10 @@ class NovaLiteInferenceService:
             ):
                 raise UrbanAssetInferenceError("Nova Lite visible indicators are invalid")
             air_conditioners = item["air_conditioners"]
-            if not isinstance(air_conditioners, list) or len(air_conditioners) > 20:
-                raise UrbanAssetInferenceError(
-                    "Nova Lite air conditioner detections are invalid"
-                )
+            if not isinstance(air_conditioners, list):
+                raise UrbanAssetInferenceError("Nova Lite air conditioner detections are not a list")
+            if len(air_conditioners) > 20:
+                raise UrbanAssetInferenceError("Nova Lite air conditioner detections exceed the limit")
             normalized_air_conditioners = []
             for air_conditioner in air_conditioners:
                 if (
@@ -891,58 +938,137 @@ class NovaLiteInferenceService:
             "timings_ms": {"inference": round((time.perf_counter() - started) * 1000, 3)},
         }
 
+    @staticmethod
+    def _combined_tool_config(*, include_visual: bool = False) -> dict[str, Any]:
+        urban_schema = NovaLiteInferenceService._tool_config()["tools"][0]["toolSpec"]["inputSchema"]["json"]
+        building_schema = NovaLiteInferenceService._building_tool_config()["tools"][0]["toolSpec"]["inputSchema"]["json"]
+        properties = {
+            "detections": urban_schema["properties"]["detections"],
+            "buildings": building_schema["properties"]["buildings"],
+        }
+        required = ["detections", "buildings"]
+        name = "report_combined_observations"
+        if include_visual:
+            from services.urban_visual_analysis_service import _tool_config
+            visual_schema = _tool_config()["tools"][0]["toolSpec"]["inputSchema"]["json"]
+            properties.update(visual_schema["properties"])
+            required.extend(["road", "findings"])
+            name = "report_combined_visual_observations"
+        return {
+            "tools": [{
+                "toolSpec": {
+                    "name": name,
+                    "description": "Report visible evidence from the same image.",
+                    "inputSchema": {"json": {
+                        "type": "object",
+                        "additionalProperties": False,
+                        "required": required,
+                        "properties": properties,
+                    }},
+                },
+            }],
+            "toolChoice": {"tool": {"name": name}},
+        }
+
+    def analyze_combined_image(
+        self, image_bytes: bytes, content_type: str,
+        confidence_threshold: float = 0.25,
+        *, road_forward: bool | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        if road_forward is not None and not isinstance(road_forward, bool):
+            raise ValueError("road_forward must be a boolean")
+        include_visual = road_forward is not None
+        instructions = _BUILDING_INSTRUCTIONS + " " + _URBAN_INSTRUCTIONS
+        request_text = "Report both urban assets and building facades in the image."
+        if include_visual:
+            from services.urban_visual_analysis_service import _INSTRUCTIONS
+            instructions += " " + _INSTRUCTIONS
+            request_text += (
+                " This is the designated forward road view; assess the road."
+                if road_forward else
+                " This is not the designated forward road view. Set road status and "
+                "material to unknown and return no road_condition or road_features findings."
+            )
+        image_format, width, height = _validate_input_image(
+            image_bytes, content_type, confidence_threshold
+        )
+        started = time.perf_counter()
+        try:
+            from botocore.exceptions import (
+                BotoCoreError, ClientError, SSOTokenLoadError,
+                UnauthorizedSSOTokenError,
+            )
+        except ImportError as error:
+            raise InferenceConfigurationError("boto3 is required for Nova Lite inference") from error
+        try:
+            response = self._get_client().converse(
+                modelId=self.settings.model_id,
+                system=[{"text": instructions}],
+                messages=[{
+                    "role": "user",
+                    "content": [
+                        {"text": request_text},
+                        {"image": {
+                            "format": image_format.lower(),
+                            "source": {"bytes": image_bytes},
+                        }},
+                    ],
+                }],
+                toolConfig=self._combined_tool_config(include_visual=include_visual),
+                inferenceConfig={
+                    "maxTokens": (NOVA_LITE_COMBINED_VISUAL_MAX_OUTPUT_TOKENS
+                                  if include_visual else NOVA_LITE_COMBINED_MAX_OUTPUT_TOKENS),
+                    "temperature": 0,
+                },
+                additionalModelRequestFields={"inferenceConfig": {"topK": 1}},
+            )
+        except (BotoCoreError, ClientError) as error:
+            if isinstance(error, (SSOTokenLoadError, UnauthorizedSSOTokenError)):
+                raise InferenceConfigurationError(
+                    "The AWS SSO session for Nova Lite has expired. Run "
+                    "`aws sso login --profile <Nova Lite profile>` and restart the backend."
+                ) from error
+            raise UrbanAssetInferenceError("Nova Lite combined analysis failed") from error
+        blocks = response.get("output", {}).get("message", {}).get("content", [])
+        tool_calls = [block["toolUse"] for block in blocks if "toolUse" in block]
+        if (response.get("stopReason") != "tool_use" or len(tool_calls) != 1
+                or tool_calls[0].get("name") != (
+                    "report_combined_visual_observations" if include_visual
+                    else "report_combined_observations")):
+            raise UrbanAssetInferenceError("Nova Lite returned no valid combined observations")
+        payload = tool_calls[0].get("input")
+        expected = {"detections", "buildings", "road", "findings"} if include_visual else {"detections", "buildings"}
+        if not isinstance(payload, dict) or set(payload) != expected:
+            raise UrbanAssetInferenceError("Nova Lite returned an invalid combined payload")
+        urban = self._parse_urban_payload(
+            {"detections": payload["detections"]}, image_bytes, image_format,
+            width, height, confidence_threshold, response, started,
+        )
+        building = self._parse_building_payload(
+            {"buildings": payload["buildings"]}, image_bytes, image_format,
+            width, height, confidence_threshold, response, started,
+        )
+        building["usage"] = {}
+        results = {"urban": urban, "building": building}
+        if include_visual:
+            from services.urban_visual_analysis_service import parse_urban_visual_payload
+            results["visual"] = parse_urban_visual_payload(
+                {"road": payload["road"], "findings": payload["findings"]},
+                image_bytes=image_bytes, width=width, height=height,
+                road_forward=road_forward, model_id=self.settings.model_id,
+                response=response, started=started,
+            )
+            results["visual"]["usage"] = {}
+        return results
+
     def infer(
         self,
         image_bytes: bytes,
         content_type: str,
         confidence_threshold: float = 0.25,
     ) -> dict[str, Any]:
-        if not 0 < confidence_threshold <= 1:
-            raise InferenceInputError(
-                "Confidence threshold must be greater than 0 and at most 1"
-            )
-        image_format = ALLOWED_CONTENT_TYPES.get(content_type.lower())
-        if image_format not in {"JPEG", "PNG", "WEBP"}:
-            raise InferenceInputError("Nova Lite accepts JPEG, PNG, or WEBP images")
-        if not image_bytes:
-            raise InferenceInputError("Image is empty")
-        try:
-            from PIL import Image, UnidentifiedImageError
-        except ImportError as error:
-            raise InferenceConfigurationError("Pillow is required for Nova Lite inference") from error
-        try:
-            with Image.open(io.BytesIO(image_bytes)) as image:
-                if (image.format or "").upper() != image_format:
-                    raise InferenceInputError(
-                        "Image content does not match its declared content type"
-                    )
-                width, height = image.size
-                if width <= 0 or height <= 0 or width * height > 40_000_000:
-                    raise InferenceInputError("Image dimensions are invalid or too large")
-                image.verify()
-        except InferenceInputError:
-            raise
-        except (UnidentifiedImageError, OSError, ValueError) as error:
-            raise InferenceInputError("Uploaded content is not a valid image") from error
-
-        prompt = (
-            "Inspect this street image and detect only these exact asset_type values: "
-            "road_sign, electric_pole, street_light, transformer, dustbin, street_board, "
-            "tree, ac_condenser, government_building. "
-            "Do not return any other classes. Include each clearly visible instance "
-            "once. Do not infer objects hidden or too unclear to identify. "
-            "A tree is an individual visible roadside tree, not a shrub. An "
-            "ac_condenser is an outdoor air-conditioner condensing unit visible "
-            "outside a building, not an indoor unit. Only classify a "
-            "government_building when its visible name board clearly contains the "
-            "word Government or the Tamil word அரசு; never infer government ownership "
-            "from the building's appearance. For government_building, evidence_text "
-            "must quote the visible matching word; use an empty string for other "
-            "classes. "
-            "For each detection, give a confidence estimate from 0 to 1 and "
-            "bbox_1000 as integer x1,y1,x2,y2 coordinates scaled from 0 to 1000, "
-            "with (0,0) at the top-left. Tight boxes must enclose the visible asset. "
-            "If none are clearly visible, return an empty detections array."
+        image_format, width, height = _validate_input_image(
+            image_bytes, content_type, confidence_threshold
         )
         started = time.perf_counter()
         client = self._get_client()
@@ -956,7 +1082,7 @@ class NovaLiteInferenceService:
                 messages=[{
                     "role": "user",
                     "content": [
-                        {"text": prompt},
+                        {"text": _URBAN_INSTRUCTIONS},
                         {
                             "image": {
                                 "format": image_format.lower(),
@@ -979,6 +1105,16 @@ class NovaLiteInferenceService:
                 or tool_calls[0].get("name") != "report_asset_detections"):
             raise UrbanAssetInferenceError("Nova Lite returned no valid structured detections")
         payload = tool_calls[0].get("input")
+        return self._parse_urban_payload(
+            payload, image_bytes, image_format, width, height,
+            confidence_threshold, response, started,
+        )
+
+    def _parse_urban_payload(
+        self, payload: Any, image_bytes: bytes, image_format: str,
+        width: int, height: int, confidence_threshold: float,
+        response: dict[str, Any], started: float,
+    ) -> dict[str, Any]:
         if not isinstance(payload, dict) or set(payload) != {"detections"}:
             raise UrbanAssetInferenceError("Nova Lite returned an invalid detection payload")
         raw_detections = payload["detections"]

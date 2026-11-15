@@ -1,3 +1,5 @@
+import type { UrbanGapAsset, UrbanVisualCategory } from '../services/api'
+
 export type IntelligenceDomain = 'urban' | 'property' | 'satellite' | 'review'
 
 export type MapFocusTarget = {
@@ -198,4 +200,6 @@ export type IntelligenceMapCallbacks = {
   onFocusRecord: (target: MapFocusTarget) => void
   onFocusStreet: (streetId: string, domain: IntelligenceDomain) => void
   onClearMapResults: (domain: IntelligenceDomain) => void
+  onUrbanVisualSelection: (category: UrbanVisualCategory | null, gapAsset: UrbanGapAsset) => void
 }
+
