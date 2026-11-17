@@ -195,6 +195,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [resultObservations, setResultObservations] = useState<PreAiObservation[]>([])
   const [inventoryCategory, setInventoryCategory] = useState<UrbanAssetType | null>(null)
   const [inventoryModelProvider, setInventoryModelProvider] = useState<UrbanAssetModelView>('all')
+  const [inventoryIncludeArchivedYolo, setInventoryIncludeArchivedYolo] = useState(true)
   const [inventoryObservations, setInventoryObservations] = useState<UrbanAssetInventoryItem[]>([])
   const [urbanQueryObservations, setUrbanQueryObservations] = useState<UrbanAssetInventoryItem[] | null>(null)
   const [inventoryCounts, setInventoryCounts] = useState<UrbanAssetCategoryCounts>(EMPTY_URBAN_ASSET_COUNTS)
@@ -975,11 +976,29 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       setInventoryStreetViewEvidence(null)
       try {
         const [yoloCounts, novaCounts, observations] = await Promise.all([
-          fetchUrbanAssetCounts({ streetId, roadIds, modelProvider: 'ultralytics' }, abortController.signal),
-          fetchUrbanAssetCounts({ streetId, roadIds, modelProvider: 'amazon-bedrock' }, abortController.signal),
+          fetchUrbanAssetCounts({
+            streetId,
+            roadIds,
+            modelProvider: 'ultralytics',
+            includeArchivedYolo: inventoryIncludeArchivedYolo,
+          }, abortController.signal),
+          fetchUrbanAssetCounts({
+            streetId,
+            roadIds,
+            modelProvider: 'amazon-bedrock',
+            includeArchivedYolo: inventoryIncludeArchivedYolo,
+          }, abortController.signal),
           (streetId || inventoryCategory)
             ? fetchUrbanAssetObservations(
-                { ...(inventoryCategory ? { assetType: inventoryCategory } : {}), ...(inventoryModelProvider === 'all' ? {} : { modelProvider: inventoryModelProvider }), streetId, roadIds, limit: 1000, offset: 0 },
+                {
+                  ...(inventoryCategory ? { assetType: inventoryCategory } : {}),
+                  ...(inventoryModelProvider === 'all' ? {} : { modelProvider: inventoryModelProvider }),
+                  ...(inventoryIncludeArchivedYolo ? { includeArchivedYolo: true } : {}),
+                  streetId,
+                  roadIds,
+                  limit: 1000,
+                  offset: 0,
+                },
                 abortController.signal,
               )
             : Promise.resolve(null),
@@ -990,7 +1009,16 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           const pageSize = 1000
           const offsets: number[] = []
           for (let offset = allObservations.length; offset < observations.total; offset += pageSize) offsets.push(offset)
-          const pages = await Promise.all(offsets.map((offset) => fetchUrbanAssetObservations({ ...(inventoryCategory ? { assetType: inventoryCategory } : {}), ...(inventoryModelProvider === 'all' ? {} : { modelProvider: inventoryModelProvider }), streetId, roadIds, limit: pageSize, offset, includeTotal: false }, abortController.signal)))
+          const pages = await Promise.all(offsets.map((offset) => fetchUrbanAssetObservations({
+            ...(inventoryCategory ? { assetType: inventoryCategory } : {}),
+            ...(inventoryModelProvider === 'all' ? {} : { modelProvider: inventoryModelProvider }),
+            ...(inventoryIncludeArchivedYolo ? { includeArchivedYolo: true } : {}),
+            streetId,
+            roadIds,
+            limit: pageSize,
+            offset,
+            includeTotal: false,
+          }, abortController.signal)))
           for (const page of pages) allObservations.push(...page.observations)
         }
         if (abortController.signal.aborted) return
@@ -1034,7 +1062,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     }
     void loadInventory()
     return () => abortController.abort()
-  }, [inventoryCategory, inventoryModelProvider, inventoryRefreshRevision, resolvedStreet?.street_id, areaInventoryScope])
+  }, [inventoryCategory, inventoryIncludeArchivedYolo, inventoryModelProvider, inventoryRefreshRevision, resolvedStreet, areaInventoryScope])
 
   useEffect(() => {
     const streetId = resolvedStreet?.street_id
@@ -1254,6 +1282,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
         const detail = await fetchUrbanAssetObservation(
           selectedInventoryObservationId,
           abortController.signal,
+          inventoryIncludeArchivedYolo,
         )
         if (abortController.signal.aborted) return
         setInventoryDetail(detail)
@@ -1298,7 +1327,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     }
     void loadObservation()
     return () => abortController.abort()
-  }, [selectedInventoryObservationId])
+  }, [inventoryIncludeArchivedYolo, inventoryModelProvider, selectedInventoryObservationId])
 
   const handleInventoryCategoryChange = useCallback((category: UrbanAssetType | null) => {
     setVisualDetection(null)
@@ -1731,6 +1760,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
             activeIntelligenceModule,
             inventoryCategory !== null,
             urbanQueryObservations !== null,
+            inventoryState === 'ready',
           ) ? (urbanQueryObservations ?? inventoryObservations) : []}
           buildingObservations={activeIntelligenceModule === 'property'
             ? mapBuildingObservations
@@ -1876,6 +1906,10 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           currentLocation={currentLocation}
           inventoryCategory={inventoryCategory}
           inventoryModelProvider={inventoryModelProvider}
+          inventoryIncludeArchivedYolo={inventoryIncludeArchivedYolo}
+          onInventoryModelProviderChange={(provider) => {
+            setInventoryModelProvider(provider)
+          }}
           inventoryCounts={inventoryCounts}
           inventoryCountsByModel={inventoryCountsByModel}
           inventoryDetail={inventoryDetail}
@@ -1884,6 +1918,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           inventoryEvidenceNotice={inventoryEvidenceNotice}
           inventoryObservationTotal={inventoryObservationTotal}
           inventoryState={inventoryState}
+          onInventoryIncludeArchivedYoloChange={setInventoryIncludeArchivedYolo}
           location={streetViewPosition ?? roadClickLocation}
           logicalStreet={currentLogicalStreet}
           mapCallbacks={mapCallbacks}

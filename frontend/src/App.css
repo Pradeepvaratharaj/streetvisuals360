@@ -4008,6 +4008,18 @@
 .urban-dashboard-model-filter button:hover { color: #1b5e50; }
 .urban-dashboard-model-filter button.is-active { color: #fff; background: #174f45; box-shadow: 0 2px 7px rgba(23, 79, 69, 0.18); }
 
+.urban-dashboard-archive-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: #647671;
+  font-size: 0.5rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.urban-dashboard-archive-filter input { accent-color: #174f45; }
+
 .urban-dashboard-kpis {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

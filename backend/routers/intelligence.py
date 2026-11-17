@@ -642,6 +642,7 @@ def urban_asset_observations(
     verified_unique: bool = Query(default=False),
     asset_type: SupportedUrbanAssetType | None = Query(default=None),
     model_provider: Literal["ultralytics", "amazon-bedrock"] | None = Query(default=None),
+    include_archived_yolo: bool = Query(default=False),
     street_id: str | None = Query(default=None, max_length=120),
     road_id: int | None = Query(default=None, ge=1),
     road_ids: list[int] | None = Query(default=None),
@@ -660,6 +661,7 @@ def urban_asset_observations(
             verified_unique=verified_unique,
             asset_type=asset_type,
             model_provider=model_provider,
+            include_archived_yolo=include_archived_yolo,
             street_id=street_id,
             road_id=road_id,
             road_ids=road_ids,
@@ -687,6 +689,7 @@ def urban_asset_observations(
 def urban_asset_counts(
     verified_unique: bool = Query(default=False),
     model_provider: Literal["ultralytics", "amazon-bedrock"] | None = Query(default=None),
+    include_archived_yolo: bool = Query(default=False),
     street_id: str | None = Query(default=None, max_length=120),
     road_id: int | None = Query(default=None, ge=1),
     road_ids: list[int] | None = Query(default=None),
@@ -700,6 +703,7 @@ def urban_asset_counts(
         return count_urban_asset_observations(
             verified_unique=verified_unique,
             model_provider=model_provider,
+            include_archived_yolo=include_archived_yolo,
             street_id=street_id,
             road_id=road_id,
             road_ids=road_ids,
@@ -723,10 +727,14 @@ def urban_asset_counts(
     tags=["urban-asset-inventory"],
 )
 def urban_asset_observation_details(
+    include_archived_yolo: bool = Query(default=False),
     observation_id: int = Path(ge=1),
 ):
     try:
-        observation = get_urban_asset_observation(observation_id)
+        observation = get_urban_asset_observation(
+            observation_id,
+            include_archived_yolo=include_archived_yolo,
+        )
     except (psycopg.Error, OSError) as error:
         raise HTTPException(
             status_code=503, detail="Urban asset inventory is unavailable"

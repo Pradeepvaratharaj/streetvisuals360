@@ -726,6 +726,7 @@ export type SolarPotentialScan = {
 export type UrbanAssetInventoryFilters = {
   verifiedUnique?: boolean
   modelProvider?: UrbanAssetModelProvider
+  includeArchivedYolo?: boolean
   assetType?: UrbanAssetType
   streetId?: string
   roadId?: number
@@ -1564,6 +1565,7 @@ function urbanAssetInventoryQuery(
   const query = new URLSearchParams()
   if (filters.verifiedUnique) query.set('verified_unique', 'true')
   if (filters.modelProvider) query.set('model_provider', filters.modelProvider)
+  if (filters.includeArchivedYolo) query.set('include_archived_yolo', 'true')
   if (includeAssetType && filters.assetType) query.set('asset_type', filters.assetType)
   if (filters.streetId) query.set('street_id', filters.streetId)
   if (filters.roadId != null) query.set('road_id', String(filters.roadId))
@@ -1630,9 +1632,11 @@ export async function querySavedUrbanAssets(
 export async function fetchUrbanAssetObservation(
   observationId: number,
   signal?: AbortSignal,
+  includeArchivedYolo = false,
 ): Promise<UrbanAssetInventoryDetail> {
+  const query = includeArchivedYolo ? '?include_archived_yolo=true' : ''
   const response = await fetch(
-    `${API_BASE_URL}/intelligence/urban-assets/observations/${observationId}`,
+    `${API_BASE_URL}/intelligence/urban-assets/observations/${observationId}${query}`,
     { signal },
   )
   if (!response.ok) throw new Error('Urban asset observation details request failed')

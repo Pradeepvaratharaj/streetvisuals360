@@ -291,6 +291,7 @@ def _inventory_filter_sql(
     *,
     asset_type: str | None = None,
     model_provider: str | None = None,
+    include_archived_yolo: bool = False,
     street_id: str | None = None,
     road_id: int | None = None,
     road_ids: list[int] | None = None,
@@ -334,10 +335,21 @@ def _inventory_filter_sql(
 
     clauses = [
         "observation.intelligence_type = 'urban'",
-        "observation.metadata->>'observation_set' IS DISTINCT FROM 'old'",
         "urban.asset_type = ANY(%s)",
         "(urban.asset_type <> 'dustbin' OR observation.confidence > 0.90)",
     ]
+    if include_archived_yolo:
+        clauses.append(
+            """(
+                observation.metadata->>'observation_set' IS DISTINCT FROM 'old'
+                OR (
+                    model.provider = 'ultralytics'
+                    AND observation.metadata->>'observation_set' = 'old'
+                )
+            )"""
+        )
+    else:
+        clauses.append("observation.metadata->>'observation_set' IS DISTINCT FROM 'old'")
     parameters: list = [list(SUPPORTED_URBAN_ASSET_TYPES)]
     if asset_type is not None:
         clauses.append("urban.asset_type = %s")
@@ -401,14 +413,19 @@ _INVENTORY_FROM_SQL = """
 """
 
 
-def _slim_inventory_from_sql(*, model_provider: str | None, verified_unique: bool) -> str:
+def _slim_inventory_from_sql(
+    *,
+    model_provider: str | None,
+    include_archived_yolo: bool,
+    verified_unique: bool,
+) -> str:
     # Counting only needs the joins that the filters actually reference.
     sql = """
     FROM ai_observations AS observation
     JOIN urban_observations AS urban
       ON urban.observation_id = observation.observation_id
 """
-    if model_provider is not None:
+    if model_provider is not None or include_archived_yolo:
         sql += "    JOIN ai_models AS model ON model.model_id = observation.model_id\n"
     return sql
 
@@ -457,6 +474,7 @@ def list_urban_asset_observations(
     *,
     asset_type: str | None = None,
     model_provider: str | None = None,
+    include_archived_yolo: bool = False,
     street_id: str | None = None,
     road_id: int | None = None,
     road_ids: list[int] | None = None,
@@ -474,6 +492,7 @@ def list_urban_asset_observations(
     where_sql, parameters = _inventory_filter_sql(
         asset_type=asset_type,
         model_provider=model_provider,
+        include_archived_yolo=include_archived_yolo,
         street_id=street_id,
         road_id=road_id,
         road_ids=road_ids,
@@ -495,7 +514,7 @@ def list_urban_asset_observations(
             if include_total:
                 cursor.execute(
                     f"SELECT {count_sql} "
-                    f"{_slim_inventory_from_sql(model_provider=model_provider, verified_unique=verified_unique)} "
+                    f"{_slim_inventory_from_sql(model_provider=model_provider, include_archived_yolo=include_archived_yolo, verified_unique=verified_unique)} "
                     f"WHERE {where_sql}",
                     parameters,
                 )
@@ -569,6 +588,7 @@ def list_urban_asset_observations(
 def count_urban_asset_observations(
     *,
     model_provider: str | None = None,
+    include_archived_yolo: bool = False,
     street_id: str | None = None,
     road_id: int | None = None,
     road_ids: list[int] | None = None,
@@ -581,6 +601,7 @@ def count_urban_asset_observations(
 ) -> dict:
     where_sql, parameters = _inventory_filter_sql(
         model_provider=model_provider,
+        include_archived_yolo=include_archived_yolo,
         street_id=street_id,
         road_id=road_id,
         road_ids=road_ids,
@@ -600,7 +621,7 @@ def count_urban_asset_observations(
             cursor.execute(
                 f"""
                 SELECT urban.asset_type, {count_sql}
-                {_slim_inventory_from_sql(model_provider=model_provider, verified_unique=verified_unique)}
+                {_slim_inventory_from_sql(model_provider=model_provider, include_archived_yolo=include_archived_yolo, verified_unique=verified_unique)}
                 {"LEFT JOIN canonical_objects AS canonical ON canonical.canonical_object_id = observation.canonical_object_id" if verified_unique else ""}
                 WHERE {where_sql}
                 GROUP BY urban.asset_type
@@ -618,7 +639,11 @@ def count_urban_asset_observations(
     }
 
 
-def get_urban_asset_observation(observation_id: int) -> dict | None:
+def get_urban_asset_observation(
+    observation_id: int,
+    *,
+    include_archived_yolo: bool = False,
+) -> dict | None:
     with get_database_connection() as connection:
         with connection.cursor() as cursor:
             cursor.execute(
@@ -722,10 +747,21 @@ def get_urban_asset_observation(observation_id: int) -> dict | None:
                 {_PRIMARY_PANORAMA_SQL}
                 WHERE observation.observation_id = %s
                   AND observation.intelligence_type = 'urban'
-                  AND observation.metadata->>'observation_set' IS DISTINCT FROM 'old'
+                  AND (
+                      observation.metadata->>'observation_set' IS DISTINCT FROM 'old'
+                      OR (
+                          %s
+                          AND model.provider = 'ultralytics'
+                          AND observation.metadata->>'observation_set' = 'old'
+                      )
+                  )
                   AND urban.asset_type = ANY(%s)
                 """,
-                (observation_id, list(SUPPORTED_URBAN_ASSET_TYPES)),
+                (
+                    observation_id,
+                    include_archived_yolo,
+                    list(SUPPORTED_URBAN_ASSET_TYPES),
+                ),
             )
             return _row_dict(cursor, cursor.fetchone())
 

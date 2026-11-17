@@ -25,8 +25,10 @@ export function shouldShowUrbanInventory(
   module: IntelligenceMapModule,
   hasSelectedAssetCategory: boolean,
   hasUrbanQueryResults: boolean,
+  hasLoadedInventory = false,
 ) {
-  return module === 'urban' && (hasSelectedAssetCategory || hasUrbanQueryResults)
+  return module === 'urban'
+    && (hasSelectedAssetCategory || hasUrbanQueryResults || hasLoadedInventory)
 }
 
 export function observationIsVisibleForModule(

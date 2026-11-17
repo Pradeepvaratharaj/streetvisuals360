@@ -176,6 +176,7 @@ type IntelligenceWorkspaceProps = {
   onCancelStreetRange: () => void
   inventoryCategory: UrbanAssetType | null
   inventoryModelProvider: UrbanAssetModelView
+  inventoryIncludeArchivedYolo: boolean
   inventoryCounts: UrbanAssetCategoryCounts
   inventoryCountsByModel: Record<UrbanAssetModelProvider, UrbanAssetCategoryCounts>
   inventoryDetail: UrbanAssetInventoryDetail | null
@@ -185,6 +186,8 @@ type IntelligenceWorkspaceProps = {
   inventoryObservationTotal: number
   inventoryState: 'idle' | 'loading' | 'ready' | 'error'
   onInventoryCategoryChange: (category: UrbanAssetType | null) => void
+  onInventoryModelProviderChange: (provider: UrbanAssetModelView) => void
+  onInventoryIncludeArchivedYoloChange: (includeArchivedYolo: boolean) => void
   satelliteAnalysis: SatelliteAnalysis
   onSatelliteAnalysisChange: (analysis: SatelliteAnalysis) => void
   solarPotentialSelected: boolean
@@ -493,10 +496,16 @@ function UrbanAssetInventoryPanel({
     : modelProvider === 'amazon-bedrock'
       ? 'Nova Lite'
       : 'YOLO'
-  const modelRows: Array<{ provider: UrbanAssetModelProvider; label: string }> = [
-    { provider: 'ultralytics', label: 'YOLO' },
-    { provider: 'amazon-bedrock', label: 'Nova Lite' },
-  ]
+  const modelRows: Array<{ provider: UrbanAssetModelProvider; label: string }> =
+    modelProvider === 'all'
+      ? [
+          { provider: 'ultralytics', label: 'YOLO' },
+          { provider: 'amazon-bedrock', label: 'Nova Lite' },
+        ]
+      : [{
+          provider: modelProvider,
+          label: modelProvider === 'ultralytics' ? 'YOLO' : 'Nova Lite',
+        }]
   return (
     <section className="urban-asset-inventory" aria-live="polite">
       <header>
@@ -515,8 +524,9 @@ function UrbanAssetInventoryPanel({
           <thead>
             <tr>
               <th scope="col">Asset type</th>
-              <th scope="col">YOLO</th>
-              <th scope="col">Nova Lite</th>
+              {modelRows.map(({ provider, label }) => (
+                <th key={provider} scope="col">{label}</th>
+              ))}
             </tr>
           </thead>
           <tbody>
@@ -620,7 +630,11 @@ function UrbanObservationDashboard({
   batch,
   category,
   countsByModel,
+  includeArchivedYolo,
   inventoryState,
+  modelFilter,
+  onModelFilterChange,
+  onIncludeArchivedYoloChange,
   onCategoryChange,
   scopeLabel,
 }: {
@@ -629,11 +643,14 @@ function UrbanObservationDashboard({
   batch: UrbanAssetBatchProgress | null
   category: UrbanAssetType | null
   countsByModel: Record<UrbanAssetModelProvider, UrbanAssetCategoryCounts>
+  includeArchivedYolo: boolean
   inventoryState: IntelligenceWorkspaceProps['inventoryState']
+  modelFilter: DashboardModelFilter
+  onModelFilterChange: (provider: UrbanAssetModelView) => void
+  onIncludeArchivedYoloChange: (includeArchivedYolo: boolean) => void
   onCategoryChange: (category: UrbanAssetType | null) => void
   scopeLabel?: string
 }) {
-  const [modelFilter, setModelFilter] = useState<DashboardModelFilter>('all')
   const yoloTotal = sumUrbanAssetCounts(countsByModel.ultralytics)
   const novaTotal = sumUrbanAssetCounts(countsByModel['amazon-bedrock'])
   const total = modelFilter === 'ultralytics'
@@ -716,9 +733,23 @@ function UrbanObservationDashboard({
 
       <div className="urban-dashboard-kpis" aria-label="Operational summary">
         <div><span>Survey completion</span><strong>{surveyProgress == null ? '—' : `${surveyProgress}%`}</strong><small>{batch ? `${batch.processed_viewpoints} of ${batch.total_viewpoints} viewpoints processed` : 'No street batch selected'}</small></div>
-        <div><span>Observation records</span><strong>{combinedTotal.toLocaleString()}</strong><small>YOLO + Nova Lite records</small></div>
+        <div>
+          <span>Observation records</span>
+          <strong>{total.toLocaleString()}</strong>
+          <small>
+            {modelFilter === 'all'
+              ? includeArchivedYolo
+                ? 'Old YOLO + new Nova Lite records'
+                : 'Current YOLO + Nova Lite records'
+              : modelFilter === 'ultralytics'
+                ? `YOLO records${includeArchivedYolo ? ' · old observations included' : ''}`
+                : 'New/current Nova Lite records'}
+          </small>
+        </div>
         <div><span>Verified unique assets</span><strong>{batch?.verified_unique_asset_count ?? '—'}</strong><small>{batch ? 'human-verified physical assets' : 'available after identity review'}</small></div>
-        <div><span>Comparison required</span><strong>{categoriesNeedingComparison}<i>/ {assetCategories.length}</i></strong><small>asset types with model count variance</small></div>
+        {modelFilter === 'all' && (
+          <div><span>Comparison required</span><strong>{categoriesNeedingComparison}<i>/ {assetCategories.length}</i></strong><small>asset types with model count variance</small></div>
+        )}
       </div>
 
       <section className="survey-progress-panel">
@@ -742,11 +773,19 @@ function UrbanObservationDashboard({
             ['ultralytics', 'YOLO'],
             ['amazon-bedrock', 'Nova Lite'],
           ] as Array<[DashboardModelFilter, string]>).map(([value, label]) => (
-            <button aria-pressed={modelFilter === value} className={modelFilter === value ? 'is-active' : ''} key={value} onClick={() => setModelFilter(value)} type="button">
+            <button aria-pressed={modelFilter === value} className={modelFilter === value ? 'is-active' : ''} key={value} onClick={() => onModelFilterChange(value)} type="button">
               {label}
             </button>
           ))}
         </div>
+        <label className="urban-dashboard-archive-filter">
+          <input
+            checked={includeArchivedYolo}
+            onChange={(event) => onIncludeArchivedYoloChange(event.currentTarget.checked)}
+            type="checkbox"
+          />
+          Include old YOLO observations
+        </label>
       </div>
 
       <div className="urban-dashboard-charts officer-dashboard-charts">
@@ -770,6 +809,7 @@ function UrbanObservationDashboard({
           </div>
         </section>
 
+        {modelFilter === 'all' && (
         <section className="urban-chart-card verification-priority-card">
           <header><div><strong>Verification priority</strong><span>Largest differences between model counts</span></div><b>{categoriesNeedingComparison}</b></header>
           <div className="verification-priority-list">
@@ -783,7 +823,9 @@ function UrbanObservationDashboard({
           </div>
           <p>Model variance is a quality-control signal. Review evidence before treating any count as an official asset total.</p>
         </section>
+        )}
 
+        {modelFilter === 'all' && (
         <section className="urban-chart-card urban-chart-card--source">
           <header><div><strong>Evidence contribution</strong><span>Saved records by model</span></div></header>
           <div className="urban-donut-layout officer-donut-layout">
@@ -791,12 +833,14 @@ function UrbanObservationDashboard({
               <div><strong>{combinedTotal}</strong><span>records</span></div>
             </div>
             <div className="urban-donut-legend">
-              <button onClick={() => setModelFilter('ultralytics')} type="button"><i className="is-yolo" /><span>YOLO observations</span><b>{yoloTotal}</b></button>
-              <button onClick={() => setModelFilter('amazon-bedrock')} type="button"><i className="is-nova" /><span>Nova Lite observations</span><b>{novaTotal}</b></button>
+              <button onClick={() => onModelFilterChange('ultralytics')} type="button"><i className="is-yolo" /><span>YOLO observations</span><b>{yoloTotal}</b></button>
+              <button onClick={() => onModelFilterChange('amazon-bedrock')} type="button"><i className="is-nova" /><span>Nova Lite observations</span><b>{novaTotal}</b></button>
             </div>
           </div>
         </section>
+        )}
 
+        {modelFilter === 'all' && (
         <section className="urban-chart-card urban-chart-card--comparison">
           <header><div><strong>Category-level evidence comparison</strong><span>Use differences to plan desk review or field checks</span></div></header>
           <div className="urban-column-chart" aria-label="YOLO and Nova Lite observation comparison">
@@ -811,30 +855,53 @@ function UrbanObservationDashboard({
             ))}
           </div>
         </section>
+        )}
       </div>
 
       <section className="street-asset-register">
         <header>
           <div><small>{analysisStreet ? 'Street-wise asset register' : 'Study-area asset overview'}</small><strong>{streetLabel}</strong></div>
-          <span>{combinedTotal} saved observations</span>
+          <span>{total} saved {modelFilter === 'all' ? 'observations' : modelFilter === 'ultralytics' ? 'YOLO observations' : 'Nova Lite observations'}</span>
         </header>
         <div className="street-asset-register__table-wrap">
           <table>
-            <thead><tr><th>Asset category</th><th>YOLO</th><th>Nova Lite</th><th>Variance</th><th>Map</th></tr></thead>
+            <thead>
+              <tr>
+                <th>Asset category</th>
+                {modelFilter === 'all' ? (
+                  <>
+                    <th>YOLO</th>
+                    <th>Nova Lite</th>
+                    <th>Variance</th>
+                  </>
+                ) : (
+                  <th>{modelFilter === 'ultralytics' ? 'YOLO' : 'Nova Lite'}</th>
+                )}
+                <th>Map</th>
+              </tr>
+            </thead>
             <tbody>
               {varianceRows.map((row) => (
                 <tr className={category === row.assetType ? 'is-active' : ''} key={row.assetType}>
                   <th scope="row">{row.label}</th>
-                  <td>{row.yolo}</td>
-                  <td>{row.nova}</td>
-                  <td>{row.difference === 0 ? 'Aligned' : `Δ ${row.difference}`}</td>
+                  {modelFilter === 'all' ? (
+                    <>
+                      <td>{row.yolo}</td>
+                      <td>{row.nova}</td>
+                      <td>{row.difference === 0 ? 'Aligned' : `Δ ${row.difference}`}</td>
+                    </>
+                  ) : (
+                    <td>{modelFilter === 'ultralytics' ? row.yolo : row.nova}</td>
+                  )}
                   <td><button onClick={() => selectCategory(row.assetType)} type="button">View</button></td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
-        <p>Use model comparison to identify categories that need evidence review. A difference does not by itself prove a missing or damaged asset.</p>
+        <p>{modelFilter === 'all'
+          ? 'Use model comparison to identify categories that need evidence review. A difference does not by itself prove a missing or damaged asset.'
+          : `Showing saved ${modelFilter === 'ultralytics' ? 'YOLO' : 'Nova Lite'} observations only.`}</p>
       </section>
 
       <section className="complaint-register-panel">
@@ -925,6 +992,7 @@ function UrbanModule({
   assetBatch,
   inventoryCategory,
   inventoryModelProvider,
+  inventoryIncludeArchivedYolo,
   inventoryCounts,
   inventoryCountsByModel,
   inventoryDetail,
@@ -943,6 +1011,8 @@ function UrbanModule({
   selectionNotice,
   streetViewNotice,
   onInventoryCategoryChange,
+  onInventoryModelProviderChange,
+  onInventoryIncludeArchivedYoloChange,
   onReviewEvidence,
   onIdentityReviewed,
   inventoryScopeLabel,
@@ -1156,7 +1226,11 @@ function UrbanModule({
         batch={assetBatch}
         category={inventoryCategory}
         countsByModel={inventoryCountsByModel}
+        includeArchivedYolo={inventoryIncludeArchivedYolo}
         inventoryState={inventoryState}
+        modelFilter={inventoryModelProvider}
+        onModelFilterChange={onInventoryModelProviderChange}
+        onIncludeArchivedYoloChange={onInventoryIncludeArchivedYoloChange}
         onCategoryChange={onInventoryCategoryChange}
         scopeLabel={inventoryScopeLabel ?? (analysisStreet ? `Analysis Street: ${analysisStreet.display_name}` : undefined)}
       />
@@ -1814,6 +1888,7 @@ function IntelligenceWorkspace({
   onRooftopReviewSaved,
   inventoryCategory,
   inventoryModelProvider,
+  inventoryIncludeArchivedYolo,
   inventoryCounts,
   inventoryCountsByModel,
   inventoryDetail,
@@ -1823,6 +1898,8 @@ function IntelligenceWorkspace({
   inventoryObservationTotal,
   inventoryState,
   onInventoryCategoryChange,
+  onInventoryModelProviderChange,
+  onInventoryIncludeArchivedYoloChange,
 }: IntelligenceWorkspaceProps) {
   const [primaryModule, setPrimaryModule] = useState<PrimaryModule>('urban')
   const currentRangeDomain: StreetRangeDomain | null = primaryModule === 'property'
@@ -2020,6 +2097,9 @@ function IntelligenceWorkspace({
             inventoryEvidenceNotice={inventoryEvidenceNotice}
             inventoryObservationTotal={inventoryObservationTotal}
             inventoryState={inventoryState}
+            inventoryIncludeArchivedYolo={inventoryIncludeArchivedYolo}
+            onInventoryModelProviderChange={onInventoryModelProviderChange}
+            onInventoryIncludeArchivedYoloChange={onInventoryIncludeArchivedYoloChange}
             location={location}
             logicalStreet={logicalStreet}
             mapCallbacks={mapCallbacks}

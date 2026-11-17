@@ -147,7 +147,9 @@ class ObservationSetIntegrationTests(unittest.TestCase):
                 )
             connection.execute(
                 """INSERT INTO ai_models (model_id, model_name, model_version, provider, model_type)
-                   VALUES (1, 'test-model', '1', 'test', 'test')"""
+                   VALUES (1, 'test-model', '1', 'test', 'test'),
+                          (2, 'test-yolo', '1', 'ultralytics', 'object_detection'),
+                          (3, 'test-nova', '1', 'amazon-bedrock', 'object_detection')"""
             )
             connection.execute(
                 """INSERT INTO analysis_runs (run_id, status, target_type)
@@ -161,7 +163,7 @@ class ObservationSetIntegrationTests(unittest.TestCase):
                      review_status, metadata)
                 VALUES
                     (1, 1, 'urban', 'tree', 'tree', 'test-street',
-                     ST_SetSRID(ST_MakePoint(77, 11), 4326), 0.9, 1, 'pending',
+                     ST_SetSRID(ST_MakePoint(77, 11), 4326), 0.9, 2, 'pending',
                      '{"observation_set":"old"}'),
                     (2, 1, 'urban', 'tree', 'tree', 'test-street',
                      ST_SetSRID(ST_MakePoint(77, 11), 4326), 0.9, 1, 'pending', '{}'),
@@ -171,12 +173,15 @@ class ObservationSetIntegrationTests(unittest.TestCase):
                     (4, 1, 'building', 'building', 'commercial', 'test-street',
                      ST_SetSRID(ST_MakePoint(77, 11), 4326), 0.9, 1, 'pending', '{}'),
                     (5, 1, 'urban', 'ac_condenser', 'ac_condenser', 'test-street',
-                     ST_SetSRID(ST_MakePoint(77, 11), 4326), 0.9, 1, 'pending', '{}')
+                     ST_SetSRID(ST_MakePoint(77, 11), 4326), 0.9, 1, 'pending', '{}'),
+                    (6, 1, 'urban', 'tree', 'tree', 'test-street',
+                     ST_SetSRID(ST_MakePoint(77, 11), 4326), 0.9, 3, 'pending',
+                     '{"observation_set":"old"}')
                 """
             )
             connection.execute(
                 """INSERT INTO urban_observations (observation_id, asset_type)
-                   VALUES (1, 'tree'), (2, 'tree'), (5, 'ac_condenser')"""
+                   VALUES (1, 'tree'), (2, 'tree'), (5, 'ac_condenser'), (6, 'tree')"""
             )
             connection.execute(
                 """
@@ -215,6 +220,25 @@ class ObservationSetIntegrationTests(unittest.TestCase):
                 self.assertEqual(counts["counts"]["tree"], 1)
                 self.assertNotIn("ac_condenser", counts["counts"])
                 self.assertIsNone(get_urban_asset_observation(1))
+                archived_inventory = list_urban_asset_observations(
+                    street_id="test-street",
+                    include_archived_yolo=True,
+                )
+                archived_counts = count_urban_asset_observations(
+                    street_id="test-street",
+                    include_archived_yolo=True,
+                )
+                self.assertEqual(
+                    [item["observation_id"] for item in archived_inventory["observations"]],
+                    [1, 2],
+                )
+                self.assertEqual(archived_counts["counts"]["tree"], 2)
+                self.assertIsNotNone(
+                    get_urban_asset_observation(1, include_archived_yolo=True)
+                )
+                self.assertIsNone(
+                    get_urban_asset_observation(6, include_archived_yolo=True)
+                )
                 self.assertIsNone(get_urban_asset_observation(5))
                 self.assertEqual([x["observation_id"] for x in buildings["observations"]], [4])
                 self.assertEqual(len(buildings["observations"][0]["attributes"]["air_conditioners"]), 1)
@@ -225,7 +249,7 @@ class ObservationSetIntegrationTests(unittest.TestCase):
                     """UPDATE ai_observations SET metadata=metadata-'observation_set'
                        WHERE metadata->>'observation_set'='old'"""
                 )
-                self.assertEqual(count_urban_asset_observations(street_id="test-street")["counts"]["tree"], 2)
+                self.assertEqual(count_urban_asset_observations(street_id="test-street")["counts"]["tree"], 3)
                 self.assertEqual(list_building_observations("test-street")["total"], 2)
                 overlay = connection.execute(_USE_OVERLAY_SQL, {"reach": 40}).fetchone()
                 self.assertEqual((float(overlay[4]), float(overlay[5]), overlay[7]), (1, 1, 2))

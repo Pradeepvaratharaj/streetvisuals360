@@ -40,12 +40,13 @@ test('non-satellite modules preserve the officer preferred map provider', () => 
   assert.equal(mapProviderForModule('property', 'google'), 'google')
 })
 
-test('urban inventory markers require the urban module and an explicit asset selection or query', () => {
+test('urban inventory markers require the urban module and a selected, queried, or loaded inventory', () => {
   assert.equal(shouldShowUrbanInventory('urban', false, false), false)
   assert.equal(shouldShowUrbanInventory('urban', true, false), true)
   assert.equal(shouldShowUrbanInventory('urban', false, true), true)
+  assert.equal(shouldShowUrbanInventory('urban', false, false, true), true)
   assert.equal(shouldShowUrbanInventory('property', true, true), false)
-  assert.equal(shouldShowUrbanInventory('satellite', true, true), false)
+  assert.equal(shouldShowUrbanInventory('satellite', false, false, true), false)
 })
 
 test('query-result markers are isolated by active intelligence module', () => {
