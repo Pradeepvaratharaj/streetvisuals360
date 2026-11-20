@@ -185,8 +185,14 @@ class NovaLiteInferenceTests(unittest.TestCase):
     def test_combined_inference_rejects_invalid_domain(self):
         invalid = combined_response()
         invalid["output"]["message"]["content"][0]["toolUse"]["input"]["buildings"][0]["building_use"] = "unrecognized"
-        with self.assertRaises(UrbanAssetInferenceError):
-            self.service(invalid)[0].analyze_combined_image(image_bytes(), "image/jpeg")
+        result = self.service(invalid)[0].analyze_combined_image(
+            image_bytes(), "image/jpeg"
+        )
+        self.assertEqual(result["building"]["buildings"], [])
+        self.assertEqual(
+            result["building"]["rejected_detection_reasons"],
+            {"invalid_building_use": 1},
+        )
 
     def test_combined_visual_one_call_and_direction_fencing(self):
         response_data = combined_visual_response(
@@ -209,6 +215,59 @@ class NovaLiteInferenceTests(unittest.TestCase):
         self.assertEqual(side["visual"]["analysis"]["road"]["status"], "unknown")
         self.assertEqual(side["visual"]["analysis"]["findings"], [])
         self.assertEqual(side["visual"]["rejected_finding_reasons"], {"wrong_direction": 1})
+
+    def test_combined_visual_accepts_infrastructure_maintenance_findings(self):
+        response_data = combined_visual_response(findings=[{
+            "category": "infrastructure_condition",
+            "feature": "electric_pole",
+            "status": "maintenance_required",
+            "description": "Pole is visibly leaning",
+            "recommendation": "",
+            "confidence": .9,
+            "bbox_1000": [100, 100, 400, 900],
+        }])
+        service, client = self.service(response_data)
+
+        result = service.analyze_combined_image(
+            image_bytes(), "image/jpeg", road_forward=False,
+        )
+
+        self.assertEqual(client.converse.call_count, 1)
+        self.assertEqual(
+            result["visual"]["analysis"]["findings"][0]["status"],
+            "maintenance_required",
+        )
+
+    def test_combined_visual_rejects_road_status_without_evidence_only(self):
+        response_data = combined_visual_response(
+            road={"status": "good", "material": "asphalt", "evidence": ""},
+            findings=[{
+                "category": "infrastructure_condition",
+                "feature": "electric_pole",
+                "status": "maintenance_required",
+                "description": "Pole is visibly leaning",
+                "recommendation": "",
+                "confidence": .9,
+                "bbox_1000": [100, 100, 400, 900],
+            }],
+        )
+        service, client = self.service(response_data)
+
+        result = service.analyze_combined_image(
+            image_bytes(), "image/jpeg", road_forward=True,
+        )
+
+        self.assertEqual(result["visual"]["analysis"]["road"]["status"], "unknown")
+        self.assertTrue(result["visual"]["road_assessment_rejected"])
+        self.assertEqual(
+            result["visual"]["road_assessment_rejection_reason"],
+            "missing_road_evidence",
+        )
+        self.assertEqual(len(result["visual"]["analysis"]["findings"]), 1)
+        self.assertIn(
+            "provide non-empty visible evidence",
+            client.converse.call_args.kwargs["system"][0]["text"],
+        )
 
     def test_combined_visual_requires_all_domains_and_complete_tool_result(self):
         for mutation in ("missing_visual", "truncated"):
@@ -245,8 +304,7 @@ class NovaLiteInferenceTests(unittest.TestCase):
             ["properties"]["detections"]["items"]["properties"]["asset_type"]["enum"],
             [
                 "road_sign", "electric_pole", "street_light", "dustbin",
-                "street_board", "transformer",
-                "tree", "government_building",
+                "street_board", "transformer", "tree",
             ],
         )
 
@@ -263,32 +321,17 @@ class NovaLiteInferenceTests(unittest.TestCase):
         self.assertEqual(detection["class_id"], 5)
         self.assertEqual(detection["model_class"], "transformer")
 
-    def test_detects_new_urban_classes_and_requires_government_signage(self):
-        service, client = self.service(response([
-            {
-                "asset_type": "tree",
-                "confidence": 0.91,
-                "bbox_1000": {"x1": 50, "y1": 100, "x2": 250, "y2": 900},
-                "evidence_text": "",
-            },
-            {
-                "asset_type": "government_building",
-                "confidence": 0.94,
-                "bbox_1000": {"x1": 500, "y1": 100, "x2": 950, "y2": 900},
-                "evidence_text": "அரசு",
-            },
-        ]))
+    def test_tree_remains_an_urban_analysis_class(self):
+        service, _ = self.service(response([{
+            "asset_type": "tree",
+            "confidence": 0.91,
+            "bbox_1000": {"x1": 50, "y1": 100, "x2": 250, "y2": 900},
+            "evidence_text": "",
+        }]))
 
-        result = service.infer(image_bytes(), "image/jpeg")
+        detection = service.infer(image_bytes(), "image/jpeg")["detections"][0]
 
-        self.assertEqual(
-            [(item["class_id"], item["model_class"]) for item in result["detections"]],
-            [(6, "tree"), (8, "government_building")],
-        )
-        self.assertEqual(result["detections"][1]["evidence_text"], "அரசு")
-        prompt = client.converse.call_args.kwargs["messages"][0]["content"][0]["text"]
-        self.assertIn("Government", prompt)
-        self.assertIn("அரசு", prompt)
+        self.assertEqual((detection["class_id"], detection["model_class"]), (6, "tree"))
 
     def test_rejects_ac_condenser_as_an_urban_detection(self):
         service, _ = self.service(response([{
@@ -298,10 +341,11 @@ class NovaLiteInferenceTests(unittest.TestCase):
             "evidence_text": "",
         }]))
 
-        with self.assertRaisesRegex(UrbanAssetInferenceError, "unsupported asset class"):
-            service.infer(image_bytes(), "image/jpeg")
+        result = service.infer(image_bytes(), "image/jpeg")
+        self.assertEqual(result["detections"], [])
+        self.assertEqual(result["rejected_detection_reasons"], {"unsupported_asset_class": 1})
 
-    def test_ignores_government_building_without_explicit_signage(self):
+    def test_government_building_is_not_an_urban_asset_class(self):
         service, _ = self.service(response([{
             "asset_type": "government_building",
             "confidence": 0.99,
@@ -309,7 +353,9 @@ class NovaLiteInferenceTests(unittest.TestCase):
             "evidence_text": "",
         }]))
 
-        self.assertEqual(service.infer(image_bytes(), "image/jpeg")["detections"], [])
+        result = service.infer(image_bytes(), "image/jpeg")
+        self.assertEqual(result["detections"], [])
+        self.assertEqual(result["rejected_detection_reasons"], {"unsupported_asset_class": 1})
 
     def test_deduplicates_overlapping_same_class_detections(self):
         service, _ = self.service(response([
@@ -327,10 +373,13 @@ class NovaLiteInferenceTests(unittest.TestCase):
             },
         ]))
 
-        detections = service.infer(image_bytes(), "image/jpeg")["detections"]
+        result = service.infer(image_bytes(), "image/jpeg")
 
-        self.assertEqual(len(detections), 1)
-        self.assertEqual(detections[0]["confidence"], 0.94)
+        self.assertEqual(len(result["detections"]), 1)
+        self.assertEqual(result["detections"][0]["confidence"], 0.94)
+        self.assertEqual(
+            result["rejected_detection_reasons"], {"duplicate_detection": 1}
+        )
 
     def test_skips_low_confidence_and_applies_existing_dustbin_threshold(self):
         service, _ = self.service(response([
@@ -345,21 +394,33 @@ class NovaLiteInferenceTests(unittest.TestCase):
         self.assertEqual(result["detections"], [])
 
     def test_rejects_unsupported_class_and_invalid_box(self):
-        unsupported, _ = self.service(response([{
-            "asset_type": "vehicle", "confidence": 0.9,
-            "bbox_1000": {"x1": 0, "y1": 0, "x2": 100, "y2": 100},
-            "evidence_text": "",
-        }]))
-        with self.assertRaisesRegex(UrbanAssetInferenceError, "unsupported asset class"):
-            unsupported.infer(image_bytes(), "image/jpeg")
+        service, _ = self.service(response([
+            {
+                "asset_type": "vehicle", "confidence": 0.9,
+                "bbox_1000": {"x1": 0, "y1": 0, "x2": 100, "y2": 100},
+                "evidence_text": "",
+            },
+            {
+                "asset_type": "road_sign", "confidence": 0.9,
+                "bbox_1000": {"x1": 300, "y1": 0, "x2": 100, "y2": 100},
+                "evidence_text": "",
+            },
+            {
+                "asset_type": "tree", "confidence": 0.9,
+                "bbox_1000": {"x1": 100, "y1": 100, "x2": 200, "y2": 200},
+                "evidence_text": "tree canopy",
+            },
+        ]))
 
-        invalid_box, _ = self.service(response([{
-            "asset_type": "road_sign", "confidence": 0.9,
-            "bbox_1000": {"x1": 300, "y1": 0, "x2": 100, "y2": 100},
-            "evidence_text": "",
-        }]))
-        with self.assertRaisesRegex(UrbanAssetInferenceError, "bounding box is empty"):
-            invalid_box.infer(image_bytes(), "image/jpeg")
+        result = service.infer(image_bytes(), "image/jpeg")
+
+        self.assertEqual(len(result["detections"]), 1)
+        self.assertEqual(result["detections"][0]["model_class"], "tree")
+        self.assertEqual(result["rejected_detections_count"], 2)
+        self.assertEqual(
+            result["rejected_detection_reasons"],
+            {"invalid_bounding_box": 1, "unsupported_asset_class": 1},
+        )
 
     def test_rejects_non_image_and_non_tool_model_output(self):
         service, _ = self.service()
@@ -474,6 +535,11 @@ class NovaLiteInferenceTests(unittest.TestCase):
             "with a ground-floor shopfront",
             request["system"][0]["text"],
         )
+        self.assertIn("no more than 20 units", request["system"][0]["text"])
+        building_box = request["toolConfig"]["tools"][0]["toolSpec"][
+            "inputSchema"
+        ]["json"]["properties"]["buildings"]["items"]["properties"]["bbox_1000"]
+        self.assertIn("x1 < x2", building_box["description"])
 
     def test_building_analysis_filters_low_confidence_and_rejects_invalid_floor_count(self):
         low_confidence = building_response()
@@ -491,8 +557,11 @@ class NovaLiteInferenceTests(unittest.TestCase):
             "buildings"
         ][0]["visible_floors"] = -1
         service, _ = self.service(invalid)
-        with self.assertRaisesRegex(UrbanAssetInferenceError, "floor count is invalid"):
-            service.analyze_building_image(image_bytes(), "image/jpeg")
+        result = service.analyze_building_image(image_bytes(), "image/jpeg")
+        self.assertEqual(result["buildings"], [])
+        self.assertEqual(
+            result["rejected_detection_reasons"], {"invalid_floor_count": 1}
+        )
 
     def test_building_analysis_defaults_missing_attributes_and_ignores_unsupported_fields(self):
         payload = building_response()
@@ -534,10 +603,99 @@ class NovaLiteInferenceTests(unittest.TestCase):
         item.pop("bbox_1000")
         service, _ = self.service(payload)
 
-        with self.assertRaisesRegex(
-            UrbanAssetInferenceError, "missing required fields"
-        ):
-            service.analyze_building_image(image_bytes(), "image/jpeg")
+        result = service.analyze_building_image(image_bytes(), "image/jpeg")
+        self.assertEqual(result["buildings"], [])
+        self.assertEqual(result["rejected_detections_count"], 1)
+        self.assertEqual(
+            result["rejected_detection_reasons"],
+            {"invalid_building_fields": 1},
+        )
+
+    def test_building_analysis_rejects_bad_boxes_and_ac_units_individually(self):
+        payload = building_response([
+            {
+                **building_response()["output"]["message"]["content"][0][
+                    "toolUse"
+                ]["input"]["buildings"][0],
+                "bbox_1000": {"x1": 600, "y1": 100, "x2": 400, "y2": 800},
+            },
+            {
+                **building_response()["output"]["message"]["content"][0][
+                    "toolUse"
+                ]["input"]["buildings"][0],
+                "air_conditioners": [{
+                    "bbox_1000": {"x1": 800, "y1": 300, "x2": 700, "y2": 400},
+                    "confidence": 0.95,
+                }],
+            },
+        ])
+        service, _ = self.service(payload)
+
+        result = service.analyze_building_image(image_bytes(), "image/jpeg")
+
+        self.assertEqual(len(result["buildings"]), 1)
+        self.assertEqual(result["buildings"][0]["air_conditioners"], [])
+        self.assertEqual(result["rejected_detections_count"], 2)
+        self.assertEqual(
+            result["rejected_detection_reasons"],
+            {"invalid_air_conditioner_box": 1, "invalid_building_box": 1},
+        )
+
+    def test_building_analysis_rejects_invalid_signage_without_dropping_other_facades(
+        self,
+    ):
+        valid = building_response()["output"]["message"]["content"][0][
+            "toolUse"
+        ]["input"]["buildings"][0]
+        invalid = {**valid, "signage_text": "x" * 121}
+        service, _ = self.service(building_response([invalid, valid]))
+
+        result = service.analyze_building_image(image_bytes(), "image/jpeg")
+
+        self.assertEqual(len(result["buildings"]), 1)
+        self.assertEqual(result["rejected_detections_count"], 1)
+        self.assertEqual(
+            result["rejected_detection_reasons"], {"invalid_signage": 1}
+        )
+
+    def test_building_analysis_rejects_excess_ac_units_without_dropping_facade(self):
+        item = building_response()["output"]["message"]["content"][0][
+            "toolUse"
+        ]["input"]["buildings"][0]
+        item["air_conditioners"] = [{
+            "bbox_1000": {"x1": 100, "y1": 100, "x2": 200, "y2": 200},
+            "confidence": 0.9,
+        }] * 21
+        service, _ = self.service(building_response([item]))
+
+        result = service.analyze_building_image(image_bytes(), "image/jpeg")
+
+        self.assertEqual(len(result["buildings"]), 1)
+        self.assertEqual(result["buildings"][0]["air_conditioners"], [])
+        self.assertEqual(result["rejected_detections_count"], 21)
+        self.assertEqual(
+            result["rejected_detection_reasons"],
+            {"too_many_air_conditioner_detections": 21},
+        )
+
+    def test_building_analysis_deduplicates_overlapping_facades(self):
+        first = building_response()["output"]["message"]["content"][0][
+            "toolUse"
+        ]["input"]["buildings"][0]
+        second = {
+            **first,
+            "confidence": 0.99,
+            "bbox_1000": {"x1": 110, "y1": 55, "x2": 890, "y2": 945},
+        }
+        service, _ = self.service(building_response([first, second]))
+
+        result = service.analyze_building_image(image_bytes(), "image/jpeg")
+
+        self.assertEqual(len(result["buildings"]), 1)
+        self.assertEqual(result["buildings"][0]["confidence"], 0.99)
+        self.assertEqual(
+            result["rejected_detection_reasons"], {"duplicate_building": 1}
+        )
 
     def test_building_analysis_accepts_visible_special_use_categories(self):
         cases = {

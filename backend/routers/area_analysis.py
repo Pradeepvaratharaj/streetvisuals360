@@ -11,7 +11,8 @@ from services.authorized_imagery_service import GoogleStreetViewAdapterSettings
 from services.street_batch_analysis_service import load_configured_google_authorization, StreetBatchModel, StreetBatchConfigurationError
 from services.urban_asset_inference_service import UrbanAssetInferenceError, inference_is_enabled, get_urban_asset_inference_service
 from services.nova_lite_inference_service import get_nova_lite_inference_service, NovaLiteInferenceService
-from services.area_batch_analysis_service import (AreaBatchError, plan_area_batch, public_plan,
+from services.area_batch_analysis_service import (AreaBatchError, MAX_COMBINED_AREA_IMAGES,
+    plan_area_batch, public_plan,
     schedule_area_batch, area_batch_progress, pause_area_batch, execute_area_batch,
     plan_building_failed_refetch, schedule_building_failed_refetch,
     plan_combined_area_batch, schedule_combined_area_batch, execute_combined_area_batch,
@@ -42,12 +43,14 @@ class BuildingFailedRefetchStart(BaseModel):
 
 class CombinedAreaStart(BaseModel):
     plan_id: str = Field(pattern=r'^[0-9a-f]{64}$')
-    image_count: int = Field(ge=1, le=50)
+    image_count: int = Field(ge=1, le=MAX_COMBINED_AREA_IMAGES)
     confirm_billable_requests: Literal[True]
+    view_mode: Literal['cardinal', 'alternate'] = 'cardinal'
+    continue_after_inference_failures: bool = False
 
 
 class CombinedAreaResume(BaseModel):
-    approved_remaining_images: int = Field(ge=1, le=50)
+    approved_remaining_images: int = Field(ge=1, le=MAX_COMBINED_AREA_IMAGES)
     confirm_billable_requests: Literal[True]
     continue_after_inference_failures: Literal[True]
 
@@ -81,12 +84,15 @@ def preview_area(request: Request):
 
 
 @router.get('/combined/preview')
-def preview_combined_area(request: Request, image_count: int = 50):
+def preview_combined_area(
+    request: Request, image_count: int = 50,
+    view_mode: Literal['cardinal', 'alternate'] = 'cardinal',
+):
     require_analysis_session(request)
     try:
         return public_plan(plan_combined_area_batch(
             load_configured_google_authorization(), StreetBatchModel.from_environment(),
-            image_count,
+            image_count, view_mode=view_mode,
         ))
     except (AreaBatchError, StreetBatchConfigurationError, UrbanAssetInferenceError, ValueError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
@@ -107,8 +113,15 @@ def start_combined_area(payload: CombinedAreaStart, request: Request, background
             result = schedule_combined_area_batch(
                 load_configured_google_authorization(), StreetBatchModel.from_environment(),
                 session.user_id, payload.plan_id, payload.image_count,
+                view_mode=payload.view_mode,
             )
-        background.add_task(execute_combined_area_batch, result['urban_run_id'])
+        if payload.continue_after_inference_failures:
+            background.add_task(
+                execute_combined_area_batch, result['urban_run_id'],
+                continue_on_inference_failure=True,
+            )
+        else:
+            background.add_task(execute_combined_area_batch, result['urban_run_id'])
         audit_analysis_event('combined_area_started', session, run_id=result['urban_run_id'])
         return result
     except (AreaBatchError, StreetBatchConfigurationError, UrbanAssetInferenceError, ValueError) as error:

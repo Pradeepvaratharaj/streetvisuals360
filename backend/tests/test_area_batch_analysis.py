@@ -4,13 +4,16 @@ import os
 import threading
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 from PIL import Image
 from fastapi.testclient import TestClient
+from pydantic import ValidationError
 
 from main import app
+from routers.area_analysis import CombinedAreaResume, CombinedAreaStart
 from tests import test_street_batch_analysis as fixtures
 from tests import test_analysis_session_auth as auth_fixtures
+from tests.test_urban_asset_analysis import job_payload
 from tests.scheduler_postgis_harness import TEST_DATABASE_ENV, EXPECTED_TEST_DATABASE, scheduler_test_connection
 from services.area_batch_analysis_service import (plan_area_batch, public_plan, schedule_area_batch,
     area_batch_progress, execute_area_batch, pause_area_batch, AreaBatchError,
@@ -26,6 +29,102 @@ from services.imagery_quota_service import (
 from schemas.urban_asset_analysis import AuthorizedImage
 from services.authorized_imagery_service import ImageryAuthorizationError
 from services.urban_visual_analysis_service import list_urban_visual_analysis
+
+
+class CombinedBatchLimitTests(unittest.TestCase):
+    def test_start_and_resume_accept_up_to_1000(self):
+        start = {"plan_id": "0" * 64, "confirm_billable_requests": True}
+        resume = {
+            "confirm_billable_requests": True,
+            "continue_after_inference_failures": True,
+        }
+        self.assertEqual(CombinedAreaStart(**start, image_count=1000).image_count, 1000)
+        self.assertEqual(
+            CombinedAreaResume(**resume, approved_remaining_images=1000)
+            .approved_remaining_images,
+            1000,
+        )
+        with self.assertRaises(ValidationError):
+            CombinedAreaStart(**start, image_count=1001)
+        with self.assertRaises(ValidationError):
+            CombinedAreaResume(**resume, approved_remaining_images=1001)
+
+    def test_preview_1000_remains_unschedulable_without_fresh_views(self):
+        connection = MagicMock()
+        cursor = Mock()
+        connection.cursor.return_value.__enter__.return_value = cursor
+        cursor.fetchall.return_value = []
+        context = MagicMock()
+        context.__enter__.return_value = connection
+        authorization = SimpleNamespace(reference="test-authorization")
+        base = {
+            "_payloads": [],
+            "unresolved_street_panoramas": 0,
+            "coverage_basis": "saved_verified_panoramas_not_all_google_coverage",
+        }
+        with (
+            patch("services.area_batch_analysis_service.plan_area_batch", return_value=base),
+            patch("services.area_batch_analysis_service._remaining_quota", return_value=1000),
+        ):
+            preview = plan_combined_area_batch(
+                authorization, Mock(), 1000, connection_factory=lambda: context,
+            )
+        self.assertEqual(preview["fresh_viewpoints_available"], 0)
+        self.assertEqual(preview["new_image_requests"], 0)
+        self.assertFalse(preview["can_schedule"])
+        with self.assertRaisesRegex(ValueError, "between 1 and 1000"):
+            plan_combined_area_batch(authorization, Mock(), 1001)
+
+    def test_alternate_views_are_fresh_rotated_and_spread_across_panoramas(self):
+        payloads = [
+            job_payload(
+                source_image_identifier=panorama, heading=heading,
+                source_metadata={
+                    "requested_size": {"width": 640, "height": 640},
+                    "view_configuration_version": "gsv-static-views-v1",
+                },
+            )
+            for panorama in ("pano-a", "pano-b")
+            for heading in (0, 90, 180, 270)
+        ]
+        base = {
+            "_payloads": payloads,
+            "unresolved_street_panoramas": 0,
+            "coverage_basis": "saved_verified_panoramas_not_all_google_coverage",
+        }
+        connection = MagicMock()
+        cursor = Mock()
+        connection.cursor.return_value.__enter__.return_value = cursor
+        cursor.fetchall.side_effect = [
+            [("pano-a", 45, 0, 90, "640", "640")], [],
+        ]
+        cursor.fetchone.return_value = (90,)
+        context = MagicMock()
+        context.__enter__.return_value = connection
+        with (
+            patch("services.area_batch_analysis_service.plan_area_batch", return_value=base),
+            patch("services.area_batch_analysis_service._remaining_quota", return_value=1000),
+        ):
+            preview = plan_combined_area_batch(
+                SimpleNamespace(reference="test-authorization"), Mock(), 2,
+                view_mode="alternate", connection_factory=lambda: context,
+            )
+        self.assertTrue(preview["can_schedule"])
+        self.assertEqual(preview["fresh_viewpoints_available"], 7)
+        selected = preview["_payloads"]
+        self.assertEqual(
+            [(p.source_image_identifier, p.heading) for p in selected],
+            [("pano-b", 135), ("pano-a", 135)],
+        )
+        self.assertTrue(all(p.source_metadata["view_mode"] == "alternate" for p in selected))
+        self.assertEqual(len({p.view_identifier for p in selected}), 2)
+
+    def test_combined_start_rejects_unknown_view_mode(self):
+        with self.assertRaises(ValidationError):
+            CombinedAreaStart(
+                plan_id="0" * 64, image_count=1,
+                confirm_billable_requests=True, view_mode="unknown",
+            )
 
 
 @unittest.skipUnless(os.getenv(TEST_DATABASE_ENV) == EXPECTED_TEST_DATABASE, 'Isolated test DB required')
@@ -114,6 +213,63 @@ class AreaBatchIntegrationTests(unittest.TestCase):
                 "SELECT COUNT(*) FROM building_observations WHERE jsonb_array_length(attributes->'air_conditioners')=1"
             ).fetchone()[0]
             self.assertEqual(ac_count, 2)
+
+    def test_batch_progress_reports_domain_scoped_rejected_observations(self):
+        from tests.test_nova_lite_inference_service import (
+            building_response, combined_visual_response,
+        )
+
+        valid_building = building_response()["output"]["message"]["content"][0][
+            "toolUse"
+        ]["input"]["buildings"][0]
+        invalid_building = {
+            **valid_building,
+            "bbox_1000": {"x1": 700, "y1": 100, "x2": 300, "y2": 800},
+        }
+        response_data = combined_visual_response(
+            detections=[
+                {
+                    "asset_type": "tree", "confidence": 0.9,
+                    "bbox_1000": {"x1": 100, "y1": 100, "x2": 200, "y2": 400},
+                    "evidence_text": "tree canopy",
+                },
+                {
+                    "asset_type": "road_sign", "confidence": 0.9,
+                    "bbox_1000": {"x1": 300, "y1": 100, "x2": 100, "y2": 400},
+                    "evidence_text": "sign face",
+                },
+            ],
+            buildings=[valid_building, invalid_building],
+            road={"status": "good", "material": "asphalt", "evidence": ""},
+        )
+        plan = self.combined_plan()
+        run = self.schedule_combined(plan)
+        adapter, client, worker_factory = self.combined_worker_setup()
+        client.converse.return_value = response_data
+
+        execute_combined_area_batch(
+            run["urban_run_id"], connection_factory=scheduler_test_connection,
+            adapter_factory=lambda: adapter, worker_factory=worker_factory,
+        )
+
+        urban = area_batch_progress(
+            run["urban_run_id"], connection_factory=scheduler_test_connection,
+        )
+        building = area_batch_progress(
+            run["building_run_id"], intelligence_type="building",
+            connection_factory=scheduler_test_connection,
+        )
+        self.assertEqual(
+            urban["rejected_detection_reasons"],
+            {
+                "nova-lite-urban-assets:invalid_bounding_box": 2,
+                "visual:road_assessment:missing_road_evidence": 2,
+            },
+        )
+        self.assertEqual(
+            building["rejected_detection_reasons"],
+            {"nova-lite-building-intelligence:invalid_building_box": 2},
+        )
 
     def test_new_combined_batch_saves_three_domains_and_only_one_forward_view(self):
         from tests.test_nova_lite_inference_service import combined_visual_response
@@ -1132,6 +1288,39 @@ class AreaRouteSecurityTests(unittest.TestCase):
             response = fixture.client.post(url, json=payload, headers=headers)
         self.assertEqual(response.status_code, 200)
         execute.assert_called_once_with(9)
+
+    def test_alternate_start_requires_explicit_mode_and_continues_on_inference_errors(self):
+        fixture = auth_fixtures.AnalysisSessionRouteTests()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        csrf = fixture.create_session()
+        headers = {
+            'Origin': 'http://localhost:5173',
+            'X-SV360-CSRF-Token': csrf,
+        }
+        payload = {
+            'plan_id': '0' * 64, 'image_count': 2,
+            'confirm_billable_requests': True, 'view_mode': 'alternate',
+            'continue_after_inference_failures': True,
+        }
+        with (
+            patch('routers.area_analysis.GoogleStreetViewAdapterSettings.from_environment',
+                  return_value=Mock(enabled=True, allow_image_retrieval=True, api_key='test-only')),
+            patch('routers.area_analysis.NovaLiteInferenceService'),
+            patch('routers.area_analysis.load_configured_google_authorization'),
+            patch('routers.area_analysis.StreetBatchModel.from_environment'),
+            patch('routers.area_analysis.schedule_combined_area_batch',
+                  return_value={'urban_run_id': 9, 'building_run_id': 10}) as schedule,
+            patch('routers.area_analysis.execute_combined_area_batch') as execute,
+            patch('routers.area_analysis.audit_analysis_event'),
+        ):
+            response = fixture.client.post(
+                '/intelligence/urban-assets/area-batches/combined',
+                json=payload, headers=headers,
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(schedule.call_args.kwargs['view_mode'], 'alternate')
+        execute.assert_called_once_with(9, continue_on_inference_failure=True)
 
     def test_missing_model_is_rejected_before_scheduling(self):
         from routers.area_analysis import require_live_configuration

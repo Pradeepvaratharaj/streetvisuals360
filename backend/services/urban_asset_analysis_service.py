@@ -440,6 +440,16 @@ def sanitized_failure_diagnostic(error: Exception) -> dict[str, str]:
             "empty_air_conditioner_box",
         "Nova Lite air conditioner confidence is invalid":
             "invalid_air_conditioner_confidence",
+        "Nova Lite combined analysis failed": "bedrock_request_failed",
+        "Nova Lite returned no valid combined observations":
+            "missing_combined_tool_result",
+        "Nova Lite returned an invalid combined payload": "invalid_combined_payload",
+        "Nova Lite request failed": "bedrock_request_failed",
+        "Nova Lite returned no valid structured detections":
+            "missing_structured_tool_result",
+        "Nova Lite returned an invalid detection payload":
+            "invalid_detection_payload",
+        "Nova Lite detections must be a list": "invalid_detections_list",
         "Nova Lite urban visual analysis failed": "bedrock_request_failed",
         "Nova Lite returned no valid urban visual analysis":
             "missing_urban_visual_tool_result",
@@ -1265,6 +1275,12 @@ def ingest_completed_analysis_job(
                     "version": model["version"],
                     "detection_count": len(detections),
                     "class_counts": dict(sorted(counts.items())),
+                    "rejected_detections_count": result.get(
+                        "rejected_detections_count", 0
+                    ),
+                    "rejected_detection_reasons": result.get(
+                        "rejected_detection_reasons", {}
+                    ),
                     "timings_ms": result.get("timings_ms", {}),
                     "usage": result.get("usage", {}),
                 }

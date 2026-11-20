@@ -56,7 +56,10 @@ from services.urban_asset_inference_service import (
     inference_is_enabled,
 )
 from services.nova_lite_inference_service import get_nova_lite_inference_service
-from services.urban_visual_analysis_service import list_urban_visual_analysis
+from services.urban_visual_analysis_service import (
+    list_urban_visual_analysis,
+    update_urban_visual_maintenance,
+)
 from services.urban_asset_query_service import (
     UrbanAssetQueryStreetNotFound,
     query_urban_asset_inventory,
@@ -631,6 +634,47 @@ def urban_visual_observations():
         return list_urban_visual_analysis()
     except (psycopg.Error, OSError, ValueError) as error:
         raise HTTPException(status_code=503, detail="Urban analysis observations are unavailable") from error
+
+
+class UrbanVisualMaintenanceUpdate(BaseModel):
+    status: Literal["open", "in_progress", "rectified"]
+    notes: str = Field(default="", max_length=1000)
+
+
+@router.patch(
+    "/urban-analysis/runs/{run_id}/observations/{observation_id}/maintenance",
+    tags=["urban-analysis"],
+)
+def update_urban_visual_maintenance_status(
+    payload: UrbanVisualMaintenanceUpdate,
+    request: Request,
+    run_id: int = Path(ge=1),
+    observation_id: int = Path(ge=1),
+):
+    session = require_analysis_session(request)
+    require_csrf(request, session)
+    require_analysis_run_access(run_id, session)
+    try:
+        with MUTATION_LIMITER.acquire(session, AnalysisSessionSettings.from_environment()):
+            result = update_urban_visual_maintenance(
+                run_id,
+                observation_id,
+                payload.status,
+                payload.notes,
+                session.user_id,
+            )
+        audit_analysis_event(
+            "urban_visual_maintenance_updated",
+            session,
+            run_id=run_id,
+            observation_id=observation_id,
+            status=payload.status,
+        )
+        return result
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except (psycopg.Error, OSError) as error:
+        raise HTTPException(status_code=503, detail="Maintenance update could not be saved") from error
 
 
 @router.get(

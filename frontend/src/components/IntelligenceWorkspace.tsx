@@ -63,13 +63,14 @@ type UrbanAnalysis =
   | 'field-verification'
 
 function isUrbanVisualCategory(value: UrbanAnalysis | null): value is UrbanVisualCategory {
-  return value === 'road' || value === 'road-condition' || value === 'accessibility' || value === 'gap-analysis'
+  return value === 'road' || value === 'road-condition' || value === 'accessibility'
+    || value === 'gap-analysis' || value === 'infrastructure-condition'
+    || value === 'maintenance'
 }
 
 function isUrbanGapAsset(value: string): value is UrbanGapAsset {
   return value === 'road_sign' || value === 'electric_pole' || value === 'street_light'
     || value === 'transformer' || value === 'dustbin' || value === 'street_board' || value === 'tree'
-    || value === 'government_building'
 }
 
 type VisualKind =
@@ -215,7 +216,6 @@ const assetCategories: Array<{ id: VisualKind; label: string; assetType: UrbanAs
   { id: 'transformer', label: 'Transformer', assetType: 'transformer' },
   { id: 'dustbin', label: 'Dustbin', assetType: 'dustbin' },
   { id: 'signboard', label: 'Street & Name Board', assetType: 'street_board' },
-  { id: 'trees', label: 'Trees', assetType: 'tree' },
 ]
 
 function sumUrbanAssetCounts(counts: UrbanAssetCategoryCounts): number {
@@ -233,7 +233,6 @@ const streetAssetCategories: Array<{
   { id: 'transformer', label: 'Transformer', assetType: 'transformer' },
   { id: 'dustbin', label: 'Dustbin', assetType: 'dustbin' },
   { id: 'signboard', label: 'Street & Name Board', assetType: 'street_board' },
-  { id: 'trees', label: 'Tree', assetType: 'tree' },
 ]
 
 const urbanAnalysisCategories: Array<{
@@ -510,7 +509,7 @@ function UrbanAssetInventoryPanel({
     <section className="urban-asset-inventory" aria-live="polite">
       <header>
         <div>
-          <span>Saved Urban Asset Observations</span>
+          <span>{category === 'tree' ? 'Saved Tree Observations · Urban Analysis' : 'Saved Urban Asset Observations'}</span>
           <small>{scopeLabel ?? (analysisStreet
             ? `Analysis Street: ${analysisStreet.display_name}`
             : 'Official study area')}</small>
@@ -1185,7 +1184,6 @@ function UrbanModule({
                 <option value="street_board">Street board</option>
                 <option value="dustbin">Dustbin</option>
                 <option value="tree">Tree</option>
-                <option value="government_building">Government building (visible signs only)</option>
               </select>
             </label>
           )}

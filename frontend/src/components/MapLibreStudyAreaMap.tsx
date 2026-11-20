@@ -223,6 +223,9 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
       addLine('streetview-verified', 'streetview-verified', '#38bdf8', 4, 0.95, 'none')
       addGeoJsonSource('urban-visual-road-segments', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
       addLine('urban-visual-road-segments', 'urban-visual-road-segments', '#dc2626', 7, 1)
+      map.setFilter('urban-visual-road-segments', ['==', ['get', 'color'], 'red'])
+      addLine('urban-visual-rectified-segments', 'urban-visual-road-segments', '#16a34a', 7, 1)
+      map.setFilter('urban-visual-rectified-segments', ['==', ['get', 'color'], 'green'])
       addGeoJsonSource('logical-corridors', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
       addLine('logical-corridors', 'logical-corridors', '#6d28d9', 2, 0.8, 'none')
       addGeoJsonSource('logical-corridor-labels', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
@@ -498,7 +501,7 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
 
     const selectMapFeature = (event: MapMouseEvent) => {
       const feature = map.queryRenderedFeatures(event.point, {
-        layers: ['urban-visual-road-segments', 'building-observations', 'inventory-observations', 'solar-potential', 'logical-corridors', 'streetview-verified', 'road-network-hit'],
+        layers: ['urban-visual-road-segments', 'urban-visual-rectified-segments', 'building-observations', 'inventory-observations', 'solar-potential', 'logical-corridors', 'streetview-verified', 'road-network-hit'],
       })[0]
       if (propsRef.current.streetRangeDrawing) {
         addRangePoint({ lat: event.lngLat.lat, lng: event.lngLat.lng })
@@ -514,13 +517,18 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
           return
         }
       }
-      if (feature?.layer.id === 'urban-visual-road-segments') {
+      if (feature?.layer.id === 'urban-visual-road-segments'
+        || feature?.layer.id === 'urban-visual-rectified-segments') {
         const panoramaId = String(feature.properties?.panorama_id ?? '')
         const marker = propsRef.current.urbanVisualMarkers?.find((item) => item.panoramaId === panoramaId)
         if (marker) {
           new Popup({ closeButton: true, maxWidth: '320px' })
             .setLngLat(event.lngLat)
-            .setDOMContent(urbanVisualPopup(marker, (entry) => propsRef.current.onUrbanVisualEvidenceOpen?.(entry)))
+            .setDOMContent(urbanVisualPopup(
+              marker,
+              (entry) => propsRef.current.onUrbanVisualEvidenceOpen?.(entry),
+              propsRef.current.onUrbanVisualMaintenanceUpdate,
+            ))
             .addTo(map)
         }
         return
@@ -642,7 +650,7 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
         return
       }
       const features = map.queryRenderedFeatures(event.point, {
-        layers: ['urban-visual-road-segments', 'building-observations', 'inventory-observations', 'solar-potential', 'logical-corridors', 'streetview-verified'],
+        layers: ['urban-visual-road-segments', 'urban-visual-rectified-segments', 'building-observations', 'inventory-observations', 'solar-potential', 'logical-corridors', 'streetview-verified'],
       })
       map.getCanvas().style.cursor = features.length > 0 ? 'pointer' : ''
     }
@@ -756,7 +764,7 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
       type: 'FeatureCollection',
       features: segments.map(({ marker, coordinates }) => ({
         type: 'Feature', geometry: { type: 'LineString', coordinates },
-        properties: { panorama_id: marker.panoramaId },
+        properties: { panorama_id: marker.panoramaId, color: marker.color },
       })),
     } as GeoJSONSourceSpecification['data'])
   }, [loadState, roadState, props.urbanVisualActive, props.urbanVisualMarkers, setData])

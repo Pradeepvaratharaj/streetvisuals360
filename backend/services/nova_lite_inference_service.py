@@ -2,9 +2,9 @@ import hashlib
 import io
 import logging
 import os
-import re
 import threading
 import time
+from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -20,19 +20,18 @@ from services.urban_asset_inference_service import (
 NOVA_LITE_MODEL_NAME = "nova-lite-urban-assets"
 NOVA_LITE_PROVIDER = "amazon-bedrock"
 NOVA_LITE_MODEL_ID_DEFAULT = "apac.amazon.nova-lite-v1:0"
-NOVA_LITE_CONFIG_VERSION = "nova-lite-urban-assets-v4"
+NOVA_LITE_CONFIG_VERSION = "nova-lite-urban-assets-v6"
 NOVA_LITE_BUILDING_MODEL_NAME = "nova-lite-building-intelligence"
-NOVA_LITE_BUILDING_CONFIG_VERSION = "nova-lite-building-intelligence-v4"
+NOVA_LITE_BUILDING_CONFIG_VERSION = "nova-lite-building-intelligence-v5"
 NOVA_LITE_BUILDING_MAX_OUTPUT_TOKENS = 3000
-NOVA_LITE_COMBINED_CONFIG_VERSION = "nova-lite-combined-urban-building-v1"
+NOVA_LITE_COMBINED_CONFIG_VERSION = "nova-lite-combined-urban-building-v2"
 NOVA_LITE_COMBINED_MAX_OUTPUT_TOKENS = 4000
-NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION = "nova-lite-combined-urban-building-visual-v2"
+NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION = "nova-lite-combined-urban-building-visual-v4"
 NOVA_LITE_COMBINED_VISUAL_MAX_OUTPUT_TOKENS = 4000
 NOVA_LITE_URBAN_CLASSES = {
     **EXPECTED_CLASSES,
     5: "transformer",
     6: "tree",
-    8: "government_building",
 }
 logger = logging.getLogger(__name__)
 _CLASS_IDS = {
@@ -43,17 +42,14 @@ _CLASS_IDS = {
 _URBAN_INSTRUCTIONS = (
     "Inspect this street image and detect only these exact asset_type values: "
     "road_sign, electric_pole, street_light, transformer, dustbin, street_board, "
-    "tree, government_building. "
+    "tree. "
     "Do not return any other classes. Include each clearly visible instance "
     "once. Do not infer objects hidden or too unclear to identify. "
     "A tree is an individual visible roadside tree, not a shrub. "
-    "Only classify a government_building when its visible name board clearly "
-    "contains the word Government or the Tamil word அரசு; never infer government "
-    "ownership from the building's appearance. For government_building, evidence_text "
-    "must quote the visible matching word; use an empty string for other classes. "
     "For each detection, give a confidence estimate from 0 to 1 and bbox_1000 "
     "as integer x1,y1,x2,y2 coordinates scaled from 0 to 1000, with (0,0) at "
-    "the top-left. Tight boxes must enclose the visible asset. "
+    "the top-left. x1 must be less than x2 and y1 less than y2. Tight boxes "
+    "must enclose only the visible asset. "
     "If none are clearly visible, return an empty detections array."
 )
 
@@ -79,12 +75,31 @@ _BUILDING_INSTRUCTIONS = (
     "matches. Transcribe signage only when legible. Describe "
     "commercial activity and condition only when visible. "
     "For each facade, report air_conditioners only for clearly "
-    "visible exterior air-conditioning units; provide a tight "
-    "box and confidence for every unit, and do not confuse "
-    "windows, vents, fans, or electrical boxes with AC units. A "
+    "visible exterior air-conditioning units, with no more than 20 units "
+    "per facade; provide a tight box and confidence for every unit, and do "
+    "not confuse windows, vents, fans, or electrical boxes with AC units. "
+    "For every facade and unit box, use integer x1,y1,x2,y2 coordinates "
+    "from 0 to 1000, with x1 < x2 and y1 < y2. A "
+    "Report each facade once; do not duplicate overlapping facade boxes. A "
     "camera view is evidence of a sighting, not a surveyed "
     "building footprint."
 )
+
+
+def _validated_bbox_1000(box: Any) -> tuple[int, int, int, int] | None:
+    if not isinstance(box, dict) or set(box) != {"x1", "y1", "x2", "y2"}:
+        return None
+    values = [box[key] for key in ("x1", "y1", "x2", "y2")]
+    if any(
+        isinstance(value, bool) or not isinstance(value, int)
+        or not 0 <= value <= 1000
+        for value in values
+    ):
+        return None
+    x1, y1, x2, y2 = values
+    if not x1 < x2 or not y1 < y2:
+        return None
+    return x1, y1, x2, y2
 
 
 def _validate_input_image(
@@ -256,6 +271,10 @@ class NovaLiteInferenceService:
                                             },
                                             "bbox_1000": {
                                                 "type": "object",
+                                                "description": (
+                                                    "Tight integer box from 0 to 1000; "
+                                                    "x1 < x2 and y1 < y2."
+                                                ),
                                                 "additionalProperties": False,
                                                 "required": ["x1", "y1", "x2", "y2"],
                                                 "properties": {
@@ -307,7 +326,7 @@ class NovaLiteInferenceService:
                                     "enum": [
                                         "all", "road_sign", "electric_pole",
                                         "street_light", "transformer", "dustbin", "street_board",
-                                        "tree", "government_building",
+                                        "tree",
                                         "unknown",
                                     ],
                                 },
@@ -458,6 +477,10 @@ class NovaLiteInferenceService:
                                         "properties": {
                                             "bbox_1000": {
                                                 "type": "object",
+                                                "description": (
+                                                    "Tight facade box from 0 to 1000; "
+                                                    "x1 < x2 and y1 < y2."
+                                                ),
                                                 "additionalProperties": False,
                                                 "required": ["x1", "y1", "x2", "y2"],
                                                 "properties": {
@@ -533,6 +556,11 @@ class NovaLiteInferenceService:
                                                     "properties": {
                                                         "bbox_1000": {
                                                             "type": "object",
+                                                            "description": (
+                                                                "Tight exterior-unit box "
+                                                                "from 0 to 1000; "
+                                                                "x1 < x2 and y1 < y2."
+                                                            ),
                                                             "additionalProperties": False,
                                                             "required": ["x1", "y1", "x2", "y2"],
                                                             "properties": {
@@ -653,15 +681,15 @@ class NovaLiteInferenceService:
             "mixed", "not_visible", "unknown",
         }
         buildings = []
+        rejected = Counter()
         for item in payload["buildings"]:
             required_fields = {"bbox_1000", "confidence"}
             if (
                 not isinstance(item, dict)
                 or not required_fields.issubset(item)
             ):
-                raise UrbanAssetInferenceError(
-                    "Nova Lite building observation is missing required fields"
-                )
+                rejected["invalid_building_fields"] += 1
+                continue
             item = {
                 "bbox_1000": item["bbox_1000"],
                 "confidence": item["confidence"],
@@ -676,57 +704,58 @@ class NovaLiteInferenceService:
                 "visible_indicators": item.get("visible_indicators", []),
                 "air_conditioners": item.get("air_conditioners", []),
             }
-            box = item["bbox_1000"]
-            if not isinstance(box, dict) or set(box) != {"x1", "y1", "x2", "y2"}:
-                raise UrbanAssetInferenceError("Nova Lite building box is invalid")
-            coordinates = [box[key] for key in ("x1", "y1", "x2", "y2")]
-            if any(
-                isinstance(value, bool) or not isinstance(value, int)
-                or not 0 <= value <= 1000
-                for value in coordinates
-            ):
-                raise UrbanAssetInferenceError("Nova Lite building box is invalid")
+            coordinates = _validated_bbox_1000(item["bbox_1000"])
+            if coordinates is None:
+                rejected["invalid_building_box"] += 1
+                continue
             x1, y1, x2, y2 = coordinates
-            if not x1 < x2 or not y1 < y2:
-                raise UrbanAssetInferenceError("Nova Lite building box is empty")
             if (
                 not isinstance(item["building_use"], str)
                 or item["building_use"] not in allowed_uses
             ):
-                raise UrbanAssetInferenceError("Nova Lite building use is invalid")
+                rejected["invalid_building_use"] += 1
+                continue
             if (
                 not isinstance(item["commercial_activity"], str)
                 or item["commercial_activity"] not in allowed_activities
             ):
-                raise UrbanAssetInferenceError("Nova Lite commercial activity is invalid")
+                rejected["invalid_commercial_activity"] += 1
+                continue
             if (
                 not isinstance(item["building_condition"], str)
                 or item["building_condition"] not in allowed_conditions
             ):
-                raise UrbanAssetInferenceError("Nova Lite building condition is invalid")
+                rejected["invalid_building_condition"] += 1
+                continue
             if (
                 not isinstance(item["frontage_type"], str)
                 or item["frontage_type"] not in allowed_frontages
             ):
-                raise UrbanAssetInferenceError("Nova Lite frontage type is invalid")
+                rejected["invalid_frontage_type"] += 1
+                continue
             if (
                 isinstance(item["visible_floors"], bool)
                 or not isinstance(item["visible_floors"], int)
                 or not 0 <= item["visible_floors"] <= 100
             ):
-                raise UrbanAssetInferenceError("Nova Lite visible floor count is invalid")
+                rejected["invalid_floor_count"] += 1
+                continue
+            invalid_confidence = False
             for confidence_key in ("confidence", "use_confidence", "floor_confidence"):
                 value = item[confidence_key]
                 if (
                     isinstance(value, bool) or not isinstance(value, (int, float))
                     or not 0 <= value <= 1
                 ):
-                    raise UrbanAssetInferenceError(
-                        "Nova Lite building confidence is invalid"
-                    )
+                    rejected["invalid_confidence"] += 1
+                    invalid_confidence = True
+                    break
+            if invalid_confidence:
+                continue
             signage = item["signage_text"]
             if not isinstance(signage, str) or len(signage) > 120:
-                raise UrbanAssetInferenceError("Nova Lite signage text is invalid")
+                rejected["invalid_signage"] += 1
+                continue
             indicators = item["visible_indicators"]
             if (
                 not isinstance(indicators, list) or len(indicators) > 8
@@ -735,52 +764,37 @@ class NovaLiteInferenceService:
                     for value in indicators
                 )
             ):
-                raise UrbanAssetInferenceError("Nova Lite visible indicators are invalid")
+                rejected["invalid_visible_indicators"] += 1
+                continue
             air_conditioners = item["air_conditioners"]
             if not isinstance(air_conditioners, list):
-                raise UrbanAssetInferenceError("Nova Lite air conditioner detections are not a list")
-            if len(air_conditioners) > 20:
-                raise UrbanAssetInferenceError("Nova Lite air conditioner detections exceed the limit")
+                rejected["invalid_air_conditioner_list"] += 1
+                air_conditioners = []
+            elif len(air_conditioners) > 20:
+                rejected["too_many_air_conditioner_detections"] += len(air_conditioners)
+                air_conditioners = []
             normalized_air_conditioners = []
             for air_conditioner in air_conditioners:
                 if (
                     not isinstance(air_conditioner, dict)
                     or set(air_conditioner) != {"bbox_1000", "confidence"}
                 ):
-                    raise UrbanAssetInferenceError(
-                        "Nova Lite air conditioner detection fields are invalid"
-                    )
+                    rejected["invalid_air_conditioner_fields"] += 1
+                    continue
                 air_box = air_conditioner["bbox_1000"]
                 air_confidence = air_conditioner["confidence"]
-                if (
-                    not isinstance(air_box, dict)
-                    or set(air_box) != {"x1", "y1", "x2", "y2"}
-                ):
-                    raise UrbanAssetInferenceError(
-                        "Nova Lite air conditioner box is invalid"
-                    )
-                air_values = [air_box[key] for key in ("x1", "y1", "x2", "y2")]
-                if any(
-                    isinstance(value, bool) or not isinstance(value, int)
-                    or not 0 <= value <= 1000
-                    for value in air_values
-                ):
-                    raise UrbanAssetInferenceError(
-                        "Nova Lite air conditioner box is invalid"
-                    )
-                ax1, ay1, ax2, ay2 = air_values
-                if not ax1 < ax2 or not ay1 < ay2:
-                    raise UrbanAssetInferenceError(
-                        "Nova Lite air conditioner box is empty"
-                    )
+                air_coordinates = _validated_bbox_1000(air_box)
+                if air_coordinates is None:
+                    rejected["invalid_air_conditioner_box"] += 1
+                    continue
+                ax1, ay1, ax2, ay2 = air_coordinates
                 if (
                     isinstance(air_confidence, bool)
                     or not isinstance(air_confidence, (int, float))
                     or not 0 <= air_confidence <= 1
                 ):
-                    raise UrbanAssetInferenceError(
-                        "Nova Lite air conditioner confidence is invalid"
-                    )
+                    rejected["invalid_air_conditioner_confidence"] += 1
+                    continue
                 if air_confidence < confidence_threshold:
                     continue
                 normalized_air_conditioners.append({
@@ -798,6 +812,11 @@ class NovaLiteInferenceService:
                         "y2": round(ay2 / 1000, 6),
                     },
                 })
+            normalized_air_conditioners, duplicate_air_conditioners = (
+                _deduplicate_boxed_observations(normalized_air_conditioners)
+            )
+            if duplicate_air_conditioners:
+                rejected["duplicate_air_conditioner"] += duplicate_air_conditioners
             if item["confidence"] < confidence_threshold:
                 continue
             buildings.append({
@@ -816,6 +835,9 @@ class NovaLiteInferenceService:
                     "y2": round(y2 / 1000, 6),
                 },
             })
+        buildings, duplicate_buildings = _deduplicate_boxed_observations(buildings)
+        if duplicate_buildings:
+            rejected["duplicate_building"] += duplicate_buildings
         return {
             "status": "success",
             "persisted": False,
@@ -835,6 +857,8 @@ class NovaLiteInferenceService:
             },
             "confidence_threshold": confidence_threshold,
             "buildings": buildings,
+            "rejected_detections_count": sum(rejected.values()),
+            "rejected_detection_reasons": dict(sorted(rejected.items())),
             "usage": response.get("usage", {}),
             "timings_ms": {
                 "inference": round((time.perf_counter() - started) * 1000, 3),
@@ -1122,39 +1146,32 @@ class NovaLiteInferenceService:
             raise UrbanAssetInferenceError("Nova Lite detections must be a list")
 
         detections = []
+        rejected = Counter()
         for item in raw_detections:
             if not isinstance(item, dict) or set(item) != {
                 "asset_type", "confidence", "bbox_1000", "evidence_text"
             }:
-                raise UrbanAssetInferenceError("Nova Lite detection fields are invalid")
+                rejected["invalid_detection_fields"] += 1
+                continue
             asset_type = item["asset_type"]
             confidence = item["confidence"]
             box = item["bbox_1000"]
             evidence_text = item["evidence_text"]
-            if asset_type not in _CLASS_IDS:
-                raise UrbanAssetInferenceError("Nova Lite returned an unsupported asset class")
+            if not isinstance(asset_type, str) or asset_type not in _CLASS_IDS:
+                rejected["unsupported_asset_class"] += 1
+                continue
             if not isinstance(evidence_text, str) or len(evidence_text) > 120:
-                raise UrbanAssetInferenceError("Nova Lite visual evidence is invalid")
-            if asset_type == "government_building" and not (
-                re.search(r"\bgovernment\b", evidence_text, re.IGNORECASE)
-                or "அரசு" in evidence_text
-            ):
-                logger.warning(
-                    "Ignoring government-building detection without matching name-board text"
-                )
+                rejected["invalid_visual_evidence"] += 1
                 continue
             if (isinstance(confidence, bool) or not isinstance(confidence, (float, int))
                     or not 0 <= confidence <= 1):
-                raise UrbanAssetInferenceError("Nova Lite confidence is invalid")
-            if not isinstance(box, dict) or set(box) != {"x1", "y1", "x2", "y2"}:
-                raise UrbanAssetInferenceError("Nova Lite bounding box fields are invalid")
-            values = [box[key] for key in ("x1", "y1", "x2", "y2")]
-            if any(isinstance(value, bool) or not isinstance(value, int)
-                   or not 0 <= value <= 1000 for value in values):
-                raise UrbanAssetInferenceError("Nova Lite bounding box coordinates are invalid")
+                rejected["invalid_confidence"] += 1
+                continue
+            values = _validated_bbox_1000(box)
+            if values is None:
+                rejected["invalid_bounding_box"] += 1
+                continue
             x1, y1, x2, y2 = values
-            if not x1 < x2 or not y1 < y2:
-                raise UrbanAssetInferenceError("Nova Lite bounding box is empty")
             confidence = float(confidence)
             if confidence < confidence_threshold:
                 continue
@@ -1180,7 +1197,11 @@ class NovaLiteInferenceService:
                 "bbox_normalized": bbox_normalized,
             })
 
-        detections = _deduplicate_asset_detections(detections)
+        detections, duplicate_count = _deduplicate_boxed_observations(
+            detections, class_key="model_class"
+        )
+        if duplicate_count:
+            rejected["duplicate_detection"] += duplicate_count
         metadata = response.get("usage", {})
         return {
             "status": "success",
@@ -1201,6 +1222,8 @@ class NovaLiteInferenceService:
             },
             "confidence_threshold": confidence_threshold,
             "detections": detections,
+            "rejected_detections_count": sum(rejected.values()),
+            "rejected_detection_reasons": dict(sorted(rejected.items())),
             "usage": {
                 "input_tokens": metadata.get("inputTokens"),
                 "output_tokens": metadata.get("outputTokens"),
@@ -1211,13 +1234,19 @@ class NovaLiteInferenceService:
         }
 
 
-def _deduplicate_asset_detections(detections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _deduplicate_boxed_observations(
+    detections: list[dict[str, Any]], *, class_key: str | None = None,
+) -> tuple[list[dict[str, Any]], int]:
     unique: list[dict[str, Any]] = []
+    duplicate_count = 0
     for detection in detections:
         box = detection["bbox_normalized"]
         duplicate_index = None
         for index, existing in enumerate(unique):
-            if existing["model_class"] != detection["model_class"]:
+            if (
+                class_key is not None
+                and existing[class_key] != detection[class_key]
+            ):
                 continue
             other = existing["bbox_normalized"]
             intersection_width = max(0, min(box["x2"], other["x2"]) - max(box["x1"], other["x1"]))
@@ -1231,9 +1260,11 @@ def _deduplicate_asset_detections(detections: list[dict[str, Any]]) -> list[dict
                 break
         if duplicate_index is None:
             unique.append(detection)
-        elif detection["confidence"] > unique[duplicate_index]["confidence"]:
-            unique[duplicate_index] = detection
-    return unique
+        else:
+            duplicate_count += 1
+            if detection["confidence"] > unique[duplicate_index]["confidence"]:
+                unique[duplicate_index] = detection
+    return unique, duplicate_count
 
 
 _service: NovaLiteInferenceService | None = None

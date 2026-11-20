@@ -140,6 +140,17 @@ CREATE TABLE IF NOT EXISTS urban_observations (
 CREATE INDEX IF NOT EXISTS urban_observations_asset_idx
 ON urban_observations (asset_type);
 
+CREATE TABLE IF NOT EXISTS urban_visual_maintenance (
+    observation_id BIGINT PRIMARY KEY
+        REFERENCES ai_observations(observation_id) ON DELETE CASCADE,
+    status TEXT NOT NULL DEFAULT 'open'
+        CHECK (status IN ('open', 'in_progress', 'rectified')),
+    notes TEXT NOT NULL DEFAULT ''
+        CHECK (char_length(notes) <= 1000),
+    updated_by TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS building_observations (
     observation_id BIGINT PRIMARY KEY
         REFERENCES ai_observations(observation_id) ON DELETE CASCADE,

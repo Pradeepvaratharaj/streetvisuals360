@@ -117,7 +117,7 @@ class AIObservationSchemaIntegrationTests(unittest.TestCase):
         expected_tables = {
             "ai_models", "analysis_runs", "analysis_run_models",
             "canonical_objects", "ai_observations", "urban_observations",
-            "building_observations", "satellite_observations",
+            "urban_visual_maintenance", "building_observations", "satellite_observations",
             "ocr_observations", "observation_evidence",
         }
         with get_database_connection() as connection:

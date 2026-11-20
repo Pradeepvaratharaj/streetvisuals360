@@ -109,3 +109,42 @@ test('gap sightings at the same camera are grouped; visible evidence overrides n
   assert.equal(markers[0].entries.length, 2)
   assert.deepEqual(urbanVisualMarkers([view({ findings: [gap] })], 'gap-analysis', 'dustbin'), [])
 })
+
+test('infrastructure condition and maintenance findings stay visible until rectified', () => {
+  const condition = {
+    observation_id: 7,
+    run_id: 12,
+    category: 'infrastructure_condition' as const,
+    feature: 'electric_pole',
+    status: 'maintenance_required' as const,
+    description: 'Pole is visibly leaning',
+    recommendation: '',
+    confidence: 0.9,
+    bbox_1000: [1, 2, 300, 900],
+    maintenance_status: 'open' as const,
+    maintenance_notes: '',
+    maintenance_updated_at: null,
+  }
+  const source = view({ findings: [condition] })
+  const infrastructure = urbanVisualMarkers([source], 'infrastructure-condition', 'tree')
+  const maintenance = urbanVisualMarkers([source], 'maintenance', 'tree')
+  assert.equal(infrastructure[0].color, 'red')
+  assert.equal(maintenance[0].entries[0].finding?.observation_id, 7)
+  assert.equal(maintenance[0].color, 'red')
+
+  const rectified = view({
+    findings: [{ ...condition, maintenance_status: 'rectified' }],
+  })
+  const marker = urbanVisualMarkers([rectified], 'maintenance', 'tree')[0]
+  assert.equal(marker.color, 'green')
+  const coverage: StreetViewCoverageCollection['features'] = [{
+    type: 'Feature', id: 1,
+    geometry: { type: 'LineString', coordinates: [[77, 10.9999], [77, 11.0001]] },
+    properties: {
+      road_id: 8, availability: 'available', length_m: 22, logical_street_number: null,
+      selected_for_analysis: false, panorama_id: null, panorama_latitude: null,
+      panorama_longitude: null, imagery_date: null, checked_at: null, panorama_road_distance_m: null,
+    },
+  }]
+  assert.equal(urbanVisualRoadSegments([marker], coverage)[0].marker.color, 'green')
+})

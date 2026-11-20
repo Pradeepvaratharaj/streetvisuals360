@@ -4,17 +4,40 @@ let analysisSessionRequest: Promise<string> | null = null
 let analysisSessionRenewal: Promise<string> | null = null
 let analysisSessionGeneration = 0
 
-export type UrbanVisualCategory = 'road' | 'road-condition' | 'accessibility' | 'gap-analysis'
-export type UrbanGapAsset = 'road_sign' | 'electric_pole' | 'street_light' | 'transformer' | 'dustbin' | 'street_board' | 'tree' | 'government_building'
+export type UrbanVisualCategory =
+  | 'road'
+  | 'road-condition'
+  | 'accessibility'
+  | 'gap-analysis'
+  | 'infrastructure-condition'
+  | 'maintenance'
+export type UrbanGapAsset =
+  | 'road_sign'
+  | 'electric_pole'
+  | 'street_light'
+  | 'transformer'
+  | 'dustbin'
+  | 'street_board'
+  | 'tree'
+export type UrbanVisualMaintenanceStatus = 'open' | 'in_progress' | 'rectified'
 export type UrbanVisualFinding = {
   observation_id: number
-  category: 'road_condition' | 'road_features' | 'accessibility' | 'infrastructure_gap'
+  run_id?: number
+  category:
+    | 'road_condition'
+    | 'road_features'
+    | 'accessibility'
+    | 'infrastructure_gap'
+    | 'infrastructure_condition'
   feature: string
-  status: 'visible' | 'damaged' | 'suggestion' | 'not_visible'
+  status: 'visible' | 'damaged' | 'maintenance_required' | 'suggestion' | 'not_visible'
   description: string
   recommendation: string
   confidence: number
   bbox_1000: number[]
+  maintenance_status?: UrbanVisualMaintenanceStatus
+  maintenance_notes?: string
+  maintenance_updated_at?: string | null
 }
 export type UrbanVisualView = {
   job_id: number
@@ -42,6 +65,36 @@ export async function fetchUrbanVisualResults(signal?: AbortSignal): Promise<Urb
   const response = await fetch(`${API_BASE_URL}/intelligence/urban-analysis/observations`, { signal })
   if (!response.ok) throw new Error('Urban analysis observations could not be loaded.')
   return response.json() as Promise<UrbanVisualResults>
+}
+
+export async function updateUrbanVisualMaintenance(
+  runId: number,
+  observationId: number,
+  status: UrbanVisualMaintenanceStatus,
+  notes: string,
+): Promise<{
+  observation_id: number
+  maintenance_status: UrbanVisualMaintenanceStatus
+  maintenance_notes: string
+  maintenance_updated_at: string
+}> {
+  const request = async (csrfToken: string) => fetch(
+    `${API_BASE_URL}/intelligence/urban-analysis/runs/${runId}/observations/${observationId}/maintenance`,
+    {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-SV360-CSRF-Token': csrfToken,
+      },
+      body: JSON.stringify({ status, notes }),
+    },
+  )
+  let response = await request(await ensureAnalysisSession())
+  if (response.status === 401 || response.status === 403) {
+    response = await request(await ensureAnalysisSession(true))
+  }
+  return batchResponse(response)
 }
 
 async function requestAnalysisSession(generation: number): Promise<string> {

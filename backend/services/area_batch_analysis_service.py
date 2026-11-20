@@ -47,6 +47,8 @@ class AreaBatchError(ValueError):
 
 CONFIG_VERSION = 'gsv-static-views-v1'
 HEADINGS = (0, 90, 180, 270)
+ALTERNATE_HEADINGS = (45, 135, 225, 315)
+MAX_COMBINED_AREA_IMAGES = 1000
 
 
 def _rows(cursor):
@@ -384,17 +386,45 @@ def schedule_urban_visual_refetch(
 
 def plan_combined_area_batch(
     authorization, model, image_count, *,
+    view_mode="cardinal",
     connection_factory=get_database_connection,
     scope_validator=validate_imagery_authorization_scope,
     persist_quota_increase=False,
 ):
-    if isinstance(image_count, bool) or not isinstance(image_count, int) or not 1 <= image_count <= 50:
-        raise ValueError("Combined image count must be between 1 and 50")
+    if (
+        isinstance(image_count, bool) or not isinstance(image_count, int)
+        or not 1 <= image_count <= MAX_COMBINED_AREA_IMAGES
+    ):
+        raise ValueError(
+            f"Combined image count must be between 1 and {MAX_COMBINED_AREA_IMAGES}"
+        )
+    if view_mode not in ("cardinal", "alternate"):
+        raise ValueError("Unsupported combined view mode")
     base = plan_area_batch(
         authorization, model, connection_factory=connection_factory,
         scope_validator=scope_validator,
     )
     payloads = base['_payloads']
+    if view_mode == "alternate":
+        groups = [payloads[index:index + len(HEADINGS)]
+                  for index in range(0, len(payloads), len(HEADINGS))]
+        alternate_payloads = []
+        for offset in range(len(HEADINGS)):
+            for group_index, group in enumerate(groups):
+                source = group[(group_index + offset) % len(HEADINGS)]
+                heading = (source.heading + 45) % 360
+                metadata = {**source.source_metadata, 'view_mode': view_mode}
+                view_id = build_view_identifier(
+                    panorama_id=source.source_image_identifier, heading=heading,
+                    pitch=source.pitch, field_of_view=source.field_of_view,
+                    width=640, height=640,
+                    configuration_version=metadata['view_configuration_version'],
+                )
+                alternate_payloads.append(source.model_copy(update={
+                    'heading': heading, 'view_identifier': view_id,
+                    'source_metadata': metadata,
+                }))
+        payloads = alternate_payloads
     panoramas = list({payload.source_image_identifier for payload in payloads})
     with connection_factory() as connection:
         with connection.cursor() as cursor:
@@ -484,10 +514,12 @@ def plan_combined_area_batch(
         'road_views': [(payload.road_id, payload.source_metadata['road_forward']) for payload in selected],
         'inference_config_version': NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION,
         'requested_count': image_count,
+        'view_mode': view_mode,
     }
     return {
         'plan_id': hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest(),
         'requested_image_count': image_count,
+        'view_mode': view_mode,
         'fresh_viewpoints_available': len(fresh),
         'new_image_requests': len(selected),
         'forward_road_views': len(forward_indices),
@@ -501,6 +533,7 @@ def plan_combined_area_batch(
 
 def schedule_combined_area_batch(
     authorization, model, owner, expected_plan_id, image_count, *,
+    view_mode="cardinal",
     connection_factory=get_database_connection,
     scope_validator=validate_imagery_authorization_scope,
 ):
@@ -518,6 +551,7 @@ def schedule_combined_area_batch(
                 )
             plan = plan_combined_area_batch(
                 authorization, model, image_count,
+                view_mode=view_mode,
                 connection_factory=shared_connection, scope_validator=scope_validator,
                 persist_quota_increase=True,
             )
@@ -545,7 +579,9 @@ def schedule_combined_area_batch(
             metadata = {
                 **public_plan(plan), 'requested_by_user_id': owner,
                 'authorization_reference': authorization.reference,
-                'paused': True, 'headings': list(HEADINGS),
+                'paused': True, 'headings': list(
+                    ALTERNATE_HEADINGS if view_mode == 'alternate' else HEADINGS
+                ),
                 'approved_image_budget': image_count,
                 'combined_executing': False, 'combined_stop_requested': False,
                 'combined_visual_version': NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION,
@@ -623,8 +659,14 @@ def prepare_combined_area_resume(
     urban_run_id, authorization, approved_image_budget, *,
     connection_factory=get_database_connection,
 ):
-    if isinstance(approved_image_budget, bool) or not isinstance(approved_image_budget, int) or not 1 <= approved_image_budget <= 50:
-        raise ValueError("Approved remaining image budget must be between 1 and 50")
+    if (
+        isinstance(approved_image_budget, bool)
+        or not isinstance(approved_image_budget, int)
+        or not 1 <= approved_image_budget <= MAX_COMBINED_AREA_IMAGES
+    ):
+        raise ValueError(
+            f"Approved remaining image budget must be between 1 and {MAX_COMBINED_AREA_IMAGES}"
+        )
     validate_imagery_authorization(
         authorization, expected_provider=GOOGLE_STATIC_PROVIDER,
         expected_reference=authorization.reference,
@@ -645,7 +687,7 @@ def prepare_combined_area_resume(
             if (
                 not isinstance(building_run_id, int)
                 or not isinstance(job_ids, list)
-                or not 1 <= len(job_ids) <= 50
+                or not 1 <= len(job_ids) <= MAX_COMBINED_AREA_IMAGES
                 or not metadata.get('paused')
                 or metadata.get('combined_executing')
                 or metadata.get('authorization_reference') != authorization.reference
@@ -717,7 +759,7 @@ def execute_combined_area_batch(
             if (
                 not isinstance(building_run_id, int)
                 or not isinstance(job_ids, list)
-                or not 1 <= len(job_ids) <= 50
+                or not 1 <= len(job_ids) <= MAX_COMBINED_AREA_IMAGES
                 or not metadata.get('paused')
             ):
                 raise AreaBatchError("Combined area batch configuration is invalid")
@@ -1159,7 +1201,7 @@ def area_batch_progress(run_id, *, intelligence_type="urban",
             cursor.execute("""
                 SELECT job.job_id,job.status,job.street_id,job.road_id,
                        COALESCE(street.display_name,to_jsonb(road)->>'street_name',to_jsonb(road)->>'name','Unnamed road') AS street_name,
-                       job.failure_reason,job.skip_reason
+                       job.failure_reason,job.skip_reason,job.result_metadata
                 FROM urban_asset_analysis_jobs job JOIN roads road ON road.id=job.road_id
                 LEFT JOIN resolved_streets street ON street.street_id=job.street_id
                 WHERE job.job_id=ANY(%s) ORDER BY job.job_id
@@ -1191,6 +1233,35 @@ def area_batch_progress(run_id, *, intelligence_type="urban",
     overall_raw = Counter()
     overall_model_raw = {}
     overall_assets = {}
+    rejected_detection_reasons = Counter()
+    for job in jobs:
+        result_metadata = job.get('result_metadata') or {}
+        for model_name, model_result in result_metadata.get('models', {}).items():
+            if (
+                intelligence_type == 'building'
+                and model_name != NOVA_LITE_BUILDING_MODEL_NAME
+            ) or (
+                intelligence_type != 'building'
+                and model_name == NOVA_LITE_BUILDING_MODEL_NAME
+            ):
+                continue
+            for reason, count in model_result.get(
+                'rejected_detection_reasons', {}
+            ).items():
+                rejected_detection_reasons[f'{model_name}:{reason}'] += count
+        if intelligence_type != 'building':
+            for reason, count in result_metadata.get(
+                'rejected_finding_reasons', {}
+            ).items():
+                rejected_detection_reasons[f'visual:{reason}'] += count
+            if result_metadata.get('road_assessment_rejected'):
+                reason = (
+                    result_metadata.get('road_assessment_rejection_reason')
+                    or 'invalid_road_assessment'
+                )
+                rejected_detection_reasons[
+                    f'visual:road_assessment:{reason}'
+                ] += 1
     for observation in observations:
         if intelligence_type == "urban" and observation['object_type'] in {
             "ac_condenser", "urban_visual_analysis",
@@ -1233,6 +1304,8 @@ def area_batch_progress(run_id, *, intelligence_type="urban",
             'model_raw_counts':{
                 model:dict(counts) for model,counts in sorted(overall_model_raw.items())
             },
+            'rejected_detections_count':sum(rejected_detection_reasons.values()),
+            'rejected_detection_reasons':dict(sorted(rejected_detection_reasons.items())),
             'streets':list(streets.values()),'unresolved_street_panoramas':metadata['unresolved_street_panoramas'],
             'failures':[{'job_id':job['job_id'],'reason':job['failure_reason'] or job['skip_reason']} for job in jobs if job['status'] in ('failed','skipped')][:100],
             'coverage_basis':metadata['coverage_basis'], 'new_image_requests':metadata['new_image_requests']}

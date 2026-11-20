@@ -1,5 +1,10 @@
 import type {
-  StreetViewCoverageCollection, UrbanGapAsset, UrbanVisualCategory, UrbanVisualFinding, UrbanVisualView,
+  StreetViewCoverageCollection,
+  UrbanGapAsset,
+  UrbanVisualCategory,
+  UrbanVisualFinding,
+  UrbanVisualMaintenanceStatus,
+  UrbanVisualView,
 } from '../services/api'
 
 export type UrbanVisualEntry = { view: UrbanVisualView; finding: UrbanVisualFinding | null }
@@ -10,6 +15,12 @@ export type UrbanVisualMarker = {
   color: 'green' | 'red'
   entries: UrbanVisualEntry[]
 }
+
+export type UrbanVisualMaintenanceUpdate = (
+  entry: UrbanVisualEntry,
+  status: UrbanVisualMaintenanceStatus,
+  notes: string,
+) => Promise<void>
 
 export function urbanVisualMarkers(
   views: UrbanVisualView[], category: UrbanVisualCategory | null, gapAsset: UrbanGapAsset,
@@ -27,6 +38,10 @@ export function urbanVisualMarkers(
         (category === 'road' && finding.category === 'road_features')
         || (category === 'accessibility' && finding.category === 'accessibility')
         || (category === 'gap-analysis' && finding.category === 'infrastructure_gap' && finding.feature === gapAsset)
+        || (category === 'infrastructure-condition' && finding.category === 'infrastructure_condition')
+        || (category === 'maintenance'
+          && finding.category === 'infrastructure_condition'
+          && ['damaged', 'maintenance_required'].includes(finding.status))
       )).map((finding) => ({ view, finding }))
     if (!entries.length) continue
     const marker: UrbanVisualMarker = grouped.get(view.panorama_id) ?? {
@@ -35,7 +50,11 @@ export function urbanVisualMarkers(
     }
     marker.entries.push(...entries)
     if (entries.some(({ view: source, finding }) => (
-      finding ? finding.status !== 'visible' : source.road.status === 'damaged'
+      finding
+        ? finding.category === 'infrastructure_condition'
+          ? finding.maintenance_status !== 'rectified'
+          : finding.status !== 'visible'
+        : source.road.status === 'damaged'
     ))) marker.color = 'red'
     grouped.set(view.panorama_id, marker)
   }
@@ -65,7 +84,14 @@ export function urbanVisualRoadSegments(
   markers: UrbanVisualMarker[], coverage: StreetViewCoverageCollection['features'],
 ): UrbanVisualRoadSegment[] {
   const segments: UrbanVisualRoadSegment[] = []
-  for (const marker of markers.filter((item) => item.color === 'red')) {
+  const visibleMarkers = markers.filter((marker) => (
+    marker.color === 'red'
+    || marker.entries.length > 0 && marker.entries.every(
+      ({ finding }) => finding?.category === 'infrastructure_condition'
+        && finding.maintenance_status === 'rectified',
+    )
+  ))
+  for (const marker of visibleMarkers) {
     const roadIds = new Set(marker.entries.map(({ view }) => view.road_id).filter((id) => id !== null))
     const latScale = 110540
     const lngScale = 111320 * Math.cos(marker.latitude * Math.PI / 180)
@@ -119,6 +145,7 @@ export function urbanVisualRoadSegments(
 
 export function urbanVisualPopup(
   marker: UrbanVisualMarker, onOpen: (entry: UrbanVisualEntry) => void,
+  onMaintenanceUpdate?: UrbanVisualMaintenanceUpdate,
 ): HTMLElement {
   const container = document.createElement('div')
   const heading = document.createElement('strong')
@@ -135,6 +162,10 @@ export function urbanVisualPopup(
       : `Road surface: ${entry.view.road.status}; material: ${entry.view.road.material.replaceAll('_', ' ')}`
     line.textContent = `${label}. ${finding?.description ?? entry.view.road.evidence}`
     if (finding?.recommendation) line.textContent += ` Suggestion: ${finding.recommendation}`
+    if (finding?.category === 'infrastructure_condition') {
+      line.textContent += ` Maintenance status: ${(finding.maintenance_status ?? 'open').replaceAll('_', ' ')}.`
+      if (finding.maintenance_notes) line.textContent += ` Notes: ${finding.maintenance_notes}`
+    }
     const button = document.createElement('button')
     button.type = 'button'
     button.textContent = 'Open Street View evidence'
@@ -142,6 +173,56 @@ export function urbanVisualPopup(
     line.appendChild(document.createElement('br'))
     line.appendChild(button)
     container.appendChild(line)
+    if (finding?.category === 'infrastructure_condition' && onMaintenanceUpdate) {
+      const controls = document.createElement('div')
+      const status = document.createElement('select')
+      status.setAttribute('aria-label', 'Maintenance status')
+      for (const [value, label] of [
+        ['open', 'Open'],
+        ['in_progress', 'In progress'],
+        ['rectified', 'Rectified'],
+      ] as const) {
+        const option = document.createElement('option')
+        option.value = value
+        option.textContent = label
+        option.selected = (finding.maintenance_status ?? 'open') === value
+        status.appendChild(option)
+      }
+      const notes = document.createElement('textarea')
+      notes.setAttribute('aria-label', 'Maintenance notes')
+      notes.maxLength = 1000
+      notes.value = finding.maintenance_notes ?? ''
+      notes.placeholder = 'Optional rectification or follow-up notes'
+      const save = document.createElement('button')
+      save.type = 'button'
+      save.textContent = 'Save maintenance update'
+      const feedback = document.createElement('span')
+      feedback.setAttribute('role', 'status')
+      save.addEventListener('click', () => {
+        const selectedStatus = status.value
+        if (
+          selectedStatus !== 'open'
+          && selectedStatus !== 'in_progress'
+          && selectedStatus !== 'rectified'
+        ) {
+          feedback.textContent = 'Select a valid maintenance status.'
+          return
+        }
+        save.disabled = true
+        feedback.textContent = 'Saving…'
+        void onMaintenanceUpdate(entry, selectedStatus, notes.value).then(() => {
+          feedback.textContent = 'Maintenance update saved.'
+          save.disabled = false
+        }).catch((error: unknown) => {
+          save.disabled = false
+          feedback.textContent = error instanceof Error
+            ? error.message
+            : 'Maintenance update could not be saved.'
+        })
+      })
+      controls.append(status, notes, save, feedback)
+      container.appendChild(controls)
+    }
   }
   return container
 }

@@ -52,7 +52,14 @@ import {
   buildingPanoramaKey,
   buildingUseLabel,
 } from '../utils/buildingSightings'
-import { coverageLines, urbanVisualPopup, urbanVisualRoadSegments, type UrbanVisualEntry, type UrbanVisualMarker } from '../utils/urbanVisualAnalysis'
+import {
+  coverageLines,
+  urbanVisualPopup,
+  urbanVisualRoadSegments,
+  type UrbanVisualEntry,
+  type UrbanVisualMaintenanceUpdate,
+  type UrbanVisualMarker,
+} from '../utils/urbanVisualAnalysis'
 
 export type RoadClickLocation = {
   lat: number
@@ -126,6 +133,7 @@ export type GoogleStudyAreaMapProps = {
   urbanVisualMarkers?: UrbanVisualMarker[]
   urbanVisualError?: string
   onUrbanVisualEvidenceOpen?: (entry: UrbanVisualEntry) => void
+  onUrbanVisualMaintenanceUpdate?: UrbanVisualMaintenanceUpdate
   onRoadSelect: (road: RoadFeature | null, location: RoadClickLocation | null) => void
   onSummaryLoad: (summary: RoadSummary | null) => void
   dataRevision: number
@@ -292,6 +300,7 @@ function GoogleStudyAreaMap({
   urbanVisualMarkers = [],
   urbanVisualError = '',
   onUrbanVisualEvidenceOpen,
+  onUrbanVisualMaintenanceUpdate,
   onRoadSelect,
   onSummaryLoad,
   dataRevision,
@@ -408,10 +417,15 @@ function GoogleStudyAreaMap({
       .map(({ marker, coordinates }) => {
         const line = new google.maps.Polyline({
           map, path: coordinates.map(([lng, lat]) => ({ lat, lng })),
-          strokeColor: '#dc2626', strokeOpacity: 1, strokeWeight: 7, zIndex: 40,
+          strokeColor: marker.color === 'green' ? '#16a34a' : '#dc2626',
+          strokeOpacity: 1, strokeWeight: 7, zIndex: 40,
         })
         line.addListener('click', (event: google.maps.MapMouseEvent) => {
-          info.setContent(urbanVisualPopup(marker, (entry) => onUrbanVisualEvidenceOpen?.(entry)))
+          info.setContent(urbanVisualPopup(
+            marker,
+            (entry) => onUrbanVisualEvidenceOpen?.(entry),
+            onUrbanVisualMaintenanceUpdate,
+          ))
           if (event.latLng) info.setPosition(event.latLng)
           info.open({ map })
         })
@@ -424,7 +438,14 @@ function GoogleStudyAreaMap({
         line.setMap(null)
       })
     }
-  }, [mapState, roadState, urbanVisualActive, urbanVisualMarkers, onUrbanVisualEvidenceOpen])
+  }, [
+    mapState,
+    roadState,
+    urbanVisualActive,
+    urbanVisualMarkers,
+    onUrbanVisualEvidenceOpen,
+    onUrbanVisualMaintenanceUpdate,
+  ])
 
   useEffect(() => {
     onRoadSelectRef.current = onRoadSelect

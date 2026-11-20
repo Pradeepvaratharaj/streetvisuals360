@@ -17,7 +17,7 @@ from services.urban_asset_inference_service import (
 )
 
 
-URBAN_VISUAL_ANALYSIS_VERSION = "nova-lite-urban-visual-analysis-v1"
+URBAN_VISUAL_ANALYSIS_VERSION = "nova-lite-urban-visual-analysis-v3"
 URBAN_VISUAL_MODEL_NAME = "nova-lite-urban-visual-analysis"
 COMBINED_VISUAL_MODEL_NAME = "nova-lite-combined-urban-visual-analysis"
 
@@ -27,7 +27,12 @@ _CATEGORIES = {
     "accessibility": {"footpath", "pedestrian_crossing"},
     "infrastructure_gap": {
         "road_sign", "electric_pole", "street_light", "transformer",
-        "dustbin", "street_board", "tree", "government_building",
+        "dustbin", "street_board", "tree",
+    },
+    "infrastructure_condition": {
+        "road_sign", "electric_pole", "street_light", "transformer",
+        "electrical_cabinet", "street_furniture", "street_board", "dustbin",
+        "drain", "vegetation", "debris",
     },
 }
 
@@ -35,7 +40,6 @@ _FINDING_VALIDATION_REASONS = {
     "Feature does not match the analysis category": "feature_category",
     "Status does not match the analysis category": "status_category",
     "A visible-evidence description is required": "missing_description",
-    "Government buildings require visible name-board evidence": "government_sign",
     "A suggestion requires a recommendation": "missing_recommendation",
     "Recommendations must be marked as suggestions": "unexpected_recommendation",
     "A not-visible gap cannot claim an object box": "gap_box",
@@ -65,15 +69,18 @@ class VisualFinding(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
     category: Literal[
-        "road_condition", "road_features", "accessibility", "infrastructure_gap"
+        "road_condition", "road_features", "accessibility", "infrastructure_gap",
+        "infrastructure_condition",
     ]
     feature: Literal[
         "road_surface", "road_marking", "speed_breaker", "divider",
         "footpath", "pedestrian_crossing", "road_sign", "electric_pole",
         "street_light", "transformer", "dustbin", "street_board", "tree",
-        "government_building",
+        "electrical_cabinet", "street_furniture", "drain", "vegetation", "debris",
     ]
-    status: Literal["visible", "damaged", "suggestion", "not_visible"]
+    status: Literal[
+        "visible", "damaged", "maintenance_required", "suggestion", "not_visible",
+    ]
     description: str = Field(min_length=1, max_length=250)
     recommendation: str = Field(max_length=250)
     confidence: float = Field(ge=0, le=1, allow_inf_nan=False)
@@ -85,6 +92,9 @@ class VisualFinding(BaseModel):
         if isinstance(value, dict):
             feature = value.get("feature")
             if isinstance(feature, str):
+                category = value.get("category")
+                if category in _CATEGORIES and feature in _CATEGORIES[category]:
+                    return value
                 for category, features in _CATEGORIES.items():
                     if feature in features:
                         return {**value, "category": category}
@@ -99,16 +109,12 @@ class VisualFinding(BaseModel):
             "road_features": {"visible", "suggestion"},
             "accessibility": {"visible", "suggestion"},
             "infrastructure_gap": {"visible", "not_visible", "suggestion"},
+            "infrastructure_condition": {"damaged", "maintenance_required"},
         }
         if self.status not in allowed_statuses[self.category]:
             raise ValueError("Status does not match the analysis category")
         if not self.description.strip():
             raise ValueError("A visible-evidence description is required")
-        if self.feature == "government_building" and (
-            self.status != "visible"
-            or not any(word in self.description.casefold() for word in ("government", "அரசு"))
-        ):
-            raise ValueError("Government buildings require visible name-board evidence")
         if self.status == "suggestion" and not self.recommendation.strip():
             raise ValueError("A suggestion requires a recommendation")
         if self.status != "suggestion" and self.recommendation.strip():
@@ -147,10 +153,7 @@ class UrbanVisualPayload(BaseModel):
 
     @model_validator(mode="after")
     def reject_duplicate_findings(self):
-        identities = [
-            (item.category, item.feature, item.status, tuple(item.bbox_1000))
-            for item in self.findings
-        ]
+        identities = [(item.feature, tuple(item.bbox_1000)) for item in self.findings]
         if len(identities) != len(set(identities)):
             raise ValueError("Duplicate findings in one image")
         return self
@@ -212,7 +215,13 @@ def _tool_config():
                                 "material": {"type": "string", "enum": [
                                     "asphalt", "cement", "paving_blocks", "red_earth", "other", "unknown",
                                 ]},
-                                "evidence": {"type": "string"},
+                                "evidence": {
+                                    "type": "string",
+                                    "description": (
+                                        "Required and non-empty for good or damaged; "
+                                        "otherwise use unknown road status."
+                                    ),
+                                },
                             },
                             "required": ["status", "material", "evidence"],
                         },
@@ -229,15 +238,22 @@ def _tool_config():
 _INSTRUCTIONS = (
     "Analyze only what this single street-level image visibly supports. "
     "Report road surface condition and material, road markings, speed breakers, "
-    "dividers, footpaths, pedestrian crossings, and possible infrastructure gaps. "
+    "dividers, footpaths, pedestrian crossings, possible infrastructure gaps, "
+    "and visibly damaged or maintenance-required infrastructure. "
     "Use category road_condition for road_surface; road_features for road_marking, "
     "speed_breaker or divider; accessibility for footpath or pedestrian_crossing; "
     "infrastructure_gap for road_sign, electric_pole, street_light, transformer, "
-    "dustbin, street_board, tree or government_building. "
+    "dustbin, street_board or tree; infrastructure_condition for damaged or "
+    "maintenance-required road signs, poles, streetlights, transformers, electrical "
+    "cabinets, street furniture, street boards, dustbins, drains, vegetation or debris. "
     "Use only these exact category and feature identifiers. "
     "For road_condition use status visible or damaged; for road_features and "
     "accessibility use visible or suggestion; for infrastructure_gap use visible, "
-    "not_visible or suggestion. Boxes must be four integers with x1 < x2 and "
+    "not_visible or suggestion; for infrastructure_condition use damaged only for "
+    "clear visible damage or maintenance_required for a visible condition needing "
+    "attention, such as a leaning pole, overflowing bin, blocked drain, or debris. "
+    "Do not infer maintenance needs from age, ownership or appearance alone. "
+    "Boxes must be four integers with x1 < x2 and "
     "y1 < y2, within 0 to 1000; use [] only for not_visible. "
     "Road good means only that the clearly visible road surface has no apparent "
     "damage; use unknown whenever visibility is insufficient. Report damage "
@@ -247,15 +263,14 @@ _INSTRUCTIONS = (
     "not absent from the street; use an empty box and describe the visible "
     "extent, and only when that extent has a clear line of sight. Do not report "
     "not_visible when the relevant area is obscured or out of frame. "
-    "A government building can only be marked visible if a legible sign contains "
-    "the word Government or அரசு; quote that word in the description. Never "
-    "infer a missing government building or suggest one from street imagery. "
     "Suggest a missing feature only when the image shows a specific "
     "reason it may be needed; supply a boxed relevant location, visible evidence "
     "and recommendation. Otherwise do not suggest it. Do not infer safety, "
     "legal compliance, exact geographic positions, or asset absence from a "
     "single image. Return each distinct visible finding once. Use an empty "
-    "recommendation unless status is suggestion."
+    "recommendation unless status is suggestion. For road status good or "
+    "damaged, provide non-empty visible evidence; otherwise use unknown. "
+    "Do not infer road condition from an unclear or obstructed surface."
 )
 
 
@@ -317,7 +332,20 @@ def parse_urban_visual_payload(
             raise ValueError("Invalid visual analysis payload")
         if not isinstance(raw["findings"], list) or len(raw["findings"]) > 60:
             raise ValueError("Invalid findings list")
-        road = RoadAssessment.model_validate(raw["road"])
+        road_assessment_rejection_reason = None
+        try:
+            road = RoadAssessment.model_validate(raw["road"])
+        except ValidationError as error:
+            road = RoadAssessment(status="unknown", material="unknown", evidence="")
+            missing_evidence = any(
+                str(item.get("ctx", {}).get("error"))
+                == "Road status requires visible evidence"
+                for item in error.errors(include_input=False)
+            )
+            road_assessment_rejection_reason = (
+                "missing_road_evidence" if missing_evidence
+                else "invalid_road_assessment"
+            )
         findings = []
         identities = set()
         rejected = 0
@@ -337,7 +365,7 @@ def parse_urban_visual_payload(
                 rejected += 1
                 rejection_reasons["wrong_direction"] += 1
                 continue
-            identity = (finding.category, finding.feature, finding.status, tuple(finding.bbox_1000))
+            identity = (finding.feature, tuple(finding.bbox_1000))
             if identity in identities:
                 rejected += 1
                 rejection_reasons["duplicate"] += 1
@@ -345,11 +373,18 @@ def parse_urban_visual_payload(
             identities.add(identity)
             findings.append(finding)
         damage = any(item.category == "road_condition" and item.status == "damaged" for item in findings)
-        rejected_road = (
-            (not road_forward and (road.status != "unknown" or road.material != "unknown"))
-            or (road.status == "damaged" and not damage)
-            or (road.status == "good" and (damage or uncertain_road))
-        )
+        if road_assessment_rejection_reason is None:
+            if not road_forward and (
+                road.status != "unknown" or road.material != "unknown"
+            ):
+                road_assessment_rejection_reason = "wrong_direction"
+            elif road.status == "damaged" and not damage:
+                road_assessment_rejection_reason = "missing_damage_finding"
+            elif road.status == "good" and damage:
+                road_assessment_rejection_reason = "conflicting_damage_finding"
+            elif road.status == "good" and uncertain_road:
+                road_assessment_rejection_reason = "uncertain_road_findings"
+        rejected_road = road_assessment_rejection_reason is not None
         if rejected_road:
             road = RoadAssessment(status="unknown", material="unknown", evidence="")
         payload = UrbanVisualPayload(road=road, findings=findings)
@@ -361,6 +396,7 @@ def parse_urban_visual_payload(
         "rejected_findings_count": rejected,
         "rejected_finding_reasons": dict(rejection_reasons),
         "road_assessment_rejected": rejected_road,
+        "road_assessment_rejection_reason": road_assessment_rejection_reason,
         "image_sha256": hashlib.sha256(image_bytes).hexdigest(),
         "image_width": width,
         "image_height": height,
@@ -380,14 +416,16 @@ def list_urban_visual_analysis(*, connection_factory=get_database_connection) ->
                 SELECT run.run_id FROM analysis_runs run
                 WHERE run.intelligence_type='urban'
                   AND (run.processing_metadata->>'visual_refetch_authorized'='true'
-                       OR run.processing_metadata->>'combined_visual_version'=%s)
+                       OR run.processing_metadata->>'combined_visual_version'=ANY(%s))
                   AND run.processing_metadata->>'observation_set' IS DISTINCT FROM 'old'
                   AND EXISTS (
                       SELECT 1 FROM urban_asset_analysis_jobs job
                       WHERE job.analysis_run_id=run.run_id AND job.status='completed'
                   )
                 ORDER BY run.run_id DESC
-            """, (NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION,))
+            """, ([NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION,
+                   "nova-lite-combined-urban-building-visual-v3",
+                   "nova-lite-combined-urban-building-visual-v2"],))
             run_ids = [row[0] for row in cursor.fetchall()]
             if not run_ids:
                 return {"run_id": None, "views": []}
@@ -416,17 +454,81 @@ def list_urban_visual_analysis(*, connection_factory=get_database_connection) ->
             } for row in cursor.fetchall()]
             by_job = {view["job_id"]: view for view in views}
             cursor.execute("""
-                SELECT observation.observation_id,
-                       observation.metadata->>'analysis_job_id',urban.attributes
+                SELECT observation.run_id, observation.observation_id,
+                       observation.metadata->>'analysis_job_id',urban.attributes,
+                       COALESCE(maintenance.status, 'open'),
+                       COALESCE(maintenance.notes, ''), maintenance.updated_at
                 FROM ai_observations observation
                 JOIN urban_observations urban ON urban.observation_id=observation.observation_id
+                LEFT JOIN urban_visual_maintenance maintenance
+                  ON maintenance.observation_id=observation.observation_id
                 WHERE observation.run_id=ANY(%s) AND observation.object_type='urban_visual_analysis'
                   AND observation.metadata->>'observation_set' IS DISTINCT FROM 'old'
                   AND observation.review_status <> 'human_rejected'
+                  AND urban.attributes->>'feature' <> 'government_building'
                 ORDER BY observation.observation_id
             """, (run_ids,))
-            for observation_id, job_id, attributes in cursor.fetchall():
+            for observation_run_id, observation_id, job_id, attributes, maintenance_status, maintenance_notes, maintenance_updated_at in cursor.fetchall():
                 view = by_job.get(int(job_id))
                 if view is not None:
-                    view["findings"].append({"observation_id": observation_id, **attributes})
+                    view["findings"].append({
+                        "run_id": observation_run_id,
+                        "observation_id": observation_id,
+                        **attributes,
+                        "maintenance_status": maintenance_status,
+                        "maintenance_notes": maintenance_notes,
+                        "maintenance_updated_at": maintenance_updated_at,
+                    })
     return {"run_id": run_id, "views": views}
+
+
+def update_urban_visual_maintenance(
+    run_id: int,
+    observation_id: int,
+    status: str,
+    notes: str,
+    updated_by: str,
+    *,
+    connection_factory=get_database_connection,
+) -> dict:
+    allowed_statuses = {"open", "in_progress", "rectified"}
+    if status not in allowed_statuses:
+        raise ValueError("Unsupported maintenance status")
+    if not isinstance(notes, str) or len(notes) > 1000:
+        raise ValueError("Maintenance notes must be at most 1000 characters")
+    if not isinstance(updated_by, str) or not updated_by.strip():
+        raise ValueError("An authenticated reviewer is required")
+    with connection_factory() as connection:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                """
+                INSERT INTO urban_visual_maintenance (
+                    observation_id, status, notes, updated_by
+                )
+                SELECT observation.observation_id, %s, %s, %s
+                FROM ai_observations observation
+                JOIN urban_observations urban
+                  ON urban.observation_id=observation.observation_id
+                WHERE observation.observation_id=%s
+                  AND observation.run_id=%s
+                  AND observation.object_type='urban_visual_analysis'
+                  AND urban.attributes->>'category'='infrastructure_condition'
+                  AND urban.attributes->>'status' IN ('damaged', 'maintenance_required')
+                ON CONFLICT (observation_id) DO UPDATE
+                SET status=EXCLUDED.status,
+                    notes=EXCLUDED.notes,
+                    updated_by=EXCLUDED.updated_by,
+                    updated_at=NOW()
+                RETURNING observation_id, status, notes, updated_at
+                """,
+                (status, notes.strip(), updated_by.strip(), observation_id, run_id),
+            )
+            row = cursor.fetchone()
+            if row is None:
+                raise ValueError("Maintenance finding not found in this run")
+            return {
+                "observation_id": row[0],
+                "maintenance_status": row[1],
+                "maintenance_notes": row[2],
+                "maintenance_updated_at": row[3],
+            }

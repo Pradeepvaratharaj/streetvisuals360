@@ -49,7 +49,9 @@ import {
   type UrbanAssetType,
   type UrbanGapAsset,
   type UrbanVisualCategory,
+  type UrbanVisualMaintenanceStatus,
   type UrbanVisualResults,
+  updateUrbanVisualMaintenance,
   updateRoadSelection,
   type ClickedStreetViewResult,
   type RoadFeature,
@@ -94,7 +96,11 @@ import {
   filterBuildingObservations,
   scopeBuildingObservationsToStreet,
 } from '../utils/buildingSightings'
-import { urbanVisualMarkers, type UrbanVisualEntry } from '../utils/urbanVisualAnalysis'
+import {
+  urbanVisualMarkers,
+  type UrbanVisualEntry,
+  type UrbanVisualMaintenanceUpdate,
+} from '../utils/urbanVisualAnalysis'
 
 type PlatformWorkspaceProps = {
   onExit: () => void
@@ -261,6 +267,20 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const visualRejectedRoads = urbanVisualResults?.views.filter(
     (view) => view.road_assessment_rejected,
   ).length ?? 0
+  const handleUrbanVisualMaintenanceUpdate = useCallback<UrbanVisualMaintenanceUpdate>(
+    async (entry, status: UrbanVisualMaintenanceStatus, notes) => {
+      const finding = entry.finding
+      if (!finding?.run_id) throw new Error('This observation has no editable analysis run.')
+      await updateUrbanVisualMaintenance(
+        finding.run_id,
+        finding.observation_id,
+        status,
+        notes,
+      )
+      setUrbanVisualResults(await fetchUrbanVisualResults())
+    },
+    [],
+  )
   const [streetRangeDrawing, setStreetRangeDrawing] = useState(false)
   const [streetRangeBusy, setStreetRangeBusy] = useState(false)
   const [streetRangeDomain, setStreetRangeDomain] = useState<StreetRangeDomain | null>(null)
@@ -1749,6 +1769,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
               ? `Results are incomplete: ${visualRejectedCount} invalid or duplicate findings and ${visualRejectedRoads} uncertain road assessments were excluded.`
               : '')}
           onUrbanVisualEvidenceOpen={handleVisualEvidenceOpen}
+          onUrbanVisualMaintenanceUpdate={handleUrbanVisualMaintenanceUpdate}
           streetRangeDrawing={streetRangeDrawing}
           streetRangeBusy={streetRangeBusy}
           onStreetRangeComplete={handleStreetRangeComplete}
