@@ -2,11 +2,13 @@ import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from unittest.mock import MagicMock
 
 from services.imagery_quota_service import (
     ImageryQuotaConflictError,
     ImageryQuotaExhaustedError,
     ImageryQuotaExpiredError,
+    ImageryPhysicalDuplicateError,
     ImageryRetrievalReleaseError,
     build_retrieval_idempotency_key,
     get_quota_status,
@@ -27,6 +29,24 @@ from tests.scheduler_postgis_harness import (
     clear_scheduler_test_data,
     scheduler_test_connection,
 )
+
+
+class FreshPanoramaReservationTests(unittest.TestCase):
+    def test_existing_panorama_is_rejected_before_reservation(self):
+        cursor = MagicMock()
+        cursor.fetchone.side_effect = [(1, None, False), None, (True,)]
+        connection = MagicMock()
+        connection.cursor.return_value.__enter__.return_value = cursor
+        context = MagicMock()
+        context.__enter__.return_value = connection
+
+        with self.assertRaises(ImageryPhysicalDuplicateError):
+            reserve_image_request(
+                "google_street_view_static_api", "auth", "pano", "view",
+                analysis_job_id=1, require_fresh_panorama=True,
+                connection_factory=lambda: context,
+            )
+        self.assertEqual(cursor.execute.call_count, 4)
 
 
 @unittest.skipUnless(

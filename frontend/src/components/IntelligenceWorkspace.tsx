@@ -116,6 +116,8 @@ type VisualKind =
   | 'open-space'
 
 type IntelligenceWorkspaceProps = {
+  accessibilityFindingCount: number | null
+  onRefreshUrbanVisualResults: () => void
   analysisAddress: LocationAddress | null
   analysisPreparation: StreetPreparation | null
   analysisStreet: ResolvedStreet | null
@@ -986,6 +988,8 @@ function SelectedRoadCard({
 }
 
 function UrbanModule({
+  accessibilityFindingCount,
+  onRefreshUrbanVisualResults,
   analysisAddress,
   analysisStreet,
   assetBatch,
@@ -1192,9 +1196,17 @@ function UrbanModule({
               Showing saved tree sightings. Markers without verified asset locations indicate camera locations, not exact tree positions. Sightings may include duplicates and require field review.
             </p>
           ) : isUrbanVisualCategory(selectedAnalysis) ? (
-            <p className="urban-analysis-detail__notice">
-              Street View coverage keeps its normal color. Red sections mark up to five metres near a camera with a possible issue or suggestion, not its measured extent. An asset not visible in an image is not confirmed absent. Unmarked coverage may be unexamined; results require field review.
-            </p>
+            <>
+              {selectedAnalysis === 'accessibility' && accessibilityFindingCount !== null && (
+                <p>{accessibilityFindingCount} saved image-scoped accessibility findings. The same feature may appear in multiple images.</p>
+              )}
+              {selectedAnalysis === 'accessibility' && (
+                <button type="button" onClick={onRefreshUrbanVisualResults}>Refresh accessibility results</button>
+              )}
+              <p className="urban-analysis-detail__notice">
+                Street View coverage keeps its normal color. Red sections mark up to five metres near a camera with a possible issue or suggestion, not its measured extent. In Accessibility, green sections show visible features, not confirmed accessibility or compliance. An asset not visible in an image is not confirmed absent. Unmarked coverage may be unexamined; results require field review.
+              </p>
+            </>
           ) : (
             <p className="urban-analysis-detail__notice">
               This capability describes visible evidence only. It does not confirm asset condition, absence, ownership, or a municipal record mismatch without officer review.
@@ -1816,6 +1828,8 @@ function SatelliteModule({
 }
 
 function IntelligenceWorkspace({
+  accessibilityFindingCount,
+  onRefreshUrbanVisualResults,
   analysisAddress,
   analysisPreparation,
   analysisStreet,
@@ -2080,6 +2094,8 @@ function IntelligenceWorkspace({
         )}
         {primaryModule === 'urban' ? (
           <UrbanModule
+            accessibilityFindingCount={accessibilityFindingCount}
+            onRefreshUrbanVisualResults={onRefreshUrbanVisualResults}
             analysisAddress={analysisAddress}
             analysisStreet={analysisStreet}
             assetBatch={assetBatch}

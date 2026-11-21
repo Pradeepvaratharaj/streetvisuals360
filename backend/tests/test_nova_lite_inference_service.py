@@ -216,6 +216,18 @@ class NovaLiteInferenceTests(unittest.TestCase):
         self.assertEqual(side["visual"]["analysis"]["findings"], [])
         self.assertEqual(side["visual"]["rejected_finding_reasons"], {"wrong_direction": 1})
 
+    def test_combined_visual_prioritizes_pedestrian_evidence_without_changing_legacy_prompt(self):
+        service, client = self.service(combined_visual_response())
+        service.analyze_combined_image(image_bytes(), "image/jpeg", road_forward=True)
+        current = client.converse.call_args.kwargs["system"][0]["text"]
+        self.assertIn("Examine visible pedestrian space in every image", current)
+        self.assertIn("Do not infer accessibility, compliance", current)
+        service.analyze_combined_image(
+            image_bytes(), "image/jpeg", road_forward=True, accessibility_priority=False,
+        )
+        previous = client.converse.call_args.kwargs["system"][0]["text"]
+        self.assertNotIn("Examine visible pedestrian space in every image", previous)
+
     def test_combined_visual_accepts_infrastructure_maintenance_findings(self):
         response_data = combined_visual_response(findings=[{
             "category": "infrastructure_condition",

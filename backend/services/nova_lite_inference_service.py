@@ -26,7 +26,8 @@ NOVA_LITE_BUILDING_CONFIG_VERSION = "nova-lite-building-intelligence-v5"
 NOVA_LITE_BUILDING_MAX_OUTPUT_TOKENS = 3000
 NOVA_LITE_COMBINED_CONFIG_VERSION = "nova-lite-combined-urban-building-v2"
 NOVA_LITE_COMBINED_MAX_OUTPUT_TOKENS = 4000
-NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION = "nova-lite-combined-urban-building-visual-v4"
+NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION = "nova-lite-combined-urban-building-visual-v5"
+NOVA_LITE_COMBINED_VISUAL_PREVIOUS_VERSION = "nova-lite-combined-urban-building-visual-v4"
 NOVA_LITE_COMBINED_VISUAL_MAX_OUTPUT_TOKENS = 4000
 NOVA_LITE_URBAN_CLASSES = {
     **EXPECTED_CLASSES,
@@ -997,7 +998,7 @@ class NovaLiteInferenceService:
     def analyze_combined_image(
         self, image_bytes: bytes, content_type: str,
         confidence_threshold: float = 0.25,
-        *, road_forward: bool | None = None,
+        *, road_forward: bool | None = None, accessibility_priority: bool = True,
     ) -> dict[str, dict[str, Any]]:
         if road_forward is not None and not isinstance(road_forward, bool):
             raise ValueError("road_forward must be a boolean")
@@ -1007,6 +1008,15 @@ class NovaLiteInferenceService:
         if include_visual:
             from services.urban_visual_analysis_service import _INSTRUCTIONS
             instructions += " " + _INSTRUCTIONS
+            if accessibility_priority:
+                instructions += (
+                    " Examine visible pedestrian space in every image, including side views. "
+                    "Report each distinct clearly visible footpath and pedestrian crossing "
+                    "as an accessibility finding, even when it appears intact. In each "
+                    "footpath description mention any clearly visible curb ramp or "
+                    "obstruction. Do not infer accessibility, compliance, or missing "
+                    "features from obscured or out-of-frame areas."
+                )
             request_text += (
                 " This is the designated forward road view; assess the road."
                 if road_forward else

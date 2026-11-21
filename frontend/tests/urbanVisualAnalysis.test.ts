@@ -79,9 +79,18 @@ test('accessibility suggestions and selected image-scoped gaps highlight coverag
   assert.equal(accessibility.length, 1)
   assert.equal(accessibility[0].marker.entries[0].finding?.status, 'suggestion')
   const present = { ...suggestion, status: 'visible' as const, recommendation: '' }
-  assert.equal(urbanVisualRoadSegments(
+  const presentSegments = urbanVisualRoadSegments(
     urbanVisualMarkers([view({ findings: [present] })], 'accessibility', 'street_light'), coverage,
-  ).length, 0)
+  )
+  assert.equal(presentSegments.length, 1)
+  assert.equal(presentSegments[0].marker.color, 'green')
+  assert.equal(presentSegments[0].marker.entries[0].finding?.status, 'visible')
+  const overlapping = urbanVisualRoadSegments(
+    urbanVisualMarkers([
+      viewWithSuggestion, view({ panorama_id: 'pano2', findings: [present] }),
+    ], 'accessibility', 'street_light'), coverage,
+  )
+  assert.deepEqual(overlapping.map((segment) => segment.marker.color), ['green', 'red'])
   const gap = {
     ...suggestion, category: 'infrastructure_gap' as const, feature: 'street_light',
     status: 'not_visible' as const, description: 'Not visible in this image',

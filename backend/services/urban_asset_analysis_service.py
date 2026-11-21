@@ -34,6 +34,7 @@ from services.nova_lite_inference_service import (
     NOVA_LITE_BUILDING_MODEL_NAME,
     NOVA_LITE_COMBINED_CONFIG_VERSION,
     NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION,
+    NOVA_LITE_COMBINED_VISUAL_PREVIOUS_VERSION,
     NOVA_LITE_MODEL_NAME,
     NOVA_LITE_PROVIDER,
     NOVA_LITE_URBAN_CLASSES,
@@ -67,6 +68,14 @@ class AnalysisJobValidationError(AnalysisJobError):
 
 def _json(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _combined_visual_version(config_version: str) -> str | None:
+    for version in (NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION,
+                    NOVA_LITE_COMBINED_VISUAL_PREVIOUS_VERSION):
+        if config_version.endswith(":" + version):
+            return version
+    return None
 
 
 def _row_dict(cursor, row: tuple | None) -> dict | None:
@@ -901,9 +910,8 @@ def _validate_combined_job_before_fetch(
     if row is None:
         raise AnalysisJobLeaseLost("Combined analysis job or lease is unavailable")
     urban_metadata, source_metadata, building_metadata = row
-    combined_visual = claim.inference_config_version.endswith(
-        ":" + NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION
-    )
+    visual_version = _combined_visual_version(claim.inference_config_version)
+    combined_visual = visual_version is not None
     if (
         urban_metadata.get("paired_building_run_id") != paired_building_run_id
         or source_metadata.get("paired_building_run_id") != paired_building_run_id
@@ -913,8 +921,8 @@ def _validate_combined_job_before_fetch(
         or (urban_metadata.get("combined_visual_version") is not None) != combined_visual
         or (building_metadata.get("combined_visual_version") is not None) != combined_visual
         or (combined_visual and (
-            urban_metadata.get("combined_visual_version") != NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION
-            or building_metadata.get("combined_visual_version") != NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION
+            urban_metadata.get("combined_visual_version") != visual_version
+            or building_metadata.get("combined_visual_version") != visual_version
             or claim.job_id not in urban_metadata.get("area_job_ids", [])
             or claim.job_id not in building_metadata.get("area_job_ids", [])
             or not isinstance(claim.source_metadata.get("road_forward"), bool)
@@ -987,9 +995,8 @@ def ingest_completed_analysis_job(
     image_info = results[0]["image"]
     if any(result["image"].get("sha256") != image_info["sha256"] for result in results):
         raise AnalysisJobValidationError("Inference models did not analyze the same image")
-    combined_visual = claim.inference_config_version.endswith(
-        ":" + NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION
-    )
+    visual_version = _combined_visual_version(claim.inference_config_version)
+    combined_visual = visual_version is not None
     if combined_visual != (visual_result is not None) or (combined_visual and paired_building_run_id is None):
         raise AnalysisJobValidationError("Combined visual analysis is missing or unexpected")
     visual_payload = None
@@ -1046,7 +1053,7 @@ def ingest_completed_analysis_job(
                     or source_metadata.get("paired_building_run_id") != paired_building_run_id
                     or (run_metadata.get("combined_visual_version") is not None) != combined_visual
                     or (combined_visual and (
-                        run_metadata.get("combined_visual_version") != NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION
+                        run_metadata.get("combined_visual_version") != visual_version
                         or source_metadata.get("road_forward") is not visual_result["road_forward"]
                         or claim.job_id not in run_metadata.get("area_job_ids", [])
                         or not isinstance(run_metadata.get("road_forward_job_ids"), list)
@@ -1073,7 +1080,7 @@ def ingest_completed_analysis_job(
                     or run_metadata.get("authorization_reference") != claim.source_authorization_reference
                     or (paired_run[0].get("combined_visual_version") is not None) != combined_visual
                     or (combined_visual and (
-                        paired_run[0].get("combined_visual_version") != NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION
+                        paired_run[0].get("combined_visual_version") != visual_version
                         or paired_run[0].get("road_forward_job_ids") != run_metadata.get("road_forward_job_ids")
                         or claim.job_id not in paired_run[0].get("area_job_ids", [])
                     ))
@@ -1540,9 +1547,8 @@ class UrbanAssetBatchWorker:
         configuration_version = claim.source_metadata.get(
             "view_configuration_version"
         )
-        combined_visual = claim.inference_config_version.endswith(
-            ":" + NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION
-        )
+        visual_version = _combined_visual_version(claim.inference_config_version)
+        combined_visual = visual_version is not None
         combined = combined_visual or claim.inference_config_version.endswith(
             ":" + NOVA_LITE_COMBINED_CONFIG_VERSION
         )
@@ -1568,6 +1574,7 @@ class UrbanAssetBatchWorker:
             ),
             authorization_reference=claim.source_authorization_reference,
             require_fresh_physical_view=combined,
+            require_fresh_panorama=claim.source_metadata.get("require_fresh_panorama") is True,
         )
         try:
             if visual_analysis:
@@ -1598,6 +1605,9 @@ class UrbanAssetBatchWorker:
             if combined_visual:
                 combined_nova_service = self.visual_nova_service_factory()
                 combined_nova_service.validate_configuration()
+            if claim.intelligence_type == "building":
+                building_nova_service = self.nova_lite_service_factory()
+                building_nova_service.validate_configuration()
             image = self.imagery_adapter.fetch(
                 request,
                 timeout_seconds=self.imagery_timeout_seconds,
@@ -1619,7 +1629,7 @@ class UrbanAssetBatchWorker:
             additional_inference_results = []
             combined_visual_result = None
             if claim.intelligence_type == "building":
-                inference = self.nova_lite_service_factory().analyze_building_image(
+                inference = building_nova_service.analyze_building_image(
                     image.pixels,
                     image.content_type,
                     claim.confidence_threshold,
@@ -1637,6 +1647,8 @@ class UrbanAssetBatchWorker:
                 )
                 if combined:
                     kwargs = {"road_forward": claim.source_metadata["road_forward"]} if combined_visual else {}
+                    if visual_version == NOVA_LITE_COMBINED_VISUAL_PREVIOUS_VERSION:
+                        kwargs["accessibility_priority"] = False
                     combined_results = nova_service.analyze_combined_image(
                         image.pixels, image.content_type, claim.confidence_threshold, **kwargs,
                     )
@@ -1711,12 +1723,12 @@ class UrbanAssetBatchWorker:
                 reason = "imagery_temporary_failure"
             elif isinstance(error, AnalysisJobValidationError):
                 reason = "analysis_validation_failure"
-            elif (combined or visual_analysis) and isinstance(error, InferenceConfigurationError):
+            elif isinstance(error, InferenceConfigurationError):
                 reason = "inference_configuration_failure"
             elif isinstance(error, UrbanAssetInferenceError):
                 reason = (
                     "inference_service_failure"
-                    if (combined or visual_analysis) and diagnostic.get("provider_error_code") in {
+                    if diagnostic.get("provider_error_code") in {
                         "AccessDeniedException", "ThrottlingException",
                         "ServiceUnavailableException", "ResourceNotFoundException",
                         "ValidationException",

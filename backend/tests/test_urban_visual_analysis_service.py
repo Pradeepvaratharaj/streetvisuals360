@@ -73,6 +73,10 @@ class UrbanVisualAnalysisTests(unittest.TestCase):
         self.assertEqual(result["views"][0]["findings"][0]["run_id"], 7)
         self.assertEqual(result["views"][0]["findings"][0]["maintenance_status"], "in_progress")
         self.assertIn("job.road_id", cursor.execute.call_args_list[1].args[0])
+        self.assertIn(
+            "nova-lite-combined-urban-building-visual-v4",
+            cursor.execute.call_args_list[0].args[1][0],
+        )
 
     def test_maintenance_update_is_scoped_to_a_saved_condition_finding(self):
         cursor = Mock()

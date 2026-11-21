@@ -86,11 +86,14 @@ export function urbanVisualRoadSegments(
   const segments: UrbanVisualRoadSegment[] = []
   const visibleMarkers = markers.filter((marker) => (
     marker.color === 'red'
+    || marker.entries.some(({ finding }) => (
+      finding?.category === 'accessibility' && finding.status === 'visible'
+    ))
     || marker.entries.length > 0 && marker.entries.every(
       ({ finding }) => finding?.category === 'infrastructure_condition'
         && finding.maintenance_status === 'rectified',
     )
-  ))
+  )).sort((a, b) => Number(a.color === 'red') - Number(b.color === 'red'))
   for (const marker of visibleMarkers) {
     const roadIds = new Set(marker.entries.map(({ view }) => view.road_id).filter((id) => id !== null))
     const latScale = 110540

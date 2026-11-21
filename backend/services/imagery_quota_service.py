@@ -301,6 +301,7 @@ def reserve_image_request(
     *,
     analysis_job_id: int | None = None,
     require_fresh_physical_view: bool = False,
+    require_fresh_panorama: bool = False,
     connection_factory: ConnectionFactory = get_database_connection,
 ) -> tuple[ImageryRetrieval, bool]:
     """Atomically reserve one slot, returning duplicates without consuming another."""
@@ -310,7 +311,7 @@ def reserve_image_request(
     view = _required(view_identifier, "view_identifier")
     if analysis_job_id is not None and analysis_job_id <= 0:
         raise ValueError("analysis_job_id must be greater than zero")
-    if require_fresh_physical_view and analysis_job_id is None:
+    if (require_fresh_physical_view or require_fresh_panorama) and analysis_job_id is None:
         raise ValueError("A fresh physical view requires an analysis job")
     key = build_retrieval_idempotency_key(provider, reference, source_identifier, view)
 
@@ -351,6 +352,28 @@ def reserve_image_request(
                 return _retrieval_from_row(existing), False
             if is_expired:
                 raise ImageryQuotaExpiredError("Imagery authorization has expired")
+
+            if require_fresh_panorama:
+                cursor.execute(
+                    """
+                    SELECT EXISTS (
+                        SELECT 1 FROM imagery_retrieval_ledger ledger
+                        JOIN imagery_authorization_quotas quota USING (quota_id)
+                        WHERE quota.source_provider=%s
+                          AND ledger.source_image_identifier=%s
+                    ) OR EXISTS (
+                        SELECT 1 FROM urban_asset_analysis_jobs prior
+                        WHERE prior.source_provider=%s
+                          AND prior.source_image_identifier=%s
+                          AND prior.job_id<>%s AND prior.status='completed'
+                    )
+                    """,
+                    (provider, source_identifier, provider, source_identifier, analysis_job_id),
+                )
+                if cursor.fetchone()[0]:
+                    raise ImageryPhysicalDuplicateError(
+                        "Panorama was already requested or observed"
+                    )
 
             if require_fresh_physical_view:
                 cursor.execute(

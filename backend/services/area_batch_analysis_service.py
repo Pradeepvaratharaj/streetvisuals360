@@ -387,6 +387,7 @@ def schedule_urban_visual_refetch(
 def plan_combined_area_batch(
     authorization, model, image_count, *,
     view_mode="cardinal",
+    refreshed_skipped_views: dict[str, tuple[float, int]] | None = None,
     connection_factory=get_database_connection,
     scope_validator=validate_imagery_authorization_scope,
     persist_quota_increase=False,
@@ -400,11 +401,30 @@ def plan_combined_area_batch(
         )
     if view_mode not in ("cardinal", "alternate"):
         raise ValueError("Unsupported combined view mode")
+    if refreshed_skipped_views is not None and (
+        view_mode != "cardinal"
+        or len(refreshed_skipped_views) != image_count
+        or any(
+            not isinstance(panorama, str) or not panorama.strip()
+            or not isinstance(view, tuple) or len(view) != 2
+            or isinstance(view[0], bool) or view[0] not in HEADINGS
+            or isinstance(view[1], bool) or not isinstance(view[1], int) or view[1] <= 0
+            for panorama, view in refreshed_skipped_views.items()
+        )
+        or len({view[1] for view in refreshed_skipped_views.values()}) != image_count
+    ):
+        raise ValueError("Refreshed skipped views must have one distinct source per panorama")
     base = plan_area_batch(
         authorization, model, connection_factory=connection_factory,
         scope_validator=scope_validator,
     )
     payloads = base['_payloads']
+    if refreshed_skipped_views is not None:
+        payloads = [
+            payload for payload in payloads
+            if payload.source_image_identifier in refreshed_skipped_views
+            and payload.heading == refreshed_skipped_views[payload.source_image_identifier][0]
+        ]
     if view_mode == "alternate":
         groups = [payloads[index:index + len(HEADINGS)]
                   for index in range(0, len(payloads), len(HEADINGS))]
@@ -445,6 +465,43 @@ def plan_combined_area_batch(
                   AND ledger.retrieval_status <> 'released' AND job.job_id IS NULL
             """, (GOOGLE_STATIC_PROVIDER, panoramas))
             unknown_panoramas = {row[0] for row in cursor.fetchall()}
+            recorded_panoramas = set()
+            if refreshed_skipped_views is not None:
+                cursor.execute("""
+                    SELECT DISTINCT ledger.source_image_identifier
+                    FROM imagery_retrieval_ledger ledger
+                    JOIN imagery_authorization_quotas quota USING (quota_id)
+                    WHERE quota.source_provider=%s
+                      AND ledger.source_image_identifier=ANY(%s)
+                """, (GOOGLE_STATIC_PROVIDER, panoramas))
+                recorded_panoramas = {row[0] for row in cursor.fetchall()}
+                for payload in payloads:
+                    source_job_id = refreshed_skipped_views[payload.source_image_identifier][1]
+                    cursor.execute("""
+                        SELECT source_image_identifier,heading,road_id,
+                               ST_DWithin(camera_geometry::geography,
+                                   ST_SetSRID(ST_MakePoint(%s,%s),4326)::geography,10)
+                        FROM urban_asset_analysis_jobs
+                        WHERE job_id=%s AND status='skipped'
+                          AND skip_reason='imagery_unavailable'
+                          AND source_authorization_reference=%s
+                          AND source_provider=%s
+                          AND NOT EXISTS (
+                              SELECT 1 FROM urban_asset_analysis_jobs retry
+                              WHERE retry.source_metadata->>'retry_of_job_id'=%s
+                          )
+                    """, (
+                        payload.camera_location.longitude, payload.camera_location.latitude,
+                        source_job_id, authorization.reference, GOOGLE_STATIC_PROVIDER,
+                        str(source_job_id),
+                    ))
+                    source = cursor.fetchone()
+                    if (
+                        not source or source[0] == payload.source_image_identifier
+                        or source[1] != payload.heading or source[2] != payload.road_id
+                        or not source[3]
+                    ):
+                        raise AreaBatchError("Refreshed view no longer matches its skipped source")
             remaining = _remaining_quota(
                 cursor, authorization, image_count,
                 persist_increase=persist_quota_increase,
@@ -454,15 +511,23 @@ def plan_combined_area_batch(
         for pano, heading, pitch, fov, width, height in existing_views
         if width is None or height is None or (width == '640' and height == '640')
     }
+    known_panoramas = {row[0] for row in existing_views} | recorded_panoramas
     fresh = [
         payload for payload in payloads
         if payload.source_image_identifier not in unknown_panoramas
+        and (refreshed_skipped_views is None
+             or payload.source_image_identifier not in known_panoramas)
         and (payload.source_image_identifier, payload.heading, payload.pitch, payload.field_of_view)
             not in blocked
     ]
     selected = [
         payload.model_copy(update={
             'inference_config_version': f'{CONFIG_VERSION}:{NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION}',
+            **({'source_metadata': {
+                **payload.source_metadata,
+                'require_fresh_panorama': True,
+                'refreshed_from_skipped_job_id': refreshed_skipped_views[payload.source_image_identifier][1],
+            }} if refreshed_skipped_views is not None else {}),
         })
         for payload in fresh[:image_count]
     ]
@@ -516,6 +581,11 @@ def plan_combined_area_batch(
         'requested_count': image_count,
         'view_mode': view_mode,
     }
+    if refreshed_skipped_views is not None:
+        identity['refreshed_skipped_views'] = sorted(
+            (panorama, heading, job_id)
+            for panorama, (heading, job_id) in refreshed_skipped_views.items()
+        )
     return {
         'plan_id': hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest(),
         'requested_image_count': image_count,
@@ -534,6 +604,7 @@ def plan_combined_area_batch(
 def schedule_combined_area_batch(
     authorization, model, owner, expected_plan_id, image_count, *,
     view_mode="cardinal",
+    refreshed_skipped_views: dict[str, tuple[float, int]] | None = None,
     connection_factory=get_database_connection,
     scope_validator=validate_imagery_authorization_scope,
 ):
@@ -552,6 +623,7 @@ def schedule_combined_area_batch(
             plan = plan_combined_area_batch(
                 authorization, model, image_count,
                 view_mode=view_mode,
+                refreshed_skipped_views=refreshed_skipped_views,
                 connection_factory=shared_connection, scope_validator=scope_validator,
                 persist_quota_increase=True,
             )
@@ -866,12 +938,25 @@ def plan_building_failed_refetch(
     count,
     authorization,
     *,
+    retry_failed_attempts=False,
+    source_area_run_id=None,
+    snapshot_run_id=None,
     connection_factory=get_database_connection,
     scope_validator=validate_imagery_authorization_scope,
     persist_quota_increase=False,
 ):
     if not 1 <= count <= 50:
         raise ValueError('Building image refetch count must be between 1 and 50')
+    if (source_area_run_id is None) != (snapshot_run_id is None):
+        raise ValueError('Source area and snapshot run must be specified together')
+    snapshot = snapshot_run_id is not None
+    if snapshot and (
+        isinstance(source_area_run_id, bool) or not isinstance(source_area_run_id, int)
+        or source_area_run_id <= 0 or isinstance(snapshot_run_id, bool)
+        or not isinstance(snapshot_run_id, int) or snapshot_run_id < source_area_run_id
+        or retry_failed_attempts
+    ):
+        raise ValueError('Invalid failed-image snapshot selection')
     validate_imagery_authorization(
         authorization,
         expected_provider=GOOGLE_STATIC_PROVIDER,
@@ -879,16 +964,63 @@ def plan_building_failed_refetch(
     )
     with connection_factory() as connection:
         with connection.cursor() as cursor:
-            cursor.execute("""
-                WITH latest_area AS (
+            lineage_cte = """
+                , lineage(root_job_id, job_id) AS (
+                    SELECT root.job_id, root.job_id
+                    FROM latest_area
+                    JOIN LATERAL jsonb_array_elements_text(latest_area.job_ids)
+                        AS member(job_id) ON TRUE
+                    JOIN urban_asset_analysis_jobs root ON root.job_id=member.job_id::bigint
+                    WHERE root.status='failed' AND root.failure_reason='inference_failure'
+                    UNION
+                    SELECT lineage.root_job_id, retry.job_id
+                    FROM lineage JOIN urban_asset_analysis_jobs retry
+                        ON retry.source_metadata->>'retry_of_job_id'=lineage.job_id::text
+                    WHERE retry.analysis_run_id <= %s
+                )
+            """ if snapshot else ""
+            source_join = """
+                    JOIN lineage ON TRUE
+                    JOIN urban_asset_analysis_jobs job ON job.job_id=lineage.job_id
+            """ if snapshot else """
+                    JOIN LATERAL jsonb_array_elements_text(latest_area.job_ids)
+                        AS member(job_id) ON TRUE
+                    JOIN urban_asset_analysis_jobs job
+                        ON (
+                            (NOT %s AND job.job_id=member.job_id::bigint)
+                            OR (%s AND job.source_metadata->>'retry_of_job_id'=member.job_id)
+                        )
+            """
+            snapshot_guard = """
+                      AND NOT EXISTS (
+                          SELECT 1 FROM lineage sibling
+                          JOIN urban_asset_analysis_jobs completed
+                              ON completed.job_id=sibling.job_id
+                          WHERE sibling.root_job_id=lineage.root_job_id
+                            AND completed.status='completed'
+                      )
+            """ if snapshot else ""
+            parameters = [source_area_run_id, source_area_run_id]
+            if snapshot:
+                parameters.append(snapshot_run_id)
+            parameters.append(snapshot or retry_failed_attempts)
+            if not snapshot:
+                parameters.extend([retry_failed_attempts, retry_failed_attempts])
+            parameters.extend([
+                snapshot, retry_failed_attempts, snapshot or retry_failed_attempts,
+                snapshot, authorization.reference, snapshot or retry_failed_attempts,
+            ])
+            cursor.execute(f"""
+                WITH RECURSIVE latest_area AS (
                     SELECT processing_metadata->'area_job_ids' AS job_ids
                     FROM analysis_runs
                     WHERE intelligence_type='building'
                       AND target_type='study_area'
-                      AND target_reference LIKE 'building-area:%'
+                      AND target_reference LIKE 'building-area:%%'
+                      AND (%s::bigint IS NULL OR run_id=%s)
                     ORDER BY run_id DESC
                     LIMIT 1
-                ), ranked AS (
+                ){lineage_cte}, ranked AS (
                     SELECT job.job_id AS source_job_id,
                            job.model_id, job.checkpoint_sample_id,
                            job.source_provider, job.source_image_identifier,
@@ -906,21 +1038,44 @@ def plan_building_failed_refetch(
                            ROW_NUMBER() OVER (
                                PARTITION BY job.source_image_identifier
                                ORDER BY
-                                   CASE job.result_metadata->'failure_diagnostic'->>'category'
-                                       WHEN 'bedrock_request_failed' THEN 0 ELSE 1
+                                   CASE
+                                       WHEN %s THEN 0
+                                       WHEN job.result_metadata->'failure_diagnostic'->>'category'
+                                           = 'bedrock_request_failed' THEN 0
+                                       ELSE 1
                                    END,
                                    job.job_id
                            ) AS panorama_rank
                     FROM latest_area
-                    JOIN LATERAL jsonb_array_elements_text(latest_area.job_ids)
-                        AS member(job_id) ON TRUE
-                    JOIN urban_asset_analysis_jobs job
-                        ON job.job_id=member.job_id::bigint
+                    {source_join}
                     WHERE job.status='failed'
                       AND job.failure_reason='inference_failure'
-                      AND job.result_metadata->'failure_diagnostic'->>'category'
-                          IN ('bedrock_request_failed', 'inference_error')
-                      AND NOT (job.source_metadata ? 'retry_of_job_id')
+                      {snapshot_guard}
+                      AND (
+                          (NOT %s AND NOT %s AND job.result_metadata->'failure_diagnostic'->>'category'
+                              IN ('bedrock_request_failed', 'inference_error')
+                              AND NOT (job.source_metadata ? 'retry_of_job_id'))
+                          OR (%s AND (%s OR job.result_metadata->'failure_diagnostic'->>'category'
+                              IN ('bedrock_request_failed', 'inference_error',
+                                  'invalid_bounding_box', 'empty_bounding_box'))
+                              AND job.source_authorization_reference=%s
+                              AND EXISTS (
+                                  SELECT 1 FROM imagery_retrieval_ledger ledger
+                                  WHERE ledger.analysis_job_id=job.job_id
+                                    AND ledger.retrieval_status='consumed'
+                              )
+                              AND NOT EXISTS (
+                                  SELECT 1 FROM imagery_retrieval_ledger ledger
+                                  LEFT JOIN urban_asset_analysis_jobs prior
+                                      ON prior.job_id=ledger.analysis_job_id
+                                  WHERE ledger.source_image_identifier=job.source_image_identifier
+                                    AND ledger.retrieval_status IN ('reserved', 'uncertain')
+                                    AND (prior.job_id IS NULL OR (
+                                        prior.heading=job.heading AND prior.pitch=job.pitch
+                                        AND prior.field_of_view=job.field_of_view
+                                    ))
+                              ))
+                      )
                       AND NOT EXISTS (
                           SELECT 1
                           FROM urban_asset_analysis_jobs retry
@@ -929,10 +1084,12 @@ def plan_building_failed_refetch(
                 )
                 SELECT * FROM ranked
                 WHERE panorama_rank=1
-                ORDER BY CASE failure_category
-                    WHEN 'bedrock_request_failed' THEN 0 ELSE 1 END,
+                ORDER BY CASE
+                    WHEN %s THEN 0
+                    WHEN failure_category='bedrock_request_failed' THEN 0
+                    ELSE 1 END,
                     source_job_id
-            """)
+            """, parameters)
             candidates = _rows(cursor)
             selected = []
             for candidate in candidates:
@@ -968,7 +1125,13 @@ def plan_building_failed_refetch(
         'new_image_requests': count,
         'selected_failed_images': count,
         'distinct_panoramas': count,
-        'selection_policy': 'one_transient_failure_per_panorama',
+        **({'source_area_run_id': source_area_run_id, 'snapshot_run_id': snapshot_run_id}
+           if snapshot else {}),
+        'selection_policy': (
+            'one_failed_snapshot_view_per_panorama' if snapshot
+            else 'one_failed_retry_per_panorama' if retry_failed_attempts
+            else 'one_transient_failure_per_panorama'
+        ),
         'remaining_quota': remaining,
         'can_schedule': count <= remaining,
         '_candidates': selected,
@@ -982,6 +1145,9 @@ def schedule_building_failed_refetch(
     expected_plan_id,
     approved_image_budget,
     *,
+    retry_failed_attempts=False,
+    source_area_run_id=None,
+    snapshot_run_id=None,
     connection_factory=get_database_connection,
     scope_validator=validate_imagery_authorization_scope,
 ):
@@ -1000,6 +1166,9 @@ def schedule_building_failed_refetch(
             plan = plan_building_failed_refetch(
                 approved_image_budget,
                 authorization,
+                retry_failed_attempts=retry_failed_attempts,
+                source_area_run_id=source_area_run_id,
+                snapshot_run_id=snapshot_run_id,
                 connection_factory=shared_connection,
                 scope_validator=scope_validator,
                 persist_quota_increase=True,
@@ -1045,7 +1214,9 @@ def schedule_building_failed_refetch(
                 RETURNING run_id
             """, (
                 reference,
-                'Explicit retry of 50 transient Building Intelligence failures',
+                ('Explicit retry of failed Building Intelligence views'
+                 if retry_failed_attempts or snapshot_run_id is not None else
+                 'Explicit retry of transient Building Intelligence failures'),
                 json.dumps(metadata),
             ))
             run_id = cursor.fetchone()[0]
@@ -1071,7 +1242,10 @@ def schedule_building_failed_refetch(
                 source_metadata = {
                     **candidate['source_metadata'],
                     'retry_of_job_id': candidate['source_job_id'],
-                    'retry_reason': 'explicit_transient_inference_failure_refetch',
+                    'retry_reason': (
+                        'explicit_failed_retry_refetch' if retry_failed_attempts or snapshot_run_id is not None
+                        else 'explicit_transient_inference_failure_refetch'
+                    ),
                     'original_view_identifier': candidate['original_view_identifier'],
                 }
                 job, created = create_or_get_analysis_job(
@@ -1407,6 +1581,9 @@ def execute_area_batch(run_id, *, intelligence_type="urban", concurrency=None,
                             return
                         stop_reasons = {
                             'imagery_authorization_rejected',
+                            'imagery_temporary_failure',
+                            'inference_configuration_failure',
+                            'inference_service_failure',
                             'worker_unexpected_failure',
                         }
                         if not continue_on_inference_failure:

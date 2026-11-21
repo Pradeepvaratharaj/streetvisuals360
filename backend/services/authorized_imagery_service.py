@@ -359,6 +359,7 @@ class GoogleStreetViewStaticApiAdapter(AuthorizedImageryAdapter):
                 request.view_identifier,
                 analysis_job_id=request.job_id,
                 require_fresh_physical_view=request.require_fresh_physical_view,
+                require_fresh_panorama=request.require_fresh_panorama,
                 connection_factory=self.quota_connection_factory,
             )
         except ImageryPhysicalDuplicateError as error:

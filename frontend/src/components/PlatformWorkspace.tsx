@@ -222,6 +222,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [urbanGapAsset, setUrbanGapAsset] = useState<UrbanGapAsset>('street_light')
   const [urbanVisualResults, setUrbanVisualResults] = useState<UrbanVisualResults | null>(null)
   const [urbanVisualError, setUrbanVisualError] = useState('')
+  const [urbanVisualRefreshRevision, setUrbanVisualRefreshRevision] = useState(0)
   const [assetBatch, setAssetBatch] = useState<UrbanAssetBatchProgress | null>(null)
   const [assetBatchState, setAssetBatchState] = useState<AssetBatchLoadState>('not_analyzed')
   const [assetBatchError, setAssetBatchError] = useState('')
@@ -257,7 +258,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
         }
       })
     return () => controller.abort()
-  }, [activeIntelligenceModule, urbanVisualCategory])
+  }, [activeIntelligenceModule, urbanVisualCategory, urbanVisualRefreshRevision])
   const visualMarkers = useMemo(() => urbanVisualMarkers(
     urbanVisualResults?.views ?? [], urbanVisualCategory, urbanGapAsset,
   ), [urbanVisualResults, urbanVisualCategory, urbanGapAsset])
@@ -1907,6 +1908,11 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
         />
 
         <IntelligenceWorkspace
+          accessibilityFindingCount={urbanVisualResults === null ? null : urbanVisualResults.views.reduce(
+            (total, view) => total + view.findings.filter((finding) => finding.category === 'accessibility').length,
+            0,
+          )}
+          onRefreshUrbanVisualResults={() => setUrbanVisualRefreshRevision((revision) => revision + 1)}
           analysisAddress={analysisAddress}
           analysisPreparation={analysisPreparation}
           analysisStreet={resolvedStreet}

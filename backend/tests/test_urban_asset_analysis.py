@@ -36,7 +36,10 @@ from services.urban_asset_analysis_service import (
     _validate_inference_result,
 )
 from services.urban_asset_inference_service import UrbanAssetInferenceError
-from services.nova_lite_inference_service import NOVA_LITE_COMBINED_CONFIG_VERSION
+from services.nova_lite_inference_service import (
+    NOVA_LITE_COMBINED_CONFIG_VERSION, NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION,
+    NOVA_LITE_COMBINED_VISUAL_PREVIOUS_VERSION,
+)
 
 
 MODEL_SHA = "35344c03e2598c5b6c10e4378931929c9db702bc7aa415e3f63f663f2bbc0b90"
@@ -690,10 +693,78 @@ class UrbanAssetTransactionalIngestionTests(unittest.TestCase):
 
 
 class UrbanAssetBatchWorkerTests(unittest.TestCase):
+    def test_visual_preflight_accepts_matching_version_and_rejects_mismatch(self):
+        from services.urban_asset_analysis_service import _validate_combined_job_before_fetch
+
+        for version in (NOVA_LITE_COMBINED_VISUAL_PREVIOUS_VERSION,
+                        NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION):
+            with self.subTest(version=version):
+                claim = job_claim(
+                    inference_config_version=f"gsv-static-views-v1:{version}",
+                    source_metadata={"paired_building_run_id": 30, "road_forward": True},
+                )
+                urban = {
+                    "paired_building_run_id": 30, "authorization_reference": claim.source_authorization_reference,
+                    "combined_visual_version": version, "area_job_ids": [claim.job_id],
+                    "road_forward_job_ids": [claim.job_id],
+                }
+                building = {
+                    "paired_urban_run_id": claim.analysis_run_id,
+                    "authorization_reference": claim.source_authorization_reference,
+                    "combined_visual_version": version, "area_job_ids": [claim.job_id],
+                    "road_forward_job_ids": [claim.job_id],
+                }
+                cursor = Mock()
+                cursor.fetchone.return_value = (urban, claim.source_metadata, building)
+                connection = Mock()
+                connection.cursor.return_value.__enter__ = Mock(return_value=cursor)
+                connection.cursor.return_value.__exit__ = Mock(return_value=False)
+                context = Mock()
+                context.__enter__ = Mock(return_value=connection)
+                context.__exit__ = Mock(return_value=False)
+                _validate_combined_job_before_fetch(claim, 30, connection_factory=lambda: context)
+                building["combined_visual_version"] = "different"
+                with self.assertRaises(AnalysisJobValidationError):
+                    _validate_combined_job_before_fetch(claim, 30, connection_factory=lambda: context)
+
+    def test_visual_worker_preserves_previous_prompt_for_existing_runs(self):
+        for version in (NOVA_LITE_COMBINED_VISUAL_PREVIOUS_VERSION,
+                        NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION):
+            with self.subTest(version=version):
+                claim = job_claim(
+                    inference_config_version=f"gsv-static-views-v1:{version}",
+                    source_metadata={"paired_building_run_id": 30, "road_forward": True},
+                )
+                adapter = StaticAdapter(authorized_image())
+                nova = SimpleNamespace(
+                    validate_configuration=Mock(),
+                    analyze_combined_image=Mock(return_value={
+                        "urban": nova_lite_result(adapter.image),
+                        "building": nova_building_result(adapter.image),
+                        "visual": {"analysis": {"findings": []}},
+                    }),
+                )
+                with (
+                    patch("services.urban_asset_analysis_service.claim_next_analysis_job", return_value=claim),
+                    patch("services.urban_asset_analysis_service._validate_combined_job_before_fetch"),
+                    patch("services.urban_asset_analysis_service.ingest_completed_analysis_job", return_value=[]),
+                ):
+                    result = UrbanAssetBatchWorker(
+                        "combined-worker", adapter, connection_factory=Mock(),
+                        nova_lite_service_factory=lambda: nova,
+                    ).run_one()
+                self.assertEqual(result.status, "completed")
+                kwargs = nova.analyze_combined_image.call_args.kwargs
+                self.assertTrue(kwargs["road_forward"])
+                self.assertEqual(
+                    kwargs.get("accessibility_priority", True),
+                    version == NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION,
+                )
+
     def test_combined_worker_fetches_once_and_calls_combined_nova_once(self):
         claim = job_claim(
             inference_config_version=f"gsv-static-views-v1:{NOVA_LITE_COMBINED_CONFIG_VERSION}",
-            source_metadata={"paired_building_run_id": 30},
+            source_metadata={"paired_building_run_id": 30, "require_fresh_panorama": True},
         )
         adapter = StaticAdapter(authorized_image())
         adapter.fetch = Mock(wraps=adapter.fetch)
@@ -719,6 +790,7 @@ class UrbanAssetBatchWorkerTests(unittest.TestCase):
         self.assertEqual(result.status, "completed")
         preflight.assert_called_once()
         adapter.fetch.assert_called_once()
+        self.assertTrue(adapter.fetch.call_args.args[0].require_fresh_panorama)
         nova.analyze_combined_image.assert_called_once()
         nova.infer.assert_not_called()
         yolo_factory.assert_not_called()
@@ -819,6 +891,7 @@ class UrbanAssetBatchWorkerTests(unittest.TestCase):
         adapter = StaticAdapter(authorized_image())
         building_result = {"status": "success", "persisted": False, "buildings": [{}, {}]}
         building_inference = SimpleNamespace(
+            validate_configuration=Mock(),
             analyze_building_image=Mock(return_value=building_result),
             infer=Mock(),
         )
@@ -852,8 +925,52 @@ class UrbanAssetBatchWorkerTests(unittest.TestCase):
         urban_inference_factory.assert_not_called()
         building_inference.infer.assert_not_called()
         building_inference.analyze_building_image.assert_called_once()
+        building_inference.validate_configuration.assert_called_once()
         self.assertEqual(ingest.call_args.args[2], building_result)
         self.assertEqual(ingest.call_args.kwargs["additional_inference_results"], [])
+
+    def test_building_configuration_failure_is_detected_before_imagery_fetch(self):
+        from services.urban_asset_inference_service import InferenceConfigurationError
+
+        claim = job_claim(intelligence_type="building")
+        adapter = Mock()
+        service = Mock()
+        service.validate_configuration.side_effect = InferenceConfigurationError(
+            "AWS credentials are unavailable for Nova Lite"
+        )
+        with (
+            patch("services.urban_asset_analysis_service.claim_next_analysis_job", return_value=claim),
+            patch("services.urban_asset_analysis_service.mark_analysis_job_failed") as failed,
+        ):
+            result = UrbanAssetBatchWorker(
+                "building-worker", adapter,
+                connection_factory=Mock(),
+                nova_lite_service_factory=lambda: service,
+            ).run_one()
+
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.reason_code, "inference_configuration_failure")
+        adapter.fetch.assert_not_called()
+        self.assertEqual(failed.call_args.args[1], "inference_configuration_failure")
+
+    def test_building_provider_access_error_stops_batch(self):
+        claim = job_claim(intelligence_type="building")
+        error = UrbanAssetInferenceError("Nova Lite building analysis failed")
+        error.__cause__ = Exception("provider detail")
+        error.__cause__.response = {"Error": {"Code": "AccessDeniedException"}}
+        service = Mock()
+        service.analyze_building_image.side_effect = error
+        with (
+            patch("services.urban_asset_analysis_service.claim_next_analysis_job", return_value=claim),
+            patch("services.urban_asset_analysis_service.mark_analysis_job_failed"),
+        ):
+            result = UrbanAssetBatchWorker(
+                "building-worker", StaticAdapter(authorized_image()),
+                connection_factory=Mock(),
+                nova_lite_service_factory=lambda: service,
+            ).run_one()
+
+        self.assertEqual(result.reason_code, "inference_service_failure")
 
     def test_building_result_validation_binds_model_image_and_visible_attributes(self):
         image = authorized_image()

@@ -19,7 +19,8 @@ from services.area_batch_analysis_service import (plan_area_batch, public_plan, 
     area_batch_progress, execute_area_batch, pause_area_batch, AreaBatchError,
     plan_combined_area_batch, schedule_combined_area_batch, execute_combined_area_batch,
     prepare_combined_area_resume, plan_urban_visual_refetch,
-    schedule_urban_visual_refetch, execute_urban_visual_refetch)
+    schedule_urban_visual_refetch, execute_urban_visual_refetch,
+    plan_building_failed_refetch, schedule_building_failed_refetch)
 from services.asset_identity_review_service import review_queue, confirm_asset_identity
 from services.urban_asset_analysis_service import UrbanAssetBatchWorker, claim_next_analysis_job
 from services.imagery_quota_service import (
@@ -125,6 +126,149 @@ class CombinedBatchLimitTests(unittest.TestCase):
                 plan_id="0" * 64, image_count=1,
                 confirm_billable_requests=True, view_mode="unknown",
             )
+
+    def test_refreshed_skipped_plan_excludes_entire_known_panoramas(self):
+        payloads = [
+            job_payload(source_image_identifier=pano, heading=90)
+            for pano in ("fresh-pano", "known-pano")
+        ]
+        base = {
+            "_payloads": payloads,
+            "unresolved_street_panoramas": 0,
+            "coverage_basis": "saved_verified_panoramas_not_all_google_coverage",
+        }
+        cursor = Mock()
+        cursor.fetchall.side_effect = [[], [], [("known-pano",)]]
+        cursor.fetchone.side_effect = [
+            ("old-a", 90, 17, True), ("old-b", 90, 17, True), (90,),
+        ]
+        connection = MagicMock()
+        connection.cursor.return_value.__enter__.return_value = cursor
+        context = MagicMock()
+        context.__enter__.return_value = connection
+        with (
+            patch("services.area_batch_analysis_service.plan_area_batch", return_value=base),
+            patch("services.area_batch_analysis_service._remaining_quota", return_value=10),
+        ):
+            preview = plan_combined_area_batch(
+                SimpleNamespace(reference="auth"), Mock(), 2,
+                refreshed_skipped_views={"fresh-pano": (90, 1), "known-pano": (90, 2)},
+                connection_factory=lambda: context,
+            )
+        self.assertFalse(preview["can_schedule"])
+        self.assertEqual(preview["new_image_requests"], 1)
+        selected = preview["_payloads"][0]
+        self.assertEqual(selected.source_image_identifier, "fresh-pano")
+        self.assertTrue(selected.source_metadata["require_fresh_panorama"])
+        self.assertEqual(selected.source_metadata["refreshed_from_skipped_job_id"], 1)
+
+    def test_refreshed_skipped_plan_rejects_mismatched_source(self):
+        payload = job_payload(source_image_identifier="fresh-pano", heading=90)
+        base = {
+            "_payloads": [payload], "unresolved_street_panoramas": 0,
+            "coverage_basis": "saved_verified_panoramas_not_all_google_coverage",
+        }
+        cursor = Mock()
+        cursor.fetchall.side_effect = [[], [], []]
+        cursor.fetchone.return_value = ("fresh-pano", 90, 17, True)
+        connection = MagicMock()
+        connection.cursor.return_value.__enter__.return_value = cursor
+        context = MagicMock()
+        context.__enter__.return_value = connection
+        with (
+            patch("services.area_batch_analysis_service.plan_area_batch", return_value=base),
+            patch("services.area_batch_analysis_service._remaining_quota", return_value=10),
+        ):
+            with self.assertRaisesRegex(AreaBatchError, "does not match|no longer matches"):
+                plan_combined_area_batch(
+                    SimpleNamespace(reference="auth"), Mock(), 1,
+                    refreshed_skipped_views={"fresh-pano": (90, 1)},
+                    connection_factory=lambda: context,
+                )
+
+    def test_failed_retry_preview_is_explicit_and_enforces_exact_count(self):
+        cursor = MagicMock()
+        connection = MagicMock()
+        connection.cursor.return_value.__enter__.return_value = cursor
+        context = MagicMock()
+        context.__enter__.return_value = connection
+        candidate = {
+            "source_job_id": 123, "latitude": 10.0, "longitude": 77.0,
+        }
+        with (
+            patch("services.area_batch_analysis_service.validate_imagery_authorization"),
+            patch("services.area_batch_analysis_service._rows", return_value=[candidate]),
+            patch("services.area_batch_analysis_service._remaining_quota", return_value=3),
+        ):
+            preview = plan_building_failed_refetch(
+                1, SimpleNamespace(reference="auth"), retry_failed_attempts=True,
+                connection_factory=lambda: context, scope_validator=lambda *_: None,
+            )
+            self.assertEqual(preview["selection_policy"], "one_failed_retry_per_panorama")
+            self.assertEqual(preview["new_image_requests"], 1)
+            self.assertTrue(preview["can_schedule"])
+            self.assertEqual(cursor.execute.call_args.args[1], [
+                None, None, True, True, True, False, True, True, False, "auth", True,
+            ])
+            with self.assertRaisesRegex(AreaBatchError, "Only 1 eligible"):
+                plan_building_failed_refetch(
+                    2, SimpleNamespace(reference="auth"), retry_failed_attempts=True,
+                    connection_factory=lambda: context, scope_validator=lambda *_: None,
+                )
+
+    def test_snapshot_retry_requires_both_valid_run_ids(self):
+        authorization = SimpleNamespace(reference="auth")
+        for kwargs in (
+            {"snapshot_run_id": 723},
+            {"source_area_run_id": 534},
+            {"source_area_run_id": 534, "snapshot_run_id": 533},
+            {"source_area_run_id": 534, "snapshot_run_id": 723, "retry_failed_attempts": True},
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                plan_building_failed_refetch(1, authorization, **kwargs)
+
+    def test_snapshot_retry_plans_only_snapshot_selection(self):
+        cursor = MagicMock()
+        connection = MagicMock()
+        connection.cursor.return_value.__enter__.return_value = cursor
+        context = MagicMock()
+        context.__enter__.return_value = connection
+        with (
+            patch("services.area_batch_analysis_service.validate_imagery_authorization"),
+            patch("services.area_batch_analysis_service._rows", return_value=[
+                {"source_job_id": 123, "latitude": 10.0, "longitude": 77.0},
+            ]),
+            patch("services.area_batch_analysis_service._remaining_quota", return_value=3),
+        ):
+            preview = plan_building_failed_refetch(
+                1, SimpleNamespace(reference="auth"),
+                source_area_run_id=534, snapshot_run_id=723,
+                connection_factory=lambda: context, scope_validator=lambda *_: None,
+            )
+        self.assertEqual(preview["selection_policy"], "one_failed_snapshot_view_per_panorama")
+        self.assertEqual((preview["source_area_run_id"], preview["snapshot_run_id"]), (534, 723))
+        self.assertEqual(cursor.execute.call_args.args[1], [
+            534, 534, 723, True, True, False, True, True, "auth", True,
+        ])
+
+    def test_snapshot_schedule_rechecks_same_snapshot_before_mutating(self):
+        cursor = MagicMock()
+        connection = MagicMock()
+        connection.cursor.return_value.__enter__.return_value = cursor
+        context = MagicMock()
+        context.__enter__.return_value = connection
+        with patch(
+            "services.area_batch_analysis_service.plan_building_failed_refetch",
+            return_value={"plan_id": "changed"},
+        ) as plan:
+            with self.assertRaisesRegex(AreaBatchError, "eligibility changed"):
+                schedule_building_failed_refetch(
+                    SimpleNamespace(reference="auth"), Mock(), "owner", "old", 1,
+                    source_area_run_id=534, snapshot_run_id=723,
+                    connection_factory=lambda: context,
+                )
+        self.assertEqual(plan.call_args.kwargs["source_area_run_id"], 534)
+        self.assertEqual(plan.call_args.kwargs["snapshot_run_id"], 723)
 
 
 @unittest.skipUnless(os.getenv(TEST_DATABASE_ENV) == EXPECTED_TEST_DATABASE, 'Isolated test DB required')
