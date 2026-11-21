@@ -97,6 +97,11 @@ import {
   scopeBuildingObservationsToStreet,
 } from '../utils/buildingSightings'
 import {
+  suppressLikelyDuplicateBuildings,
+  suppressLikelyDuplicateUrbanAssets,
+  suppressLikelyDuplicateVisualFindings,
+} from '../utils/likelyDuplicateSightings'
+import {
   urbanVisualMarkers,
   type UrbanVisualEntry,
   type UrbanVisualMaintenanceUpdate,
@@ -259,9 +264,21 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       })
     return () => controller.abort()
   }, [activeIntelligenceModule, urbanVisualCategory, urbanVisualRefreshRevision])
+  const displayedVisualResults = useMemo(
+    () => urbanVisualResults ? suppressLikelyDuplicateVisualFindings(urbanVisualResults) : null,
+    [urbanVisualResults],
+  )
   const visualMarkers = useMemo(() => urbanVisualMarkers(
-    urbanVisualResults?.views ?? [], urbanVisualCategory, urbanGapAsset,
-  ), [urbanVisualResults, urbanVisualCategory, urbanGapAsset])
+    displayedVisualResults?.views ?? [], urbanVisualCategory, urbanGapAsset,
+  ), [displayedVisualResults, urbanVisualCategory, urbanGapAsset])
+  const displayedInventoryObservations = useMemo(
+    () => suppressLikelyDuplicateUrbanAssets(inventoryObservations),
+    [inventoryObservations],
+  )
+  const displayedUrbanQueryObservations = useMemo(
+    () => urbanQueryObservations ? suppressLikelyDuplicateUrbanAssets(urbanQueryObservations) : null,
+    [urbanQueryObservations],
+  )
   const visualRejectedCount = urbanVisualResults?.views.reduce(
     (total, view) => total + view.rejected_findings_count, 0,
   ) ?? 0
@@ -452,20 +469,20 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     return [...observationsById.values()]
   }, [buildingAreaObservations, buildingObservations])
   const displayedBuildingObservations = useMemo(
-    () => deduplicateBuildingSightings(
+    () => suppressLikelyDuplicateBuildings(deduplicateBuildingSightings(
       scopeBuildingObservationsToStreet(
         allBuildingObservations,
         resolvedStreet?.street_id ?? null,
       ),
-    ),
+    )),
     [allBuildingObservations, resolvedStreet?.street_id],
   )
   const streetRangeBuildingObservations = useMemo(() => {
     if (streetRangeResult?.domain !== 'building') return displayedBuildingObservations
     const observationIds = new Set(streetRangeResult.building_observation_ids)
-    return deduplicateBuildingSightings(allBuildingObservations.filter((observation) => (
+    return suppressLikelyDuplicateBuildings(deduplicateBuildingSightings(allBuildingObservations.filter((observation) => (
       observationIds.has(observation.observation_id)
-    )))
+    ))))
   }, [allBuildingObservations, displayedBuildingObservations, streetRangeResult])
   const mapBuildingObservations = useMemo(
     () => filterBuildingObservations(
@@ -1256,7 +1273,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     }
   }, [buildingBatch])
 
-  const inventoryDetailDisplayItems = urbanQueryObservations ?? inventoryObservations
+  const inventoryDetailDisplayItems = displayedUrbanQueryObservations ?? displayedInventoryObservations
   useEffect(() => {
     inventoryItemsRef.current = inventoryDetailDisplayItems
   }, [inventoryDetailDisplayItems])
@@ -1668,7 +1685,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
         ? areaInventoryScope.streetId
         : resolvedStreet?.street_id ?? null
       const reportStreetId = sections.includes('street') ? null : selectedStreetId
-      const [urbanAssetObservations, buildingObservations, streetViewCoverage] = await Promise.all([
+      const [rawUrbanAssetObservations, rawBuildingObservations, streetViewCoverage] = await Promise.all([
         sections.includes('urban') || sections.includes('street')
           ? fetchAllUrbanObservations(reportStreetId)
           : Promise.resolve([]),
@@ -1679,6 +1696,10 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           ? fetchStreetViewCoverage()
           : Promise.resolve(null),
       ])
+      const urbanAssetObservations = suppressLikelyDuplicateUrbanAssets(rawUrbanAssetObservations)
+      const buildingObservations = suppressLikelyDuplicateBuildings(
+        deduplicateBuildingSightings(rawBuildingObservations),
+      )
       const streetRoadIds = streetViewCoverage
         ? [...new Set(streetViewCoverage.features
           .filter((feature) => feature.properties.availability === 'available')
@@ -1783,7 +1804,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
             inventoryCategory !== null,
             urbanQueryObservations !== null,
             inventoryState === 'ready',
-          ) ? (urbanQueryObservations ?? inventoryObservations) : []}
+          ) ? (displayedUrbanQueryObservations ?? displayedInventoryObservations) : []}
           buildingObservations={activeIntelligenceModule === 'property'
             ? mapBuildingObservations
             : []}
@@ -1908,7 +1929,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
         />
 
         <IntelligenceWorkspace
-          accessibilityFindingCount={urbanVisualResults === null ? null : urbanVisualResults.views.reduce(
+          accessibilityFindingCount={displayedVisualResults === null ? null : displayedVisualResults.views.reduce(
             (total, view) => total + view.findings.filter((finding) => finding.category === 'accessibility').length,
             0,
           )}

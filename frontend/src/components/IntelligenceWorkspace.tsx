@@ -707,7 +707,7 @@ function UrbanObservationDashboard({
 
       <div className="officer-briefing-banner">
         <div><span>Purpose</span><strong>Review inventory coverage and decide where field verification is required.</strong></div>
-        <p>Counts are saved model observations, not confirmed asset condition or maintenance findings.</p>
+        <p>Counts are saved model sightings and may include duplicates. Map sightings hide likely duplicates; the heuristic can hide distinct assets and does not establish identity.</p>
       </div>
 
       <section className="administrative-scope-panel">
@@ -1198,7 +1198,7 @@ function UrbanModule({
           ) : isUrbanVisualCategory(selectedAnalysis) ? (
             <>
               {selectedAnalysis === 'accessibility' && accessibilityFindingCount !== null && (
-                <p>{accessibilityFindingCount} saved image-scoped accessibility findings. The same feature may appear in multiple images.</p>
+                <p>{accessibilityFindingCount} displayed image-scoped accessibility findings after hiding likely duplicates. Distinct features may be hidden, and remaining duplicates are possible.</p>
               )}
               {selectedAnalysis === 'accessibility' && (
                 <button type="button" onClick={onRefreshUrbanVisualResults}>Refresh accessibility results</button>
@@ -1384,7 +1384,7 @@ function PropertyModule({
         <div className="building-review-heading">
           <div>
             <h2>Building property analysis</h2>
-            <p>Explore visible building uses and features from saved Street View observations.</p>
+            <p>Likely duplicate sightings are hidden heuristically. Distinct buildings may be hidden, and remaining duplicates are possible.</p>
           </div>
           {selectedCharacteristic && (
             <button onClick={() => selectCharacteristic(selectedCharacteristic)} type="button">
@@ -1395,7 +1395,7 @@ function PropertyModule({
         <div className="building-property-summary" aria-label="Building observation summary">
           <div>
             <strong>{observations.length.toLocaleString()}</strong>
-            <span>Saved building sightings</span>
+            <span>Displayed building sightings</span>
           </div>
           <div>
             <strong>{categoriesWithObservations} <small>of {propertyCounts.length}</small></strong>
@@ -2085,7 +2085,7 @@ function IntelligenceWorkspace({
                 <small>
                   No new inference was started. Counts use saved observations only.
                   {currentRangeDomain === 'building'
-                    ? ' Building totals are deduplicated saved sightings; repeated views of the same visible sign in one panorama are grouped.'
+                    ? ' Building totals hide likely duplicate sightings heuristically; they are not verified unique buildings.'
                     : ''}
                 </small>
               </>

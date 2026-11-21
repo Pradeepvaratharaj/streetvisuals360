@@ -438,7 +438,7 @@ export async function downloadStreetVisualsReport(
   for (const section of sections) {
     if (section === 'urban') {
       const metrics = urbanMetrics(snapshot)
-      addSectionHeading(SECTION_TITLES[section], 'Saved observations by urban-asset type for the selected report scope.')
+      addSectionHeading(SECTION_TITLES[section], 'Likely duplicate sightings are hidden heuristically; counts are not verified unique assets.')
       addMetricGrid(metrics)
       addBarSummary('Assets by type', metrics.slice(1))
       if (snapshot.urbanAssetObservations.length === 0) {
@@ -447,7 +447,7 @@ export async function downloadStreetVisualsReport(
     }
     if (section === 'building') {
       const metrics = buildingMetrics(snapshot.buildingObservations)
-      addSectionHeading(SECTION_TITLES[section], 'Saved building sightings by detected use and review status.')
+      addSectionHeading(SECTION_TITLES[section], 'Likely duplicate building sightings are hidden heuristically; counts are not verified unique buildings.')
       addMetricGrid(metrics)
       addBarSummary('Buildings by detected use', metrics.slice(1, -1))
       if (metrics[0][1] === 0) {
