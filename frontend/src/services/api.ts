@@ -778,6 +778,7 @@ export type SolarPotentialScan = {
 
 export type UrbanAssetInventoryFilters = {
   verifiedUnique?: boolean
+  runId?: number
   modelProvider?: UrbanAssetModelProvider
   includeArchivedYolo?: boolean
   assetType?: UrbanAssetType
@@ -1021,6 +1022,7 @@ export type BuildingUseFootprintOverlay = {
       footprint_id: string
       use_class: BuildingUseClass
       observations: number
+      evidence_observation_id: number | null
       area_m2: number | null
       confidence: number | null
     }
@@ -1617,6 +1619,7 @@ function urbanAssetInventoryQuery(
 ): string {
   const query = new URLSearchParams()
   if (filters.verifiedUnique) query.set('verified_unique', 'true')
+  if (filters.runId != null) query.set('run_id', String(filters.runId))
   if (filters.modelProvider) query.set('model_provider', filters.modelProvider)
   if (filters.includeArchivedYolo) query.set('include_archived_yolo', 'true')
   if (includeAssetType && filters.assetType) query.set('asset_type', filters.assetType)

@@ -17,6 +17,7 @@ const {
   buildingUsePopupSummaries,
   buildingUsePolygonIsVisible,
   FOOTPRINT_USE_STYLE,
+  streetViewEvidenceLabel,
   INITIAL_SATELLITE_FOOTPRINT_SOURCES,
   matchSolarPotential,
   modeledRoofShapeFromSegments,
@@ -59,6 +60,12 @@ test('classification polygons appear only for the pressed building-use filter', 
   assert.equal(buildingUsePolygonIsVisible('residential', 'residential'), true)
   assert.equal(buildingUsePolygonIsVisible('commercial', 'residential'), false)
   assert.equal(buildingUsePolygonIsVisible('commercial', 'commercial'), true)
+})
+
+test('classified building popup exposes saved Street View evidence availability', () => {
+  assert.equal(streetViewEvidenceLabel(202), 'Opening saved building view')
+  assert.equal(streetViewEvidenceLabel(null), 'Not available')
+  assert.equal(streetViewEvidenceLabel('202'), 'Not available')
 })
 
 test('satellite map enables Open Buildings with OSM only as a fallback', () => {

@@ -1,4 +1,7 @@
 import type { BuildingObservation, UrbanAssetInventoryItem } from './api'
+import {
+  buildingAirConditionerDetections,
+} from '../utils/buildingSightings'
 
 export type DetectionView = {
   panoramaId: string; heading: number; pitch: number; fov: number
@@ -28,6 +31,36 @@ export function detectionView(
   return { panoramaId: p.panorama_id, heading: p.heading!, pitch: p.pitch!, fov: p.field_of_view!,
     width: w, height: h, box: coords,
     label: `${label} · ${Math.round(detail.confidence * 100)}%` }
+}
+
+export function buildingAirConditionerDetectionView(
+  observation: BuildingObservation | null,
+  detectionIndex: number | null,
+): DetectionView | null {
+  if (!observation || detectionIndex == null) return null
+  const detection = buildingAirConditionerDetections(observation).find(
+    (item) => item.index === detectionIndex,
+  )
+  const panorama = observation.panorama
+  const width = observation.attributes.image_width
+  const height = observation.attributes.image_height
+  if (!detection || !panorama || typeof width !== 'number' || typeof height !== 'number'
+    || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0
+    || panorama.heading == null || panorama.pitch == null || panorama.field_of_view == null
+    || ![panorama.heading, panorama.pitch, panorama.field_of_view].every(Number.isFinite)
+    || panorama.field_of_view <= 0 || panorama.field_of_view >= 180) return null
+  const { x1, y1, x2, y2 } = detection.bboxPixels
+  if (x2 > width || y2 > height) return null
+  return {
+    panoramaId: panorama.panorama_id,
+    heading: panorama.heading,
+    pitch: panorama.pitch,
+    fov: panorama.field_of_view,
+    width,
+    height,
+    box: [x1, y1, x2, y2],
+    label: `AC condensing unit · ${Math.round(detection.confidence * 100)}%`,
+  }
 }
 
 export function detectionFocusPov(view: DetectionView): DetectionFocusPov {

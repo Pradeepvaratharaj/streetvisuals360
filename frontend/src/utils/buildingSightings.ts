@@ -14,6 +14,33 @@ const BUILDING_USE_STYLES: Record<string, { code: string; color: string }> = {
 
 const MIXED_USE_MINIMUM_CONFIDENCE = 0.95
 
+export type BuildingAirConditionerDetection = {
+  index: number
+  confidence: number
+  bboxPixels: { x1: number; y1: number; x2: number; y2: number }
+}
+
+export function buildingAirConditionerDetections(
+  observation: BuildingObservation,
+): BuildingAirConditionerDetection[] {
+  const detections = observation.attributes.air_conditioners
+  if (!Array.isArray(detections)) return []
+  return detections.flatMap((candidate, index) => {
+    if (!candidate || typeof candidate !== 'object') return []
+    const record = candidate as Record<string, unknown>
+    const confidence = record.confidence
+    const pixels = record.bbox_pixels
+    if (typeof confidence !== 'number' || !Number.isFinite(confidence)
+      || confidence < 0 || confidence > 1 || !pixels || typeof pixels !== 'object') return []
+    const box = pixels as Record<string, unknown>
+    const values = [box.x1, box.y1, box.x2, box.y2]
+    if (!values.every((value) => typeof value === 'number' && Number.isFinite(value))) return []
+    const [x1, y1, x2, y2] = values as number[]
+    if (x1 < 0 || y1 < 0 || x2 <= x1 || y2 <= y1) return []
+    return [{ index, confidence, bboxPixels: { x1, y1, x2, y2 } }]
+  })
+}
+
 export function buildingFloorMarkerColor(floors: number | null): string | null {
   if (floors === 1) return '#2563eb'
   if (floors === 2) return '#eab308'
@@ -156,8 +183,7 @@ export function matchesBuildingCharacteristic(
     case 'floors':
       return observation.visible_floors != null && observation.visible_floors > 0
     case 'air-conditioner': {
-      const airConditioners = observation.attributes.air_conditioners
-      return Array.isArray(airConditioners) && airConditioners.length > 0
+      return buildingAirConditionerDetections(observation).length > 0
     }
     case 'commercial':
       return matchesBuildingUseFilter(observation, 'commercial')

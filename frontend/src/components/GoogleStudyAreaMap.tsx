@@ -47,6 +47,7 @@ import {
   createManualSolarCapacityRow,
 } from '../utils/solarPotentialCapacityInput'
 import {
+  buildingAirConditionerDetections,
   buildingFloorMarkerColor,
   buildingPanoramaFloorCount,
   buildingPanoramaKey,
@@ -153,7 +154,9 @@ export type GoogleStudyAreaMapProps = {
   selectedBuildingObservationId?: number | null
   selectedBuildingPanoramaKey?: string | null
   buildingFloorColorMode?: boolean
+  buildingObservationMode?: 'building' | 'air-conditioner'
   onBuildingObservationSelect?: (observationId: number, panoramaKey: string) => void
+  onBuildingFootprintEvidenceSelect?: (observationId: number) => void
   footprintOverlay?: BuildingFootprintOverlay | null
   buildingUseFootprintOverlay?: BuildingUseFootprintOverlay | null
   buildingUseFilter?: 'residential' | 'commercial' | null
@@ -320,7 +323,9 @@ function GoogleStudyAreaMap({
   selectedBuildingObservationId,
   selectedBuildingPanoramaKey,
   buildingFloorColorMode = false,
+  buildingObservationMode = 'building',
   onBuildingObservationSelect,
+  onBuildingFootprintEvidenceSelect,
   activeModule,
   footprintOverlay = null,
   buildingUseFootprintOverlay = null,
@@ -716,10 +721,16 @@ function GoogleStudyAreaMap({
           return counts
         }, {}),
       ).map(([use, count]) => `${count} ${buildingUseLabel(use)}`).join(', ')
+      const airConditionerCount = panoramaObservations.reduce(
+        (count, observation) => count + buildingAirConditionerDetections(observation).length,
+        0,
+      )
       const marker = new google.maps.Marker({
         map,
         position,
-        title: `Panorama ${panoramaId ?? 'without a saved panorama ID'} — ${panoramaObservations.length} building sightings: ${useSummary}${buildingFloorColorMode ? `. ${floorLabel}` : ''}. Click to view this panorama's inferences.`,
+        title: buildingObservationMode === 'air-conditioner'
+          ? `Panorama ${panoramaId ?? 'without a saved panorama ID'} — ${airConditionerCount} detected AC condensing unit${airConditionerCount === 1 ? '' : 's'}. Click to view the detected units.`
+          : `Panorama ${panoramaId ?? 'without a saved panorama ID'} — ${panoramaObservations.length} building sightings: ${useSummary}${buildingFloorColorMode ? `. ${floorLabel}` : ''}. Click to view this panorama's inferences.`,
         zIndex: selected ? 16 : 13,
         icon: {
           path: google.maps.SymbolPath.CIRCLE,
@@ -747,6 +758,7 @@ function GoogleStudyAreaMap({
     selectedBuildingPanoramaKey,
     selectedBuildingObservationId,
     buildingFloorColorMode,
+    buildingObservationMode,
   ])
 
   useEffect(() => {
@@ -1095,6 +1107,7 @@ function GoogleStudyAreaMap({
         status: event.feature.getProperty('status'),
         footprint_id: event.feature.getProperty('footprint_id'),
         observations: event.feature.getProperty('observations'),
+        evidence_observation_id: event.feature.getProperty('evidence_observation_id'),
         area_m2: event.feature.getProperty('area_m2'),
       }, (() => {
         const buildingId = `${String(event.feature.getProperty('source'))}:${String(event.feature.getProperty('footprint_id'))}`
@@ -1106,6 +1119,12 @@ function GoogleStudyAreaMap({
       if (event.latLng) infoWindow.setPosition(event.latLng)
       infoWindow.open(map)
       if (event.latLng) map.panTo(event.latLng)
+      const evidenceObservationId = Number(
+        event.feature.getProperty('evidence_observation_id'),
+      )
+      if (Number.isInteger(evidenceObservationId) && evidenceObservationId > 0) {
+        onBuildingFootprintEvidenceSelect?.(evidenceObservationId)
+      }
     })
     return () => {
       google.maps.event.clearInstanceListeners(dataLayer)
@@ -1121,6 +1140,7 @@ function GoogleStudyAreaMap({
     highlightedFootprintIds,
     mapState,
     onFootprintSelect,
+    onBuildingFootprintEvidenceSelect,
     rooftopSummaries,
     screeningMarkerMode,
     screenedFootprintIds,

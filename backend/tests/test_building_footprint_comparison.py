@@ -45,6 +45,25 @@ class BuildingFootprintComparisonTests(unittest.TestCase):
         self.assertEqual(service.classify_use(1, 1, 0), "commercial")
         self.assertEqual(service.classify_use(0, 0, 2), "other")
 
+    def test_use_overlay_exposes_matching_saved_evidence_observation(self):
+        cursor = MagicMock()
+        cursor.fetchall.return_value = [(
+            "footprint-1", 120.0, 0.8,
+            '{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,0]]]}',
+            2.0, 5.0, 0.0, 3, 101, 202, None,
+        )]
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        connection.cursor.return_value.__enter__.return_value = cursor
+        with patch.object(service, "ensure_schema"), patch.object(
+            service, "get_database_connection", return_value=connection
+        ):
+            result = service.compute_use_overlay()
+
+        feature = result["features"][0]
+        self.assertEqual(feature["properties"]["use_class"], "commercial")
+        self.assertEqual(feature["properties"]["evidence_observation_id"], 202)
+
     def test_use_overlay_requires_session(self):
         app = FastAPI()
         app.include_router(router)

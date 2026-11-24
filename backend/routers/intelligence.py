@@ -685,6 +685,7 @@ def update_urban_visual_maintenance_status(
 def urban_asset_observations(
     verified_unique: bool = Query(default=False),
     asset_type: SupportedUrbanAssetType | None = Query(default=None),
+    run_id: int | None = Query(default=None, ge=1),
     model_provider: Literal["ultralytics", "amazon-bedrock"] | None = Query(default=None),
     include_archived_yolo: bool = Query(default=False),
     street_id: str | None = Query(default=None, max_length=120),
@@ -704,6 +705,7 @@ def urban_asset_observations(
             include_total=include_total,
             verified_unique=verified_unique,
             asset_type=asset_type,
+            run_id=run_id,
             model_provider=model_provider,
             include_archived_yolo=include_archived_yolo,
             street_id=street_id,
@@ -732,6 +734,7 @@ def urban_asset_observations(
 )
 def urban_asset_counts(
     verified_unique: bool = Query(default=False),
+    run_id: int | None = Query(default=None, ge=1),
     model_provider: Literal["ultralytics", "amazon-bedrock"] | None = Query(default=None),
     include_archived_yolo: bool = Query(default=False),
     street_id: str | None = Query(default=None, max_length=120),
@@ -746,6 +749,7 @@ def urban_asset_counts(
     try:
         return count_urban_asset_observations(
             verified_unique=verified_unique,
+            run_id=run_id,
             model_provider=model_provider,
             include_archived_yolo=include_archived_yolo,
             street_id=street_id,

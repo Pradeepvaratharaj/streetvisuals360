@@ -39,6 +39,7 @@ import type {
 } from '../types/intelligence'
 import type { IntelligenceMapModule, SatelliteAnalysis } from '../utils/mapObservationVisibility'
 import {
+  buildingAirConditionerDetections,
   buildingUseForDisplay,
   buildingPanoramaKey,
   buildingSightingIdentifier,
@@ -133,6 +134,7 @@ type IntelligenceWorkspaceProps = {
   buildingAreaRunId: number | null
   buildingAreaObservationState: 'idle' | 'loading' | 'ready' | 'error'
   selectedBuildingObservationId: number | null
+  selectedBuildingAirConditionerIndex: number | null
   selectedBuildingPanoramaKey: string | null
   selectedBuildingCharacteristic: string
   currentLocation: CurrentLocationContext | null
@@ -151,7 +153,11 @@ type IntelligenceWorkspaceProps = {
   onRetryAssetBatch: () => void
   onStartAssetBatch: () => void
   onRetryBuildingBatch: () => void
-  onBuildingObservationSelect: (observationId: number, panoramaKey?: string) => void
+  onBuildingObservationSelect: (
+    observationId: number,
+    panoramaKey?: string,
+    airConditionerIndex?: number,
+  ) => void
   onBuildingCharacteristicChange: (characteristic: string) => void
   onClearBuildingPanoramaSelection: () => void
   onBuildingAreaRunChange: (
@@ -1064,6 +1070,7 @@ function UrbanModule({
   | 'buildingObservationState'
   | 'buildingAreaRunId'
   | 'buildingAreaObservationState'
+  | 'selectedBuildingAirConditionerIndex'
   | 'selectedBuildingObservationId'
   | 'selectedBuildingPanoramaKey'
   | 'selectedBuildingCharacteristic'
@@ -1273,6 +1280,7 @@ function PropertyModule({
   streetRangeFiltered,
   streetRangeBusy,
   selectedObservationId,
+  selectedAirConditionerIndex,
   selectedPanoramaKey,
   selectedCharacteristic,
   onCharacteristicChange,
@@ -1291,13 +1299,14 @@ function PropertyModule({
   streetRangeFiltered: boolean
   streetRangeBusy: boolean
   selectedObservationId: number | null
+  selectedAirConditionerIndex: number | null
   selectedPanoramaKey: string | null
   selectedCharacteristic: string
   onCharacteristicChange: IntelligenceWorkspaceProps['onBuildingCharacteristicChange']
   onAreaRunChange: IntelligenceWorkspaceProps['onBuildingAreaRunChange']
   onClearPanoramaSelection: IntelligenceWorkspaceProps['onClearBuildingPanoramaSelection']
   onRetryBatch: () => void
-  onSelectObservation: (observationId: number) => void
+  onSelectObservation: IntelligenceWorkspaceProps['onBuildingObservationSelect']
 }) {
   const [observationPageState, setObservationPageState] = useState<{
     panoramaKey: string | null
@@ -1328,8 +1337,7 @@ function PropertyModule({
     ...category,
     count: category.id === 'air-conditioner'
       ? observations.reduce((total, observation) => {
-          const detections = observation.attributes.air_conditioners
-          return total + (Array.isArray(detections) ? detections.length : 0)
+          return total + buildingAirConditionerDetections(observation).length
         }, 0)
       : observations.filter((observation) => (
           matchesBuildingCharacteristic(observation, category.id)
@@ -1343,7 +1351,18 @@ function PropertyModule({
     (category) => category.id === selectedCharacteristic,
   )
   const largestPropertyCount = Math.max(1, ...propertyCounts.map(({ count }) => count))
-  const observationPageCount = Math.ceil(filteredObservations.length / observationsPerPage)
+  const airConditionerRows = selectedCharacteristic === 'air-conditioner'
+    ? filteredObservations.flatMap((observation) => (
+        buildingAirConditionerDetections(observation).map((detection) => ({
+          observation,
+          detection,
+        }))
+      ))
+    : []
+  const displayedResultCount = selectedCharacteristic === 'air-conditioner'
+    ? airConditionerRows.length
+    : filteredObservations.length
+  const observationPageCount = Math.ceil(displayedResultCount / observationsPerPage)
   const observationPage = observationPageState.panoramaKey === activePanoramaKey
     ? observationPageState.page
     : 0
@@ -1352,12 +1371,19 @@ function PropertyModule({
     currentObservationPage * observationsPerPage,
     (currentObservationPage + 1) * observationsPerPage,
   )
+  const visibleAirConditionerRows = airConditionerRows.slice(
+    currentObservationPage * observationsPerPage,
+    (currentObservationPage + 1) * observationsPerPage,
+  )
   const batchProgress = batch?.total_viewpoints
     ? Math.round((batch.processed_viewpoints / batch.total_viewpoints) * 100)
     : 0
 
-  const selectObservation = (observation: SavedBuildingObservation) => {
-    onSelectObservation(observation.observation_id)
+  const selectObservation = (
+    observation: SavedBuildingObservation,
+    airConditionerIndex?: number,
+  ) => {
+    onSelectObservation(observation.observation_id, undefined, airConditionerIndex)
   }
 
   return (
@@ -1434,7 +1460,11 @@ function PropertyModule({
               <h3>Building use &amp; visible features</h3>
               <p>
                 {selectedCategory
-                  ? `${selectedCategory.label} selected · ${characteristicObservations.length.toLocaleString()} matching sightings`
+                  ? `${selectedCategory.label} selected · ${(
+                    selectedCharacteristic === 'air-conditioner'
+                      ? propertyCounts.find((item) => item.id === 'air-conditioner')?.count ?? 0
+                      : characteristicObservations.length
+                  ).toLocaleString()} ${selectedCharacteristic === 'air-conditioner' ? 'detected units' : 'matching sightings'}`
                   : 'Select a category to filter sightings and highlight matching map results.'}
               </p>
             </div>
@@ -1487,13 +1517,15 @@ function PropertyModule({
           aria-busy={streetRangeRecalculating || observationState === 'loading' || areaObservationState === 'loading'}
         >
           <header>
-            <strong>{activePanoramaKey ? 'Panorama inferences' : 'Saved building sightings'}</strong>
+            <strong>{selectedCharacteristic === 'air-conditioner'
+              ? 'Detected AC condensing units'
+              : activePanoramaKey ? 'Panorama inferences' : 'Saved building sightings'}</strong>
             <span>
               {streetRangeRecalculating
                 ? 'Updating for edited points A–B…'
                 : observationState === 'loading'
                 ? 'Loading…'
-                : `${filteredObservations.length.toLocaleString()} sightings${streetRangeFiltered ? ' on the analyzed route' : ''}`}
+                : `${displayedResultCount.toLocaleString()} ${selectedCharacteristic === 'air-conditioner' ? 'detected units' : 'sightings'}${streetRangeFiltered ? ' on the analyzed route' : ''}`}
             </span>
           </header>
           {streetRangeRecalculating ? (
@@ -1525,12 +1557,16 @@ function PropertyModule({
           )}
           {(observationState === 'ready' || observationState === 'idle')
             && areaObservationState === 'ready'
-            && filteredObservations.length === 0 && (
+            && displayedResultCount === 0 && (
               <p>
                 {streetRangeFiltered
-                  ? 'No saved building sightings were observed along this route.'
+                  ? selectedCharacteristic === 'air-conditioner'
+                    ? 'No AC condensing units were detected along this route.'
+                    : 'No saved building sightings were observed along this route.'
                   : observations.length > 0
-                  ? 'No saved building sightings match this filter.'
+                  ? selectedCharacteristic === 'air-conditioner'
+                    ? 'No AC condensing units were detected in the selected scope.'
+                    : 'No saved building sightings match this filter.'
                   : batch && batch.failed_viewpoints > 0
                     ? `No building sightings were saved for this street yet. ${batch.failed_viewpoints.toLocaleString()} viewpoints failed; retry failed viewpoints after checking the batch status.`
                     : 'No saved building sightings are available for this street yet.'}
@@ -1561,7 +1597,46 @@ function PropertyModule({
               </button>
             </nav>
           )}
-          {visibleObservations.map((observation) => (
+          {selectedCharacteristic === 'air-conditioner' && visibleAirConditionerRows.map(({
+            observation, detection,
+          }) => {
+            const selected = selectedObservationId === observation.observation_id
+              && selectedAirConditionerIndex === detection.index
+            return (
+            <button
+              aria-label={`Open detected AC condensing unit ${detection.index + 1} in Street View`}
+              aria-pressed={selected}
+              className={`building-observation-card${selected ? ' is-selected' : ''}`}
+              key={`${observation.observation_id}:ac:${detection.index}`}
+              onClick={() => selectObservation(observation, detection.index)}
+              type="button"
+            >
+              <span className="building-observation-card__heading">
+                <span className="building-observation-card__identity">
+                  <b style={{ backgroundColor: '#0e7490' }}>AC</b>
+                  <span>
+                    <small>AC-{observation.observation_id}-{detection.index + 1}</small>
+                    <strong>AC Condensing Unit</strong>
+                  </span>
+                </span>
+                <small>{Math.round(detection.confidence * 100)}% confidence</small>
+              </span>
+              <span>AC condenser unit detected in Street View</span>
+              <span className="building-observation-card__review">
+                {observation.panorama?.panorama_id
+                  ? `Street View evidence · heading ${Math.round(observation.panorama.heading ?? 0)}°`
+                  : 'No Street View panorama reference'}
+                <b className={`building-review-status is-${observation.review_status.replaceAll('_', '-')}`}>
+                  {observation.review_status.replaceAll('_', ' ')}
+                </b>
+              </span>
+              <span className="building-observation-card__open">
+                Open detected AC unit in Street View →
+              </span>
+            </button>
+            )
+          })}
+          {selectedCharacteristic !== 'air-conditioner' && visibleObservations.map((observation) => (
             <button
               aria-label={`Open ${buildingSightingIdentifier(observation.observation_id)} ${buildingUseLabel(observation.building_use)} sighting in Street View`}
               aria-pressed={selectedObservationId === observation.observation_id}
@@ -1845,6 +1920,7 @@ function IntelligenceWorkspace({
   buildingAreaRunId,
   buildingAreaObservationState,
   selectedBuildingObservationId,
+  selectedBuildingAirConditionerIndex,
   selectedBuildingPanoramaKey,
   selectedBuildingCharacteristic,
   currentLocation,
@@ -2145,6 +2221,7 @@ function IntelligenceWorkspace({
               streetRangeFiltered={streetRangeResult?.domain === 'building'}
               streetRangeBusy={streetRangeBusy && streetRangeDomain === 'building'}
               selectedObservationId={selectedBuildingObservationId}
+              selectedAirConditionerIndex={selectedBuildingAirConditionerIndex}
               selectedPanoramaKey={selectedBuildingPanoramaKey}
               selectedCharacteristic={selectedBuildingCharacteristic}
               onCharacteristicChange={onBuildingCharacteristicChange}

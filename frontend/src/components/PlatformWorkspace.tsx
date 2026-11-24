@@ -9,7 +9,12 @@ import IntelligenceWorkspace from './IntelligenceWorkspace'
 import DownloadReportDialog from './DownloadReportDialog'
 import StreetViewPanel, { type StreetViewDisplayResult } from './StreetViewPanel'
 import { reverseGeocodeLocation } from '../services/googleMaps'
-import { detectionFocusPov, detectionView, type DetectionView } from '../services/detectionProjection'
+import {
+  buildingAirConditionerDetectionView,
+  detectionFocusPov,
+  detectionView,
+  type DetectionView,
+} from '../services/detectionProjection'
 import {
   analyzeStreetRange,
   checkClickedStreetView,
@@ -91,12 +96,14 @@ import {
   type SatelliteAnalysis,
 } from '../utils/mapObservationVisibility'
 import {
+  buildingAirConditionerDetections,
   buildingPanoramaKey,
   deduplicateBuildingSightings,
   filterBuildingObservations,
   scopeBuildingObservationsToStreet,
 } from '../utils/buildingSightings'
 import {
+  deduplicateUrbanAssetsBySavedImage,
   suppressLikelyDuplicateBuildings,
   suppressLikelyDuplicateUrbanAssets,
   suppressLikelyDuplicateVisualFindings,
@@ -173,6 +180,8 @@ const EMPTY_URBAN_ASSET_COUNTS_BY_MODEL: Record<
   'amazon-bedrock': EMPTY_URBAN_ASSET_COUNTS,
 }
 
+const HISTORIC_NOVA_DUSTBIN_RUN_ID = 486
+
 function inventoryPointLocation(
   geometry: UrbanAssetInventoryItem['observation_location'] | null,
 ): RoadClickLocation | null {
@@ -206,6 +215,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [resultObservations, setResultObservations] = useState<PreAiObservation[]>([])
   const [inventoryCategory, setInventoryCategory] = useState<UrbanAssetType | null>(null)
   const [inventoryModelProvider, setInventoryModelProvider] = useState<UrbanAssetModelView>('all')
+  const [inventoryRunId, setInventoryRunId] = useState<number | null>(null)
   const [inventoryIncludeArchivedYolo, setInventoryIncludeArchivedYolo] = useState(true)
   const [inventoryObservations, setInventoryObservations] = useState<UrbanAssetInventoryItem[]>([])
   const [urbanQueryObservations, setUrbanQueryObservations] = useState<UrbanAssetInventoryItem[] | null>(null)
@@ -245,6 +255,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     useState<InventoryLoadState>('idle')
   const buildingAreaRunStatusRef = useRef<BuildingAreaProgress['status'] | null>(null)
   const [selectedBuildingObservationId, setSelectedBuildingObservationId] = useState<number | null>(null)
+  const [selectedBuildingAirConditionerIndex, setSelectedBuildingAirConditionerIndex] =
+    useState<number | null>(null)
   const [selectedBuildingPanoramaKey, setSelectedBuildingPanoramaKey] = useState<string | null>(null)
   const [selectedBuildingCharacteristic, setSelectedBuildingCharacteristic] = useState('')
   const [buildingRefreshRevision, setBuildingRefreshRevision] = useState(0)
@@ -484,13 +496,26 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       observationIds.has(observation.observation_id)
     ))))
   }, [allBuildingObservations, displayedBuildingObservations, streetRangeResult])
-  const mapBuildingObservations = useMemo(
-    () => filterBuildingObservations(
+  const mapBuildingObservations = useMemo(() => {
+    const filtered = filterBuildingObservations(
       streetRangeBuildingObservations,
       selectedBuildingCharacteristic,
-    ),
-    [selectedBuildingCharacteristic, streetRangeBuildingObservations],
-  )
+    )
+    const selected = selectedBuildingObservationId == null
+      ? null
+      : allBuildingObservations.find(
+        (observation) => observation.observation_id === selectedBuildingObservationId,
+      ) ?? null
+    if (selected && !filtered.some(
+      (observation) => observation.observation_id === selected.observation_id,
+    )) filtered.push(selected)
+    return filtered
+  }, [
+    allBuildingObservations,
+    selectedBuildingCharacteristic,
+    selectedBuildingObservationId,
+    streetRangeBuildingObservations,
+  ])
   const solarPotentialBuildings = useMemo<SolarPotentialMapBuilding[]>(
     () => coarseScreening.flatMap((building) => {
       const potential = building.solar_potential
@@ -692,11 +717,20 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const handleBuildingObservationSelect = useCallback((
     observationId: number,
     panoramaKey?: string,
+    airConditionerIndex?: number,
   ) => {
-    setSelectedBuildingObservationId(observationId)
     const observation = streetRangeBuildingObservations.find(
       (item) => item.observation_id === observationId,
+    ) ?? allBuildingObservations.find(
+      (item) => item.observation_id === observationId,
     )
+    const resolvedAirConditionerIndex = airConditionerIndex ?? (
+      selectedBuildingCharacteristic === 'air-conditioner' && observation
+        ? buildingAirConditionerDetections(observation)[0]?.index
+        : undefined
+    )
+    setSelectedBuildingObservationId(observationId)
+    setSelectedBuildingAirConditionerIndex(resolvedAirConditionerIndex ?? null)
     setSelectedBuildingPanoramaKey(
       panoramaKey ?? (observation ? buildingPanoramaKey(observation) : null),
     )
@@ -711,7 +745,9 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       observation?.observation_location ?? null,
     )
     const panorama = observation?.panorama
-    const detection = detectionView(observation ?? null)
+    const detection = resolvedAirConditionerIndex == null
+      ? detectionView(observation ?? null)
+      : buildingAirConditionerDetectionView(observation ?? null, resolvedAirConditionerIndex)
     const focus = detection ? detectionFocusPov(detection) : null
     const evidencePosition = inventoryPointLocation(
       panorama?.camera_location ?? null,
@@ -743,17 +779,24 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       setStreetViewCheckPending(false)
       setStreetViewVisible(true)
     }
-  }, [streetRangeBuildingObservations, streetViewSelectionSource])
+  }, [
+    selectedBuildingCharacteristic,
+    allBuildingObservations,
+    streetRangeBuildingObservations,
+    streetViewSelectionSource,
+  ])
 
   const handleClearBuildingPanoramaSelection = useCallback(() => {
     setSelectedBuildingPanoramaKey(null)
     setSelectedBuildingObservationId(null)
+    setSelectedBuildingAirConditionerIndex(null)
   }, [])
 
   const handleBuildingCharacteristicChange = useCallback((characteristic: string) => {
     setSelectedBuildingCharacteristic(characteristic)
     setSelectedBuildingPanoramaKey(null)
     setSelectedBuildingObservationId(null)
+    setSelectedBuildingAirConditionerIndex(null)
   }, [])
 
   const handleSummaryLoad = useCallback((summary: RoadSummary | null) => {
@@ -1023,13 +1066,38 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           fetchUrbanAssetCounts({
             streetId,
             roadIds,
+            ...(inventoryRunId ? { runId: inventoryRunId } : {}),
             modelProvider: 'amazon-bedrock',
             includeArchivedYolo: inventoryIncludeArchivedYolo,
           }, abortController.signal),
-          (streetId || inventoryCategory)
-            ? fetchUrbanAssetObservations(
+          inventoryRunId === HISTORIC_NOVA_DUSTBIN_RUN_ID
+            && inventoryCategory === 'dustbin'
+            && inventoryModelProvider === 'all'
+            ? Promise.all([
+                fetchUrbanAssetObservations({
+                  assetType: 'dustbin',
+                  modelProvider: 'ultralytics',
+                  ...(inventoryIncludeArchivedYolo ? { includeArchivedYolo: true } : {}),
+                  limit: 1000,
+                  offset: 0,
+                }, abortController.signal),
+                fetchUrbanAssetObservations({
+                  assetType: 'dustbin',
+                  modelProvider: 'amazon-bedrock',
+                  runId: HISTORIC_NOVA_DUSTBIN_RUN_ID,
+                  limit: 1000,
+                  offset: 0,
+                }, abortController.signal),
+              ]).then(([yolo, nova]) => ({
+                ...nova,
+                total: yolo.total + nova.total,
+                observations: [...yolo.observations, ...nova.observations],
+              }))
+            : (streetId || inventoryCategory)
+              ? fetchUrbanAssetObservations(
                 {
                   ...(inventoryCategory ? { assetType: inventoryCategory } : {}),
+                  ...(inventoryRunId ? { runId: inventoryRunId } : {}),
                   ...(inventoryModelProvider === 'all' ? {} : { modelProvider: inventoryModelProvider }),
                   ...(inventoryIncludeArchivedYolo ? { includeArchivedYolo: true } : {}),
                   streetId,
@@ -1039,7 +1107,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
                 },
                 abortController.signal,
               )
-            : Promise.resolve(null),
+              : Promise.resolve(null),
         ])
         const allObservations = [...(observations?.observations ?? [])]
         if (observations && observations.total > allObservations.length) {
@@ -1049,6 +1117,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           for (let offset = allObservations.length; offset < observations.total; offset += pageSize) offsets.push(offset)
           const pages = await Promise.all(offsets.map((offset) => fetchUrbanAssetObservations({
             ...(inventoryCategory ? { assetType: inventoryCategory } : {}),
+            ...(inventoryRunId ? { runId: inventoryRunId } : {}),
             ...(inventoryModelProvider === 'all' ? {} : { modelProvider: inventoryModelProvider }),
             ...(inventoryIncludeArchivedYolo ? { includeArchivedYolo: true } : {}),
             streetId,
@@ -1060,27 +1129,52 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           for (const page of pages) allObservations.push(...page.observations)
         }
         if (abortController.signal.aborted) return
+        const historicDustbinSelected = inventoryRunId === HISTORIC_NOVA_DUSTBIN_RUN_ID
+          && inventoryCategory === 'dustbin'
+        const historicNovaObservations = historicDustbinSelected
+          ? allObservations.filter((item) => item.model.provider === 'amazon-bedrock')
+          : []
+        const historicNovaIds = new Set(
+          deduplicateUrbanAssetsBySavedImage(historicNovaObservations)
+            .map((item) => item.observation_id),
+        )
+        const visibleObservations = historicDustbinSelected
+          ? allObservations.filter((item) => item.model.provider !== 'amazon-bedrock'
+            || historicNovaIds.has(item.observation_id))
+          : allObservations
+        const visibleYoloCounts = { ...yoloCounts.counts }
+        const visibleNovaCounts = { ...novaCounts.counts }
+        if (historicDustbinSelected) {
+          visibleYoloCounts.dustbin = visibleObservations.filter(
+            (item) => item.model.provider === 'ultralytics',
+          ).length
+          visibleNovaCounts.dustbin = visibleObservations.filter(
+            (item) => item.model.provider === 'amazon-bedrock',
+          ).length
+        }
         setInventoryCountsByModel({
-          ultralytics: yoloCounts.counts,
-          'amazon-bedrock': novaCounts.counts,
+          ultralytics: visibleYoloCounts,
+          'amazon-bedrock': visibleNovaCounts,
         })
         setInventoryCounts(inventoryModelProvider === 'all'
           ? {
-              road_sign: yoloCounts.counts.road_sign + novaCounts.counts.road_sign,
-              electric_pole: yoloCounts.counts.electric_pole + novaCounts.counts.electric_pole,
-              street_light: yoloCounts.counts.street_light + novaCounts.counts.street_light,
-              transformer: yoloCounts.counts.transformer + novaCounts.counts.transformer,
-              dustbin: yoloCounts.counts.dustbin + novaCounts.counts.dustbin,
-              street_board: yoloCounts.counts.street_board + novaCounts.counts.street_board,
-              tree: yoloCounts.counts.tree + novaCounts.counts.tree,
-              government_building: yoloCounts.counts.government_building + novaCounts.counts.government_building,
+              road_sign: visibleYoloCounts.road_sign + visibleNovaCounts.road_sign,
+              electric_pole: visibleYoloCounts.electric_pole + visibleNovaCounts.electric_pole,
+              street_light: visibleYoloCounts.street_light + visibleNovaCounts.street_light,
+              transformer: visibleYoloCounts.transformer + visibleNovaCounts.transformer,
+              dustbin: visibleYoloCounts.dustbin + visibleNovaCounts.dustbin,
+              street_board: visibleYoloCounts.street_board + visibleNovaCounts.street_board,
+              tree: visibleYoloCounts.tree + visibleNovaCounts.tree,
+              government_building: visibleYoloCounts.government_building + visibleNovaCounts.government_building,
             }
           : inventoryModelProvider === 'ultralytics'
-            ? yoloCounts.counts
-            : novaCounts.counts)
-        setInventoryObservations(allObservations)
+            ? visibleYoloCounts
+            : visibleNovaCounts)
+        setInventoryObservations(visibleObservations)
         setInventoryObservationTotal(
-          observations?.total
+          inventoryRunId === HISTORIC_NOVA_DUSTBIN_RUN_ID && inventoryCategory === 'dustbin'
+            ? visibleObservations.length
+            : observations?.total
             ?? (inventoryModelProvider === 'all'
               ? yoloCounts.total + novaCounts.total
               : inventoryModelProvider === 'ultralytics'
@@ -1100,7 +1194,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     }
     void loadInventory()
     return () => abortController.abort()
-  }, [inventoryCategory, inventoryIncludeArchivedYolo, inventoryModelProvider, inventoryRefreshRevision, resolvedStreet, areaInventoryScope])
+  }, [inventoryCategory, inventoryIncludeArchivedYolo, inventoryModelProvider, inventoryRefreshRevision, inventoryRunId, resolvedStreet, areaInventoryScope])
 
   useEffect(() => {
     const streetId = resolvedStreet?.street_id
@@ -1370,6 +1464,17 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const handleInventoryCategoryChange = useCallback((category: UrbanAssetType | null) => {
     setVisualDetection(null)
     setInventoryCategory(category)
+    if (category === 'dustbin') {
+      setInventoryModelProvider('all')
+      setInventoryRunId(HISTORIC_NOVA_DUSTBIN_RUN_ID)
+      setAreaInventoryScope({
+        streetId: null,
+        label: `Historic Nova Lite run ${HISTORIC_NOVA_DUSTBIN_RUN_ID} + saved YOLO dustbins`,
+      })
+    } else {
+      setInventoryRunId(null)
+      setAreaInventoryScope(null)
+    }
     setUrbanQueryObservations(null)
     setResultObservations([])
     if (streetViewSelectionSource === 'inventory') {
@@ -1377,6 +1482,24 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       setStreetViewSelectionSource(null)
     }
   }, [streetViewSelectionSource])
+
+  const handleInventoryModelProviderChange = useCallback((provider: UrbanAssetModelView) => {
+    setInventoryModelProvider(provider)
+    if (inventoryCategory === 'dustbin' && provider !== 'ultralytics') {
+      setInventoryRunId(HISTORIC_NOVA_DUSTBIN_RUN_ID)
+      setAreaInventoryScope({
+        streetId: null,
+        label: `Historic Nova Lite run ${HISTORIC_NOVA_DUSTBIN_RUN_ID} + saved YOLO dustbins`,
+      })
+    } else {
+      setInventoryRunId(null)
+      setAreaInventoryScope(null)
+    }
+    setUrbanQueryObservations(null)
+    setSelectedInventoryObservationId(null)
+    setInventoryDetail(null)
+    setInventoryDetailState('idle')
+  }, [inventoryCategory])
 
   const handleInventoryObservationSelect = useCallback((observationId: number) => {
     setVisualDetection(null)
@@ -1541,6 +1664,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     setAreaInventoryScope(null)
     setInventoryCategory(null)
     setInventoryModelProvider('all')
+    setInventoryRunId(null)
     setSelectedInventoryObservationId(null)
     setInventoryDetail(null)
     setInventoryDetailState('idle')
@@ -1808,6 +1932,9 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           buildingObservations={activeIntelligenceModule === 'property'
             ? mapBuildingObservations
             : []}
+          buildingObservationMode={selectedBuildingCharacteristic === 'air-conditioner'
+            ? 'air-conditioner'
+            : 'building'}
           solarPotentialVisible={satelliteAnalysis === 'solar'}
           openSpaceAreas={satelliteAnalysis === 'open-space' ? openSpace?.items : undefined}
           onOpenSpaceSelect={satelliteAnalysis === 'open-space'
@@ -1851,17 +1978,12 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
             && selectedBuildingCharacteristic === 'floors'
           }
           inventoryModelProvider={inventoryModelProvider}
-          onInventoryModelProviderChange={(provider) => {
-            setInventoryModelProvider(provider)
-            setUrbanQueryObservations(null)
-            setSelectedInventoryObservationId(null)
-            setInventoryDetail(null)
-            setInventoryDetailState('idle')
-          }}
+          onInventoryModelProviderChange={handleInventoryModelProviderChange}
           onInventoryObservationSelect={handleInventoryObservationSelect}
           selectedBuildingObservationId={selectedBuildingObservationId}
           selectedBuildingPanoramaKey={selectedBuildingPanoramaKey}
           onBuildingObservationSelect={handleBuildingObservationSelect}
+          onBuildingFootprintEvidenceSelect={handleBuildingObservationSelect}
           onLogicalStreetChange={setCurrentLogicalStreet}
           onRoadSelect={handleRoadSelect}
           onSummaryLoad={handleSummaryLoad}
@@ -1889,6 +2011,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
               onPositionChange={handleStreetViewPositionChange}
               result={inventoryStreetViewEvidence?.result ?? clickedStreetView}
               road={selectedRoad}
+              selectedBuildingAirConditionerIndex={selectedBuildingAirConditionerIndex}
               selectedBuildingObservationId={selectedBuildingObservationId}
             />
           ) : null}
@@ -1948,6 +2071,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           buildingObservationState={buildingObservationState}
           buildingAreaRunId={buildingAreaRun.runId}
           buildingAreaObservationState={buildingAreaObservationState}
+          selectedBuildingAirConditionerIndex={selectedBuildingAirConditionerIndex}
           selectedBuildingObservationId={selectedBuildingObservationId}
           selectedBuildingPanoramaKey={selectedBuildingPanoramaKey}
           selectedBuildingCharacteristic={selectedBuildingCharacteristic}
@@ -1955,9 +2079,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           inventoryCategory={inventoryCategory}
           inventoryModelProvider={inventoryModelProvider}
           inventoryIncludeArchivedYolo={inventoryIncludeArchivedYolo}
-          onInventoryModelProviderChange={(provider) => {
-            setInventoryModelProvider(provider)
-          }}
+          onInventoryModelProviderChange={handleInventoryModelProviderChange}
           inventoryCounts={inventoryCounts}
           inventoryCountsByModel={inventoryCountsByModel}
           inventoryDetail={inventoryDetail}

@@ -38,6 +38,8 @@ from services.urban_asset_analysis_service import (
 from services.urban_asset_inference_service import UrbanAssetInferenceError
 from services.nova_lite_inference_service import (
     NOVA_LITE_COMBINED_CONFIG_VERSION, NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION,
+    NOVA_LITE_COMBINED_VISUAL_LEGACY_VERSION,
+    NOVA_LITE_COMBINED_VISUAL_OLDER_VERSION,
     NOVA_LITE_COMBINED_VISUAL_PREVIOUS_VERSION,
 )
 
@@ -196,7 +198,8 @@ def nova_building_result(image):
             "signage_text": "CAFE",
             "visible_indicators": ["shopfront"],
             "air_conditioners": [{
-                "confidence": 0.8,
+                "confidence": 0.92,
+                "evidence_text": "outdoor unit with condenser cabinet and fan grille",
                 "bbox_pixels": {"x1": 20, "y1": 10, "x2": 30, "y2": 20},
                 "bbox_normalized": {"x1": 0.2, "y1": 0.2, "x2": 0.3, "y2": 0.4},
             }],
@@ -696,7 +699,9 @@ class UrbanAssetBatchWorkerTests(unittest.TestCase):
     def test_visual_preflight_accepts_matching_version_and_rejects_mismatch(self):
         from services.urban_asset_analysis_service import _validate_combined_job_before_fetch
 
-        for version in (NOVA_LITE_COMBINED_VISUAL_PREVIOUS_VERSION,
+        for version in (NOVA_LITE_COMBINED_VISUAL_OLDER_VERSION,
+                        NOVA_LITE_COMBINED_VISUAL_LEGACY_VERSION,
+                        NOVA_LITE_COMBINED_VISUAL_PREVIOUS_VERSION,
                         NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION):
             with self.subTest(version=version):
                 claim = job_claim(
@@ -728,7 +733,9 @@ class UrbanAssetBatchWorkerTests(unittest.TestCase):
                     _validate_combined_job_before_fetch(claim, 30, connection_factory=lambda: context)
 
     def test_visual_worker_preserves_previous_prompt_for_existing_runs(self):
-        for version in (NOVA_LITE_COMBINED_VISUAL_PREVIOUS_VERSION,
+        for version in (NOVA_LITE_COMBINED_VISUAL_OLDER_VERSION,
+                        NOVA_LITE_COMBINED_VISUAL_LEGACY_VERSION,
+                        NOVA_LITE_COMBINED_VISUAL_PREVIOUS_VERSION,
                         NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION):
             with self.subTest(version=version):
                 claim = job_claim(
@@ -758,7 +765,7 @@ class UrbanAssetBatchWorkerTests(unittest.TestCase):
                 self.assertTrue(kwargs["road_forward"])
                 self.assertEqual(
                     kwargs.get("accessibility_priority", True),
-                    version == NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION,
+                    version != NOVA_LITE_COMBINED_VISUAL_OLDER_VERSION,
                 )
 
     def test_combined_worker_fetches_once_and_calls_combined_nova_once(self):
@@ -1008,7 +1015,8 @@ class UrbanAssetBatchWorkerTests(unittest.TestCase):
                 "signage_text": "",
                 "visible_indicators": ["shop sign"],
                 "air_conditioners": [{
-                    "confidence": 0.86,
+                    "confidence": 0.92,
+                    "evidence_text": "outdoor unit with condenser cabinet and fan grille",
                     "bbox_pixels": {"x1": 60, "y1": 8, "x2": 80, "y2": 20},
                     "bbox_normalized": {
                         "x1": 0.6, "y1": 0.16, "x2": 0.8, "y2": 0.4,

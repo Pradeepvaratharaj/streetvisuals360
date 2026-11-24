@@ -108,7 +108,7 @@ WITH sightings AS (
       AND b.attributes #>> '{bbox_normalized,x2}' IS NOT NULL
     ORDER BY a.observation_id, e.evidence_id
 ), votes AS (
-    SELECT n.id,
+    SELECT n.id, s.observation_id,
            CASE WHEN s.building_use IN ('residential', 'commercial')
                 THEN s.building_use ELSE 'other' END AS use_class,
            s.weight
@@ -126,12 +126,19 @@ WITH sightings AS (
            SUM(weight) FILTER (WHERE use_class = 'residential') AS res,
            SUM(weight) FILTER (WHERE use_class = 'commercial') AS com,
            SUM(weight) FILTER (WHERE use_class = 'other') AS oth,
-           COUNT(*) AS observations
+           COUNT(*) AS observations,
+           (ARRAY_AGG(observation_id ORDER BY weight DESC, observation_id)
+               FILTER (WHERE use_class = 'residential'))[1] AS residential_evidence_id,
+           (ARRAY_AGG(observation_id ORDER BY weight DESC, observation_id)
+               FILTER (WHERE use_class = 'commercial'))[1] AS commercial_evidence_id,
+           (ARRAY_AGG(observation_id ORDER BY weight DESC, observation_id)
+               FILTER (WHERE use_class = 'other'))[1] AS other_evidence_id
     FROM votes GROUP BY id
 )
 SELECT f.id::text, f.area_in_meters, f.confidence, ST_AsGeoJSON(f.geom, 6),
        COALESCE(s.res, 0), COALESCE(s.com, 0), COALESCE(s.oth, 0),
-       COALESCE(s.observations, 0)
+       COALESCE(s.observations, 0), s.residential_evidence_id,
+       s.commercial_evidence_id, s.other_evidence_id
 FROM open_building_footprints f
 LEFT JOIN scored s ON s.id = f.id
 """
@@ -163,8 +170,16 @@ def compute_use_overlay() -> dict[str, Any]:
         ) from error
     features = []
     counts = {"residential": 0, "commercial": 0, "other": 0, "unclassified": 0}
-    for fid, area, confidence, geometry, res, com, oth, observations in rows:
+    for (
+        fid, area, confidence, geometry, res, com, oth, observations,
+        residential_evidence_id, commercial_evidence_id, other_evidence_id,
+    ) in rows:
         use_class = classify_use(float(res), float(com), float(oth))
+        evidence_observation_id = {
+            "residential": residential_evidence_id,
+            "commercial": commercial_evidence_id,
+            "other": other_evidence_id,
+        }.get(use_class)
         counts[use_class] += 1
         features.append({
             "type": "Feature",
@@ -176,6 +191,7 @@ def compute_use_overlay() -> dict[str, Any]:
                 "observations": int(observations),
                 "area_m2": round(float(area), 1) if area is not None else None,
                 "confidence": confidence,
+                "evidence_observation_id": evidence_observation_id,
             },
         })
     return {"type": "FeatureCollection", "features": features, "counts": counts}

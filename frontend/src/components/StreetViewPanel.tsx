@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   BuildingObservation,
   ClickedStreetViewResult,
@@ -6,7 +6,13 @@ import type {
   UrbanAssetInventoryItem,
 } from '../services/api'
 import StreetViewDetectionOverlay from './StreetViewDetectionOverlay'
-import { detectionFocusPov, detectionView, type DetectionView } from '../services/detectionProjection'
+import {
+  buildingAirConditionerDetectionView,
+  detectionFocusPov,
+  detectionView,
+  type DetectionView,
+} from '../services/detectionProjection'
+import { buildingAirConditionerDetections } from '../utils/buildingSightings'
 import { loadGoogleMapLibraries } from '../services/googleMaps'
 import type { RoadClickLocation } from './GoogleStudyAreaMap'
 import {
@@ -16,6 +22,24 @@ import {
 } from '../utils/buildingSightings'
 
 type ViewerState = 'idle' | 'loading' | 'available' | 'unavailable' | 'error'
+
+async function getPanoramaWithTimeout(
+  service: google.maps.StreetViewService,
+  request: google.maps.StreetViewLocationRequest | google.maps.StreetViewPanoRequest,
+  timeoutMs = 6_000,
+): Promise<google.maps.StreetViewResponse> {
+  let timeout: ReturnType<typeof setTimeout> | null = null
+  try {
+    return await Promise.race([
+      service.getPanorama(request),
+      new Promise<never>((_resolve, reject) => {
+        timeout = setTimeout(() => reject(new Error('STREET_VIEW_LOOKUP_TIMEOUT')), timeoutMs)
+      }),
+    ])
+  } finally {
+    if (timeout) clearTimeout(timeout)
+  }
+}
 
 export type StreetViewDisplayResult = Pick<
   ClickedStreetViewResult,
@@ -33,6 +57,7 @@ type StreetViewPanelProps = {
   visualDetection?: DetectionView | null
   buildingObservations?: BuildingObservation[]
   selectedBuildingObservationId?: number | null
+  selectedBuildingAirConditionerIndex?: number | null
   onPositionChange?: (location: RoadClickLocation) => void
   onLocationDescriptionChange?: (
     description: string,
@@ -52,14 +77,17 @@ function StreetViewPanel({
   visualDetection,
   buildingObservations = [],
   selectedBuildingObservationId,
+  selectedBuildingAirConditionerIndex,
   onPositionChange,
   onLocationDescriptionChange,
   onPanoramaLoadFailure,
 }: StreetViewPanelProps) {
   const panoramaContainer = useRef<HTMLDivElement>(null)
   const panoramaRef = useRef<google.maps.StreetViewPanorama | null>(null)
+  const resolvedPanoramaIdsRef = useRef(new Map<string, string>())
   const [overlayPanorama, setOverlayPanorama] = useState<google.maps.StreetViewPanorama | null>(null)
   const [viewerState, setViewerState] = useState<ViewerState>('idle')
+  const [replacementPanoramaId, setReplacementPanoramaId] = useState<string | null>(null)
   const [collapsedPanoramaId, setCollapsedPanoramaId] = useState<string | null>(null)
   const collapsed = Boolean(
     result?.panorama_id && collapsedPanoramaId === result.panorama_id,
@@ -67,12 +95,30 @@ function StreetViewPanel({
   const buildingObservation = buildingObservations.find(
     (observation) => observation.observation_id === selectedBuildingObservationId,
   ) ?? null
+  const selectedAirConditionerView = useMemo(
+    () => buildingAirConditionerDetectionView(
+      buildingObservation,
+      selectedBuildingAirConditionerIndex ?? null,
+    ),
+    [buildingObservation, selectedBuildingAirConditionerIndex],
+  )
   const overlayDetail = detection ?? buildingObservation ?? null
   const panoramaBuildingObservations = result?.panorama_id
     ? buildingObservations.filter(
       (observation) => observation.panorama?.panorama_id === result.panorama_id,
     )
     : []
+  const panoramaAirConditionerViews = panoramaBuildingObservations.flatMap((observation) => (
+    buildingAirConditionerDetections(observation).flatMap((airConditioner) => {
+      const view = buildingAirConditionerDetectionView(observation, airConditioner.index)
+      return view ? [{
+        key: `${observation.observation_id}:ac:${airConditioner.index}`,
+        observationId: observation.observation_id,
+        detectionIndex: airConditioner.index,
+        view,
+      }] : []
+    })
+  ))
 
   useEffect(() => {
     if (!location || !panoramaContainer.current) {
@@ -96,10 +142,12 @@ function StreetViewPanel({
 
     let active = true
     const panoramaId = result.panorama_id
+    let resolvedPanoramaId = panoramaId
     let positionListener: google.maps.MapsEventListener | null = null
     let panoramaListener: google.maps.MapsEventListener | null = null
     let linksListener: google.maps.MapsEventListener | null = null
     let statusListener: google.maps.MapsEventListener | null = null
+    let loadTimeout: ReturnType<typeof setTimeout> | null = null
     let failureReported = false
 
     const openPanorama = async () => {
@@ -137,49 +185,105 @@ function StreetViewPanel({
           }
         }
 
+        const markSavedPanoramaAvailable = () => {
+          if (!active || !panoramaRef.current
+            || panoramaRef.current.getPano() !== resolvedPanoramaId) return
+          if (loadTimeout) {
+            clearTimeout(loadTimeout)
+            loadTimeout = null
+          }
+          setViewerState('available')
+          emitLocationDescription()
+        }
+
         positionListener = panoramaRef.current.addListener('position_changed', () => {
           const position = panoramaRef.current?.getPosition()
           if (!active || !position) return
+          markSavedPanoramaAvailable()
           onPositionChange?.({ lat: position.lat(), lng: position.lng() })
           emitLocationDescription()
         })
         panoramaListener = panoramaRef.current.addListener(
           'pano_changed',
-          emitLocationDescription,
+          markSavedPanoramaAvailable,
         )
         linksListener = panoramaRef.current.addListener(
           'links_changed',
-          emitLocationDescription,
+          markSavedPanoramaAvailable,
         )
         statusListener = panoramaRef.current.addListener('status_changed', () => {
           if (!active || !panoramaRef.current) return
           const status = panoramaRef.current.getStatus()
           if (status === 'OK') {
-            setViewerState('available')
-            emitLocationDescription()
+            markSavedPanoramaAvailable()
             return
           }
+          if (status !== 'ZERO_RESULTS') return
           panoramaRef.current.setVisible(false)
-          setViewerState(status === 'ZERO_RESULTS' ? 'unavailable' : 'error')
+          setViewerState('unavailable')
           if (!failureReported) {
             failureReported = true
             onPanoramaLoadFailure?.(panoramaId)
           }
         })
         setViewerState('loading')
-        panoramaRef.current.setPano(panoramaId)
+        setReplacementPanoramaId(null)
+        const cachedPanoramaId = resolvedPanoramaIdsRef.current.get(panoramaId)
+        if (cachedPanoramaId) {
+          resolvedPanoramaId = cachedPanoramaId
+        } else {
+          const service = new streetView.StreetViewService()
+          try {
+            const response = await getPanoramaWithTimeout(service, { pano: panoramaId })
+            resolvedPanoramaId = response.data.location?.pano ?? panoramaId
+          } catch {
+            const response = await getPanoramaWithTimeout(service, {
+              location,
+              radius: 50,
+              preference: streetView.StreetViewPreference.NEAREST,
+              source: streetView.StreetViewSource.OUTDOOR,
+            })
+            const replacementId = response.data.location?.pano
+            if (!replacementId) throw new Error('ZERO_RESULTS')
+            resolvedPanoramaId = replacementId
+          }
+          if (!active || !panoramaContainer.current) return
+          resolvedPanoramaIdsRef.current.set(panoramaId, resolvedPanoramaId)
+        }
+        setReplacementPanoramaId(
+          resolvedPanoramaId === panoramaId ? null : resolvedPanoramaId,
+        )
+        loadTimeout = setTimeout(() => {
+          if (!active) return
+          panoramaRef.current?.setVisible(false)
+          setViewerState('error')
+          if (!failureReported) {
+            failureReported = true
+            onPanoramaLoadFailure?.(panoramaId)
+          }
+        }, 12_000)
+        panoramaRef.current.setPano(resolvedPanoramaId)
         panoramaRef.current.setPov({
           heading: initialHeading ?? 0,
           pitch: initialPitch ?? 0,
         })
         panoramaRef.current.setVisible(true)
-        const detectionSource = visualDetection ?? (overlayDetail ? detectionView(overlayDetail) : null)
+        markSavedPanoramaAvailable()
+        const detectionSource = visualDetection ?? selectedAirConditionerView
+          ?? (overlayDetail ? detectionView(overlayDetail) : null)
         if (detectionSource) panoramaRef.current.setZoom(Math.log2(180 / detectionSource.fov))
       } catch (error) {
         if (!active) return
         panoramaRef.current?.setVisible(false)
-        const status = (error as { code?: string }).code
-        setViewerState(status === 'ZERO_RESULTS' ? 'unavailable' : 'error')
+        const status = (error as { code?: string; status?: string }).code
+          ?? (error as { status?: string }).status
+        const unavailable = status === 'ZERO_RESULTS'
+          || String(error).includes('ZERO_RESULTS')
+        setViewerState(unavailable ? 'unavailable' : 'error')
+        if (!failureReported) {
+          failureReported = true
+          onPanoramaLoadFailure?.(panoramaId)
+        }
       }
     }
 
@@ -190,6 +294,7 @@ function StreetViewPanel({
       panoramaListener?.remove()
       linksListener?.remove()
       statusListener?.remove()
+      if (loadTimeout) clearTimeout(loadTimeout)
     }
   }, [
     loading,
@@ -201,6 +306,7 @@ function StreetViewPanel({
     onPositionChange,
     result,
     overlayDetail,
+    selectedAirConditionerView,
     visualDetection,
   ])
 
@@ -246,14 +352,17 @@ function StreetViewPanel({
           )}
         </div>
       </div>
-      {(overlayDetail || visualDetection) && (
+      {(overlayDetail || visualDetection || selectedAirConditionerView) && (
         <div className="streetview-detection-toolbar">
           <span>{visualDetection ? `${visualDetection.label} · camera sighting` : detection
             ? `${detection.asset_type.replaceAll('_', ' ')} · ${Math.round(detection.confidence * 100)}% · AI detection`
+            : selectedAirConditionerView
+              ? `${selectedAirConditionerView.label} · AI detection`
             : `${buildingSightingIdentifier(buildingObservation!.observation_id)} · ${buildingUseCode(buildingObservation!.building_use)} ${buildingUseLabel(buildingObservation!.building_use)} · ${Math.round(buildingObservation!.confidence * 100)}% · camera sighting`}
           </span>
-          {(visualDetection ?? detectionView(overlayDetail)) ? <button type="button" onClick={() => {
-            const view = visualDetection ?? detectionView(overlayDetail)
+          {!replacementPanoramaId
+            && (visualDetection ?? selectedAirConditionerView ?? detectionView(overlayDetail)) ? <button type="button" onClick={() => {
+            const view = visualDetection ?? selectedAirConditionerView ?? detectionView(overlayDetail)
             if (!view || !panoramaRef.current) return
             const focus = detectionFocusPov(view)
             setCollapsedPanoramaId(null)
@@ -261,7 +370,9 @@ function StreetViewPanel({
             panoramaRef.current.setPov(focus)
             panoramaRef.current.setZoom(Math.log2(180 / view.fov))
             panoramaRef.current.setVisible(true)
-          }}>Return to detection view</button> : <span>Box unavailable: incomplete saved viewpoint</span>}
+          }}>Return to detection view</button> : <span>{replacementPanoramaId
+            ? 'Nearest current panorama · saved box not overlaid'
+            : 'Box unavailable: incomplete saved viewpoint'}</span>}
         </div>
       )}
       <div className="streetview-viewport">
@@ -270,6 +381,16 @@ function StreetViewPanel({
           ? <StreetViewDetectionOverlay panorama={overlayPanorama} detail={visualDetection} selected />
           : detection
           ? <StreetViewDetectionOverlay panorama={overlayPanorama} detail={detection} selected />
+          : selectedBuildingAirConditionerIndex != null
+          ? panoramaAirConditionerViews.map((item) => (
+            <StreetViewDetectionOverlay
+              detail={item.view}
+              key={item.key}
+              panorama={overlayPanorama}
+              selected={item.observationId === selectedBuildingObservationId
+                && item.detectionIndex === selectedBuildingAirConditionerIndex}
+            />
+          ))
           : panoramaBuildingObservations.map((observation) => (
             <StreetViewDetectionOverlay
               detail={observation}

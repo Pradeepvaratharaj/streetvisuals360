@@ -290,6 +290,7 @@ def get_ai_observation(observation_id: int) -> dict | None:
 def _inventory_filter_sql(
     *,
     asset_type: str | None = None,
+    run_id: int | None = None,
     model_provider: str | None = None,
     include_archived_yolo: bool = False,
     street_id: str | None = None,
@@ -313,6 +314,10 @@ def _inventory_filter_sql(
             raise ValueError("south and north must define a valid latitude range")
     if asset_type is not None and asset_type not in SUPPORTED_URBAN_ASSET_TYPES:
         raise ValueError("Unsupported urban asset type")
+    if run_id is not None and (
+        not isinstance(run_id, int) or isinstance(run_id, bool) or run_id < 1
+    ):
+        raise ValueError("Run ID must be a positive integer")
     if model_provider is not None and model_provider not in {
         "ultralytics",
         "amazon-bedrock",
@@ -338,22 +343,28 @@ def _inventory_filter_sql(
         "urban.asset_type = ANY(%s)",
         "(urban.asset_type <> 'dustbin' OR observation.confidence > 0.90)",
     ]
-    if include_archived_yolo:
-        clauses.append(
-            """(
-                observation.metadata->>'observation_set' IS DISTINCT FROM 'old'
-                OR (
-                    model.provider = 'ultralytics'
-                    AND observation.metadata->>'observation_set' = 'old'
-                )
-            )"""
-        )
-    else:
-        clauses.append("observation.metadata->>'observation_set' IS DISTINCT FROM 'old'")
+    # An explicit run is a provenance-scoped request and may intentionally open
+    # a historical saved set. The general inventory keeps its archival guard.
+    if run_id is None:
+        if include_archived_yolo:
+            clauses.append(
+                """(
+                    observation.metadata->>'observation_set' IS DISTINCT FROM 'old'
+                    OR (
+                        model.provider = 'ultralytics'
+                        AND observation.metadata->>'observation_set' = 'old'
+                    )
+                )"""
+            )
+        else:
+            clauses.append("observation.metadata->>'observation_set' IS DISTINCT FROM 'old'")
     parameters: list = [list(SUPPORTED_URBAN_ASSET_TYPES)]
     if asset_type is not None:
         clauses.append("urban.asset_type = %s")
         parameters.append(asset_type)
+    if run_id is not None:
+        clauses.append("observation.run_id = %s")
+        parameters.append(run_id)
     if model_provider is not None:
         clauses.append("model.provider = %s")
         parameters.append(model_provider)
@@ -473,6 +484,7 @@ _PRIMARY_PANORAMA_SQL = """
 def list_urban_asset_observations(
     *,
     asset_type: str | None = None,
+    run_id: int | None = None,
     model_provider: str | None = None,
     include_archived_yolo: bool = False,
     street_id: str | None = None,
@@ -491,6 +503,7 @@ def list_urban_asset_observations(
 ) -> dict:
     where_sql, parameters = _inventory_filter_sql(
         asset_type=asset_type,
+        run_id=run_id,
         model_provider=model_provider,
         include_archived_yolo=include_archived_yolo,
         street_id=street_id,
@@ -587,6 +600,7 @@ def list_urban_asset_observations(
 
 def count_urban_asset_observations(
     *,
+    run_id: int | None = None,
     model_provider: str | None = None,
     include_archived_yolo: bool = False,
     street_id: str | None = None,
@@ -600,6 +614,7 @@ def count_urban_asset_observations(
     verified_unique: bool = False,
 ) -> dict:
     where_sql, parameters = _inventory_filter_sql(
+        run_id=run_id,
         model_provider=model_provider,
         include_archived_yolo=include_archived_yolo,
         street_id=street_id,

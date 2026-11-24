@@ -25,7 +25,7 @@ import {
 import type { GoogleStudyAreaMapProps, LogicalStreetContext, RoadClickLocation } from './GoogleStudyAreaMap'
 import type { CorridorCollection, StreetViewCoverageCollection } from '../services/api'
 import { FOOTPRINT_USE_COLOR_EXPRESSION, footprintInfoContent } from '../utils/buildingFootprintOverlay'
-import { buildingFloorMarkerColor, buildingPanoramaFloorCount, buildingPanoramaKey, buildingUseLabel } from '../utils/buildingSightings'
+import { buildingAirConditionerDetections, buildingFloorMarkerColor, buildingPanoramaFloorCount, buildingPanoramaKey, buildingUseLabel } from '../utils/buildingSightings'
 import { urbanVisualPopup, urbanVisualRoadSegments } from '../utils/urbanVisualAnalysis'
 import {
   calculateScaledSolarEstimates,
@@ -152,6 +152,7 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
     selectedBuildingObservationId,
     selectedBuildingPanoramaKey,
     buildingFloorColorMode,
+    buildingObservationMode,
   } = props
 
   useEffect(() => {
@@ -812,12 +813,18 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
       const representative = observations?.find((item) => item.observation_id === selectedBuildingObservationId) ?? first
       const floors = buildingPanoramaFloorCount(observations ?? [])
       const selected = selectedBuildingPanoramaKey === key
+      const airConditionerCount = (observations ?? []).reduce(
+        (count, observation) => count + buildingAirConditionerDetections(observation).length,
+        0,
+      )
       points.push(pointFeature(location, {
         observation_id: representative.observation_id,
         panorama_key: key,
         selected: selected ? 1 : 0,
         color: buildingFloorColorMode ? (buildingFloorMarkerColor(floors) ?? '#0f766e') : '#0f766e',
-        title: `Panorama ${first.panorama?.panorama_id ?? 'without a saved panorama ID'} — ${observations?.length ?? 0} building sightings: ${(observations ?? []).map((item) => buildingUseLabel(item.building_use)).join(', ')}`,
+        title: buildingObservationMode === 'air-conditioner'
+          ? `Panorama ${first.panorama?.panorama_id ?? 'without a saved panorama ID'} — ${airConditionerCount} detected AC condensing unit${airConditionerCount === 1 ? '' : 's'}`
+          : `Panorama ${first.panorama?.panorama_id ?? 'without a saved panorama ID'} — ${observations?.length ?? 0} building sightings: ${(observations ?? []).map((item) => buildingUseLabel(item.building_use)).join(', ')}`,
       }))
     })
     setData('building-observations', featureCollection(points) as GeoJSONSourceSpecification['data'])
@@ -832,6 +839,7 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
     selectedBuildingObservationId,
     selectedBuildingPanoramaKey,
     buildingFloorColorMode,
+    buildingObservationMode,
     setData,
   ])
 

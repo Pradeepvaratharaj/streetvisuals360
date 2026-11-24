@@ -231,12 +231,19 @@ export function rooftopSummaryRows(
   return rows
 }
 
+export function streetViewEvidenceLabel(observationId: unknown) {
+  return typeof observationId === 'number' && Number.isInteger(observationId) && observationId > 0
+    ? 'Opening saved building view'
+    : 'Not available'
+}
+
 export function footprintInfoContent(properties: {
   use_class?: unknown
   source?: unknown
   status?: unknown
   footprint_id?: unknown
   observations?: unknown
+  evidence_observation_id?: unknown
   area_m2?: unknown
 }, popup?: {
   rooftopEnabled: boolean
@@ -319,6 +326,7 @@ export function footprintInfoContent(properties: {
   addSection('Building Properties Intelligence', [
     ['Building use', useClass ? FOOTPRINT_USE_STYLE[useClass]?.label ?? 'Unknown' : 'Not available'],
     ['Street View sightings', sightings == null ? 'No matched observation' : String(sightings)],
+    ['Street View evidence', streetViewEvidenceLabel(properties.evidence_observation_id)],
     ['Information source', 'Building Properties Intelligence'],
   ])
 

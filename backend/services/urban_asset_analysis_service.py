@@ -33,7 +33,10 @@ from services.urban_asset_inference_service import (
 from services.nova_lite_inference_service import (
     NOVA_LITE_BUILDING_MODEL_NAME,
     NOVA_LITE_COMBINED_CONFIG_VERSION,
+    NOVA_LITE_COMBINED_PREVIOUS_VERSION,
     NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION,
+    NOVA_LITE_COMBINED_VISUAL_LEGACY_VERSION,
+    NOVA_LITE_COMBINED_VISUAL_OLDER_VERSION,
     NOVA_LITE_COMBINED_VISUAL_PREVIOUS_VERSION,
     NOVA_LITE_MODEL_NAME,
     NOVA_LITE_PROVIDER,
@@ -72,7 +75,9 @@ def _json(value: Any) -> str:
 
 def _combined_visual_version(config_version: str) -> str | None:
     for version in (NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION,
-                    NOVA_LITE_COMBINED_VISUAL_PREVIOUS_VERSION):
+                    NOVA_LITE_COMBINED_VISUAL_PREVIOUS_VERSION,
+                    NOVA_LITE_COMBINED_VISUAL_LEGACY_VERSION,
+                    NOVA_LITE_COMBINED_VISUAL_OLDER_VERSION):
         if config_version.endswith(":" + version):
             return version
     return None
@@ -746,12 +751,21 @@ def _validate_inference_result(
                         "Building air conditioner detection is invalid"
                     )
                 if set(air_conditioner) != {
-                    "confidence", "bbox_pixels", "bbox_normalized"
+                    "confidence", "evidence_text", "bbox_pixels", "bbox_normalized"
                 }:
                     raise AnalysisJobValidationError(
                         "Building air conditioner detection fields are invalid"
                     )
                 air_confidence = air_conditioner["confidence"]
+                air_evidence = air_conditioner["evidence_text"]
+                if (
+                    not isinstance(air_evidence, str)
+                    or not air_evidence.strip()
+                    or len(air_evidence) > 160
+                ):
+                    raise AnalysisJobValidationError(
+                        "Building air conditioner evidence is invalid"
+                    )
                 if (
                     isinstance(air_confidence, bool)
                     or not isinstance(air_confidence, (int, float))
@@ -1549,8 +1563,12 @@ class UrbanAssetBatchWorker:
         )
         visual_version = _combined_visual_version(claim.inference_config_version)
         combined_visual = visual_version is not None
-        combined = combined_visual or claim.inference_config_version.endswith(
-            ":" + NOVA_LITE_COMBINED_CONFIG_VERSION
+        combined = combined_visual or any(
+            claim.inference_config_version.endswith(":" + version)
+            for version in (
+                NOVA_LITE_COMBINED_CONFIG_VERSION,
+                NOVA_LITE_COMBINED_PREVIOUS_VERSION,
+            )
         )
         visual_analysis = claim.inference_config_version.endswith(
             ":" + URBAN_VISUAL_ANALYSIS_VERSION
@@ -1647,7 +1665,7 @@ class UrbanAssetBatchWorker:
                 )
                 if combined:
                     kwargs = {"road_forward": claim.source_metadata["road_forward"]} if combined_visual else {}
-                    if visual_version == NOVA_LITE_COMBINED_VISUAL_PREVIOUS_VERSION:
+                    if visual_version == NOVA_LITE_COMBINED_VISUAL_OLDER_VERSION:
                         kwargs["accessibility_priority"] = False
                     combined_results = nova_service.analyze_combined_image(
                         image.pixels, image.content_type, claim.confidence_threshold, **kwargs,

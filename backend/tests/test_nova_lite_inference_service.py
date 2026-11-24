@@ -23,7 +23,32 @@ def image_bytes():
     return buffer.getvalue()
 
 
+def _with_valid_urban_evidence(detections):
+    evidence = {
+        "road_sign": "red circular traffic sign face mounted on a post",
+        "electric_pole": "utility pole carrying visible wires and insulators",
+        "street_light": "lamp head and lighting arm visible on the pole",
+        "transformer": "transformer body with visible bushings and cables",
+        "dustbin": "waste bin with a visible lid and container body",
+        "street_board": "street name board with visible lettering",
+        "tree": "rooted trunk and tree canopy are both visible",
+    }
+    normalized = []
+    for item in detections:
+        item = dict(item)
+        if item.get("evidence_text") == "" and item.get("asset_type") in evidence:
+            item["evidence_text"] = evidence[item["asset_type"]]
+        normalized.append(item)
+    return normalized
+
+
 def response(detections=None):
+    detections = detections if detections is not None else [{
+        "asset_type": "road_sign",
+        "confidence": 0.96,
+        "bbox_1000": {"x1": 100, "y1": 200, "x2": 400, "y2": 800},
+        "evidence_text": "",
+    }]
     return {
         "stopReason": "tool_use",
         "output": {
@@ -32,12 +57,7 @@ def response(detections=None):
                     "toolUse": {
                         "name": "report_asset_detections",
                         "input": {
-                            "detections": detections if detections is not None else [{
-                                "asset_type": "road_sign",
-                                "confidence": 0.96,
-                                "bbox_1000": {"x1": 100, "y1": 200, "x2": 400, "y2": 800},
-                                "evidence_text": "",
-                            }],
+                            "detections": _with_valid_urban_evidence(detections),
                         },
                     },
                 }],
@@ -48,6 +68,42 @@ def response(detections=None):
 
 
 def building_response(buildings=None):
+    buildings = buildings if buildings is not None else [{
+        "bbox_1000": {
+            "x1": 100, "y1": 50, "x2": 900, "y2": 950,
+        },
+        "confidence": 0.94,
+        "building_use": "commercial",
+        "use_confidence": 0.83,
+        "visible_floors": 3,
+        "floor_confidence": 0.91,
+        "commercial_activity": "shopfront",
+        "building_condition": "normal",
+        "frontage_type": "ground_floor_shop",
+        "signage_text": "Textile Shop",
+        "visible_indicators": ["shop signage", "open storefront"],
+        "air_conditioners": [{
+            "bbox_1000": {
+                "x1": 700, "y1": 300,
+                "x2": 850, "y2": 450,
+            },
+            "confidence": 0.92,
+            "evidence_text": "outdoor unit with condenser cabinet and fan grille",
+        }],
+    }]
+    normalized_buildings = []
+    for building in buildings:
+        building = dict(building)
+        air_conditioners = []
+        for detection in building.get("air_conditioners", []):
+            detection = dict(detection)
+            detection.setdefault(
+                "evidence_text",
+                "outdoor unit with condenser cabinet and fan grille",
+            )
+            air_conditioners.append(detection)
+        building["air_conditioners"] = air_conditioners
+        normalized_buildings.append(building)
     return {
         "stopReason": "tool_use",
         "output": {
@@ -56,28 +112,7 @@ def building_response(buildings=None):
                     "toolUse": {
                         "name": "report_building_observations",
                         "input": {
-                            "buildings": buildings if buildings is not None else [{
-                                "bbox_1000": {
-                                    "x1": 100, "y1": 50, "x2": 900, "y2": 950,
-                                },
-                                "confidence": 0.94,
-                                "building_use": "commercial",
-                                "use_confidence": 0.83,
-                                "visible_floors": 3,
-                                "floor_confidence": 0.91,
-                                "commercial_activity": "shopfront",
-                                "building_condition": "normal",
-                                "frontage_type": "ground_floor_shop",
-                                "signage_text": "Textile Shop",
-                                "visible_indicators": ["shop signage", "open storefront"],
-                                "air_conditioners": [{
-                                    "bbox_1000": {
-                                        "x1": 700, "y1": 300,
-                                        "x2": 850, "y2": 450,
-                                    },
-                                    "confidence": 0.88,
-                                }],
-                            }],
+                            "buildings": normalized_buildings,
                         },
                     },
                 }],
@@ -405,6 +440,31 @@ class NovaLiteInferenceTests(unittest.TestCase):
         result = service.infer(image_bytes(), "image/jpeg", 0.25)
         self.assertEqual(result["detections"], [])
 
+    def test_rejects_unsupported_evidence_and_class_level_low_confidence(self):
+        service, _ = self.service(response([
+            {
+                "asset_type": "electric_pole",
+                "confidence": 0.95,
+                "bbox_1000": {"x1": 100, "y1": 100, "x2": 300, "y2": 900},
+                "evidence_text": "vertical object visible nearby",
+            },
+            {
+                "asset_type": "road_sign",
+                "confidence": 0.79,
+                "bbox_1000": {"x1": 400, "y1": 200, "x2": 550, "y2": 500},
+                "evidence_text": "red circular traffic sign face mounted on a post",
+            },
+        ]))
+
+        result = service.infer(image_bytes(), "image/jpeg", 0.25)
+
+        self.assertEqual(result["detections"], [])
+        self.assertEqual(result["rejected_detections_count"], 2)
+        self.assertEqual(result["rejected_detection_reasons"], {
+            "below_class_confidence": 1,
+            "unsupported_visual_evidence": 1,
+        })
+
     def test_rejects_unsupported_class_and_invalid_box(self):
         service, _ = self.service(response([
             {
@@ -420,7 +480,7 @@ class NovaLiteInferenceTests(unittest.TestCase):
             {
                 "asset_type": "tree", "confidence": 0.9,
                 "bbox_1000": {"x1": 100, "y1": 100, "x2": 200, "y2": 200},
-                "evidence_text": "tree canopy",
+                "evidence_text": "rooted trunk and tree canopy are visible",
             },
         ]))
 
@@ -652,6 +712,36 @@ class NovaLiteInferenceTests(unittest.TestCase):
             result["rejected_detection_reasons"],
             {"invalid_air_conditioner_box": 1, "invalid_building_box": 1},
         )
+
+    def test_building_analysis_requires_resolvable_supported_ac_evidence(self):
+        item = building_response()["output"]["message"]["content"][0]["toolUse"]["input"]["buildings"][0]
+        item["air_conditioners"] = [
+            {
+                "bbox_1000": {"x1": 100, "y1": 100, "x2": 120, "y2": 120},
+                "confidence": 0.98,
+                "evidence_text": "outdoor unit with condenser cabinet and fan grille",
+            },
+            {
+                "bbox_1000": {"x1": 200, "y1": 200, "x2": 320, "y2": 320},
+                "confidence": 0.98,
+                "evidence_text": "rectangular wall object beside a window",
+            },
+            {
+                "bbox_1000": {"x1": 400, "y1": 200, "x2": 520, "y2": 320},
+                "confidence": 0.89,
+                "evidence_text": "outdoor unit with condenser cabinet and fan grille",
+            },
+        ]
+        service, _ = self.service(building_response([item]))
+
+        result = service.analyze_building_image(image_bytes(), "image/jpeg", 0.25)
+
+        self.assertEqual(result["buildings"][0]["air_conditioners"], [])
+        self.assertEqual(result["rejected_detection_reasons"], {
+            "below_air_conditioner_confidence": 1,
+            "unresolvable_air_conditioner_box": 1,
+            "unsupported_air_conditioner_evidence": 1,
+        })
 
     def test_building_analysis_rejects_invalid_signage_without_dropping_other_facades(
         self,

@@ -10,6 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 from database import get_database_connection
 from services.nova_lite_inference_service import (
     NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION,
+    NOVA_LITE_COMBINED_VISUAL_LEGACY_VERSION,
+    NOVA_LITE_COMBINED_VISUAL_OLDER_VERSION,
     NOVA_LITE_COMBINED_VISUAL_PREVIOUS_VERSION, _validate_input_image,
 )
 from services.urban_asset_inference_service import (
@@ -426,6 +428,8 @@ def list_urban_visual_analysis(*, connection_factory=get_database_connection) ->
                 ORDER BY run.run_id DESC
             """, ([NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION,
                    NOVA_LITE_COMBINED_VISUAL_PREVIOUS_VERSION,
+                   NOVA_LITE_COMBINED_VISUAL_LEGACY_VERSION,
+                   NOVA_LITE_COMBINED_VISUAL_OLDER_VERSION,
                    "nova-lite-combined-urban-building-visual-v3",
                    "nova-lite-combined-urban-building-visual-v2"],))
             run_ids = [row[0] for row in cursor.fetchall()]

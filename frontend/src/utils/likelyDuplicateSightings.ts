@@ -134,6 +134,46 @@ export function suppressLikelyDuplicateUrbanAssets(items: UrbanAssetInventoryIte
   })))
 }
 
+export function deduplicateUrbanAssetsBySavedImage(
+  items: UrbanAssetInventoryItem[],
+): UrbanAssetInventoryItem[] {
+  const selected = new Map<string, UrbanAssetInventoryItem>()
+  const ungrouped = new Set<number>()
+  const reviewRank = (status: UrbanAssetInventoryItem['review_status']) => (
+    status === 'human_verified' || status === 'human_rejected' ? 1 : 0
+  )
+  for (const item of items) {
+    const panorama = item.panorama
+    const values = [panorama?.heading, panorama?.pitch, panorama?.field_of_view]
+    if (!panorama?.panorama_id || !values.every(
+      (value) => typeof value === 'number' && Number.isFinite(value),
+    )) {
+      ungrouped.add(item.observation_id)
+      continue
+    }
+    const key = JSON.stringify([
+      panorama.panorama_id,
+      panorama.heading,
+      panorama.pitch,
+      panorama.field_of_view,
+    ])
+    const current = selected.get(key)
+    if (!current
+      || reviewRank(item.review_status) > reviewRank(current.review_status)
+      || (reviewRank(item.review_status) === reviewRank(current.review_status)
+        && (item.confidence > current.confidence
+          || (item.confidence === current.confidence
+            && item.observation_id < current.observation_id)))) {
+      selected.set(key, item)
+    }
+  }
+  const kept = new Set([
+    ...ungrouped,
+    ...[...selected.values()].map((item) => item.observation_id),
+  ])
+  return items.filter((item) => kept.has(item.observation_id))
+}
+
 export function suppressLikelyDuplicateVisualFindings(results: UrbanVisualResults): UrbanVisualResults {
   const sightings = results.views.flatMap((view) => view.findings.map((finding) => {
     const [x1, y1, x2, y2] = finding.bbox_1000

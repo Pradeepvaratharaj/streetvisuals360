@@ -244,6 +244,20 @@ class UrbanAssetInventoryTests(unittest.TestCase):
                 self.street_counts_before["counts"][asset_type] + 1,
             )
 
+    def test_inventory_can_be_scoped_to_one_saved_analysis_run(self):
+        listing = list_urban_asset_observations(
+            run_id=self.run["run_id"], asset_type="dustbin", limit=1000
+        )
+        counts = count_urban_asset_observations(run_id=self.run["run_id"])
+
+        self.assertEqual(listing["total"], 1)
+        self.assertEqual(
+            listing["observations"][0]["observation_id"],
+            self.observation_ids[3],
+        )
+        self.assertEqual(counts["total"], len(ASSET_TYPES))
+        self.assertEqual(counts["counts"]["dustbin"], 1)
+
     def test_search_terms_match_saved_ocr_for_street_observations(self):
         result = list_urban_asset_observations(
             street_id=self.street["street_id"],
@@ -303,7 +317,7 @@ class UrbanAssetInventoryTests(unittest.TestCase):
             side_effect=AssertionError("Google metadata must not run"),
         ):
             invalid_category = self.client.get(
-                "/intelligence/urban-assets/observations?asset_type=tree"
+                "/intelligence/urban-assets/observations?asset_type=bench"
             )
             partial_bounds = self.client.get(
                 "/intelligence/urban-assets/observations?west=76"

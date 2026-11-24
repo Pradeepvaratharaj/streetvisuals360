@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { BuildingObservation, UrbanAssetInventoryItem, UrbanVisualResults } from '../src/services/api.ts'
 import {
-  suppressLikelyDuplicateBuildings, suppressLikelyDuplicateUrbanAssets, suppressLikelyDuplicateVisualFindings,
+  deduplicateUrbanAssetsBySavedImage, suppressLikelyDuplicateBuildings,
+  suppressLikelyDuplicateUrbanAssets, suppressLikelyDuplicateVisualFindings,
 } from '../src/utils/likelyDuplicateSightings.ts'
 
 function asset(id: number, longitude: number, overrides: Partial<UrbanAssetInventoryItem> = {}): UrbanAssetInventoryItem {
@@ -58,6 +59,23 @@ test('matches nearby cameras across grid boundaries and wrapped headings', () =>
   const first = asset(1, 0, { panorama: { ...asset(1, 0).panorama!, heading: 359 } })
   const second = asset(2, -0.000001, { panorama: { ...asset(2, -0.000001).panorama!, heading: -1 } })
   assert.deepEqual(suppressLikelyDuplicateUrbanAssets([first, second]).map((item) => item.observation_id), [1])
+})
+
+test('consolidates multiple detections saved from the exact same Street View image', () => {
+  const first = asset(10, 77, { panorama: { ...asset(10, 77).panorama!, panorama_id: 'same' } })
+  const higher = asset(11, 77, { confidence: 0.95, panorama: {
+    ...asset(11, 77).panorama!, panorama_id: 'same',
+  } })
+  const opposite = asset(12, 77, { panorama: {
+    ...asset(12, 77).panorama!, panorama_id: 'same', heading: 180,
+  } })
+  const noPanorama = asset(13, 77, { panorama: null })
+
+  assert.deepEqual(
+    deduplicateUrbanAssetsBySavedImage([first, higher, opposite, noPanorama])
+      .map((item) => item.observation_id),
+    [11, 12, 13],
+  )
 })
 
 test('building deduplication retains differing use, condition and human review', () => {

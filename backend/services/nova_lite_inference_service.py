@@ -20,14 +20,17 @@ from services.urban_asset_inference_service import (
 NOVA_LITE_MODEL_NAME = "nova-lite-urban-assets"
 NOVA_LITE_PROVIDER = "amazon-bedrock"
 NOVA_LITE_MODEL_ID_DEFAULT = "apac.amazon.nova-lite-v1:0"
-NOVA_LITE_CONFIG_VERSION = "nova-lite-urban-assets-v6"
+NOVA_LITE_CONFIG_VERSION = "nova-lite-urban-assets-v7"
 NOVA_LITE_BUILDING_MODEL_NAME = "nova-lite-building-intelligence"
-NOVA_LITE_BUILDING_CONFIG_VERSION = "nova-lite-building-intelligence-v5"
+NOVA_LITE_BUILDING_CONFIG_VERSION = "nova-lite-building-intelligence-v6"
 NOVA_LITE_BUILDING_MAX_OUTPUT_TOKENS = 3000
-NOVA_LITE_COMBINED_CONFIG_VERSION = "nova-lite-combined-urban-building-v2"
+NOVA_LITE_COMBINED_CONFIG_VERSION = "nova-lite-combined-urban-building-v3"
+NOVA_LITE_COMBINED_PREVIOUS_VERSION = "nova-lite-combined-urban-building-v2"
 NOVA_LITE_COMBINED_MAX_OUTPUT_TOKENS = 4000
-NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION = "nova-lite-combined-urban-building-visual-v5"
-NOVA_LITE_COMBINED_VISUAL_PREVIOUS_VERSION = "nova-lite-combined-urban-building-visual-v4"
+NOVA_LITE_COMBINED_VISUAL_CONFIG_VERSION = "nova-lite-combined-urban-building-visual-v7"
+NOVA_LITE_COMBINED_VISUAL_PREVIOUS_VERSION = "nova-lite-combined-urban-building-visual-v6"
+NOVA_LITE_COMBINED_VISUAL_LEGACY_VERSION = "nova-lite-combined-urban-building-visual-v5"
+NOVA_LITE_COMBINED_VISUAL_OLDER_VERSION = "nova-lite-combined-urban-building-visual-v4"
 NOVA_LITE_COMBINED_VISUAL_MAX_OUTPUT_TOKENS = 4000
 NOVA_LITE_URBAN_CLASSES = {
     **EXPECTED_CLASSES,
@@ -40,17 +43,77 @@ _CLASS_IDS = {
     for class_id, asset_type in NOVA_LITE_URBAN_CLASSES.items()
 }
 
+_URBAN_MIN_CONFIDENCE = {
+    "road_sign": 0.80,
+    "electric_pole": 0.80,
+    "street_light": 0.80,
+    "transformer": 0.85,
+    "dustbin": 0.90,
+    "street_board": 0.80,
+    "tree": 0.75,
+}
+
+_URBAN_EVIDENCE_CUES = {
+    "road_sign": {
+        "traffic", "regulatory", "warning", "symbol", "sign face", "signface",
+        "circular", "triangular", "octagonal", "mounted sign",
+    },
+    "electric_pole": {
+        "wire", "wires", "cable", "cables", "insulator", "insulators",
+        "crossarm", "cross arm", "utility pole", "power line", "powerline",
+    },
+    "street_light": {
+        "lamp", "luminaire", "light fixture", "lighting fixture", "lamp head",
+        "light head", "lighting arm", "light arm",
+    },
+    "transformer": {
+        "transformer", "bushing", "bushings", "coil", "coils", "oil tank",
+        "pole mounted electrical", "pole-mounted electrical",
+    },
+    "dustbin": {
+        "bin", "lid", "waste container", "trash container", "garbage container",
+        "waste opening", "wheeled container",
+    },
+    "street_board": {
+        "street name", "road name", "place name", "name board", "nameboard",
+        "lettering", "text panel",
+    },
+    "tree": {
+        "trunk", "canopy", "branches", "rooted", "tree crown",
+    },
+}
+
+_AIR_CONDITIONER_EVIDENCE_CUES = {
+    "condenser cabinet", "outdoor unit", "fan grille", "fan grill",
+    "condenser coil", "vented cabinet", "refrigerant pipe", "refrigerant line",
+}
+
 _URBAN_INSTRUCTIONS = (
     "Inspect this street image and detect only these exact asset_type values: "
     "road_sign, electric_pole, street_light, transformer, dustbin, street_board, "
     "tree. "
-    "Do not return any other classes. Include each clearly visible instance "
-    "once. Do not infer objects hidden or too unclear to identify. "
-    "A tree is an individual visible roadside tree, not a shrub. "
+    "Do not return any other classes. Precision is more important than recall: "
+    "omit a candidate whenever the class-defining parts are hidden, blurred, "
+    "ambiguous, or too small to verify. Include each clearly visible instance once. "
+    "Use road_sign only for a mounted traffic, regulatory, or warning sign; exclude "
+    "advertisements, shop signs, street-name boards, and unmarked posts. Use "
+    "electric_pole only when utility wires, cables, insulators, or a crossarm visibly "
+    "identify the pole; exclude tree trunks, fence posts, sign posts, and bare poles. "
+    "Use street_light only when the lamp head or luminaire is visible; an electric "
+    "pole without a visible lamp is not a street light. Use transformer only when "
+    "the transformer body and electrical fittings are visible; exclude cabinets, "
+    "meters, junction boxes, and air conditioners. Use dustbin only for a clearly "
+    "visible purpose-built waste container; exclude buckets, crates, debris piles, "
+    "and vehicles. Use street_board only for a mounted street or place-name board; "
+    "exclude advertisements, shop signs, and traffic signs. A tree requires a "
+    "visible rooted trunk and canopy; exclude shrubs, potted plants, utility poles, "
+    "and branches entering from outside the frame. "
     "For each detection, give a confidence estimate from 0 to 1 and bbox_1000 "
     "as integer x1,y1,x2,y2 coordinates scaled from 0 to 1000, with (0,0) at "
     "the top-left. x1 must be less than x2 and y1 less than y2. Tight boxes "
-    "must enclose only the visible asset. "
+    "must enclose only the visible asset. evidence_text is mandatory and must be a "
+    "specific short description of the visible class-defining parts, not merely the "
+    "asset label. "
     "If none are clearly visible, return an empty detections array."
 )
 
@@ -79,6 +142,11 @@ _BUILDING_INSTRUCTIONS = (
     "visible exterior air-conditioning units, with no more than 20 units "
     "per facade; provide a tight box and confidence for every unit, and do "
     "not confuse windows, vents, fans, or electrical boxes with AC units. "
+    "For every AC unit, evidence_text is mandatory and must identify a visible "
+    "outdoor condenser cabinet plus a fan grille, condenser coil, vented cabinet, "
+    "or connected refrigerant pipe. Do not report a candidate that is too small "
+    "or blurred to verify these parts. Exclude indoor split units, windows, vents, "
+    "exhaust fans, coolers, meters, junction boxes, signs, and generic wall boxes. "
     "For every facade and unit box, use integer x1,y1,x2,y2 coordinates "
     "from 0 to 1000, with x1 < x2 and y1 < y2. A "
     "Report each facade once; do not duplicate overlapping facade boxes. A "
@@ -101,6 +169,20 @@ def _validated_bbox_1000(box: Any) -> tuple[int, int, int, int] | None:
     if not x1 < x2 or not y1 < y2:
         return None
     return x1, y1, x2, y2
+
+
+def _has_class_specific_urban_evidence(asset_type: str, evidence_text: str) -> bool:
+    normalized = " ".join(evidence_text.casefold().strip().split())
+    if len(normalized) < 12:
+        return False
+    return any(cue in normalized for cue in _URBAN_EVIDENCE_CUES[asset_type])
+
+
+def _has_air_conditioner_evidence(evidence_text: str) -> bool:
+    normalized = " ".join(evidence_text.casefold().strip().split())
+    if len(normalized) < 16:
+        return False
+    return any(cue in normalized for cue in _AIR_CONDITIONER_EVIDENCE_CUES)
 
 
 def _validate_input_image(
@@ -287,7 +369,12 @@ class NovaLiteInferenceService:
                                             },
                                             "evidence_text": {
                                                 "type": "string",
+                                                "minLength": 12,
                                                 "maxLength": 120,
+                                                "description": (
+                                                    "Specific visible class-defining parts; "
+                                                    "never only the asset label."
+                                                ),
                                             },
                                         },
                                     },
@@ -553,7 +640,10 @@ class NovaLiteInferenceService:
                                                 "items": {
                                                     "type": "object",
                                                     "additionalProperties": False,
-                                                    "required": ["bbox_1000", "confidence"],
+                                                    "required": [
+                                                        "bbox_1000", "confidence",
+                                                        "evidence_text",
+                                                    ],
                                                     "properties": {
                                                         "bbox_1000": {
                                                             "type": "object",
@@ -572,6 +662,16 @@ class NovaLiteInferenceService:
                                                         "confidence": {
                                                             "type": "number", "minimum": 0,
                                                             "maximum": 1,
+                                                        },
+                                                        "evidence_text": {
+                                                            "type": "string",
+                                                            "minLength": 16,
+                                                            "maxLength": 160,
+                                                            "description": (
+                                                                "Visible condenser cabinet and "
+                                                                "fan, coil, vent, or refrigerant "
+                                                                "line evidence."
+                                                            ),
                                                         },
                                                     },
                                                 },
@@ -778,17 +878,30 @@ class NovaLiteInferenceService:
             for air_conditioner in air_conditioners:
                 if (
                     not isinstance(air_conditioner, dict)
-                    or set(air_conditioner) != {"bbox_1000", "confidence"}
+                    or set(air_conditioner) != {
+                        "bbox_1000", "confidence", "evidence_text",
+                    }
                 ):
                     rejected["invalid_air_conditioner_fields"] += 1
                     continue
                 air_box = air_conditioner["bbox_1000"]
                 air_confidence = air_conditioner["confidence"]
+                air_evidence = air_conditioner["evidence_text"]
                 air_coordinates = _validated_bbox_1000(air_box)
                 if air_coordinates is None:
                     rejected["invalid_air_conditioner_box"] += 1
                     continue
                 ax1, ay1, ax2, ay2 = air_coordinates
+                if ax2 - ax1 < 30 or ay2 - ay1 < 30:
+                    rejected["unresolvable_air_conditioner_box"] += 1
+                    continue
+                if (
+                    not isinstance(air_evidence, str)
+                    or len(air_evidence) > 160
+                    or not _has_air_conditioner_evidence(air_evidence)
+                ):
+                    rejected["unsupported_air_conditioner_evidence"] += 1
+                    continue
                 if (
                     isinstance(air_confidence, bool)
                     or not isinstance(air_confidence, (int, float))
@@ -796,10 +909,12 @@ class NovaLiteInferenceService:
                 ):
                     rejected["invalid_air_conditioner_confidence"] += 1
                     continue
-                if air_confidence < confidence_threshold:
+                if air_confidence < max(confidence_threshold, 0.90):
+                    rejected["below_air_conditioner_confidence"] += 1
                     continue
                 normalized_air_conditioners.append({
                     "confidence": round(float(air_confidence), 6),
+                    "evidence_text": " ".join(air_evidence.strip().split()),
                     "bbox_pixels": {
                         "x1": round(ax1 * width / 1000, 3),
                         "y1": round(ay1 * height / 1000, 3),
@@ -1173,6 +1288,10 @@ class NovaLiteInferenceService:
             if not isinstance(evidence_text, str) or len(evidence_text) > 120:
                 rejected["invalid_visual_evidence"] += 1
                 continue
+            evidence_text = " ".join(evidence_text.strip().split())
+            if not _has_class_specific_urban_evidence(asset_type, evidence_text):
+                rejected["unsupported_visual_evidence"] += 1
+                continue
             if (isinstance(confidence, bool) or not isinstance(confidence, (float, int))
                     or not 0 <= confidence <= 1):
                 rejected["invalid_confidence"] += 1
@@ -1184,8 +1303,13 @@ class NovaLiteInferenceService:
             x1, y1, x2, y2 = values
             confidence = float(confidence)
             if confidence < confidence_threshold:
+                rejected["below_requested_confidence"] += 1
                 continue
-            if asset_type == "dustbin" and confidence <= 0.90:
+            class_threshold = _URBAN_MIN_CONFIDENCE[asset_type]
+            if confidence < class_threshold or (
+                asset_type == "dustbin" and confidence <= class_threshold
+            ):
+                rejected["below_class_confidence"] += 1
                 continue
             bbox_normalized = {
                 "x1": round(x1 / 1000, 6),
