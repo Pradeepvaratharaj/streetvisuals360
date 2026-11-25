@@ -137,6 +137,7 @@ export type GoogleStudyAreaMapProps = {
   onUrbanVisualMaintenanceUpdate?: UrbanVisualMaintenanceUpdate
   onRoadSelect: (road: RoadFeature | null, location: RoadClickLocation | null) => void
   onSummaryLoad: (summary: RoadSummary | null) => void
+  onStudyAreaLoad?: (metadata: StudyAreaProperties | null) => void
   dataRevision: number
   focusTarget?: MapFocusTarget | null
   currentStreetViewPosition?: RoadClickLocation | null
@@ -159,7 +160,7 @@ export type GoogleStudyAreaMapProps = {
   onBuildingFootprintEvidenceSelect?: (observationId: number) => void
   footprintOverlay?: BuildingFootprintOverlay | null
   buildingUseFootprintOverlay?: BuildingUseFootprintOverlay | null
-  buildingUseFilter?: 'residential' | 'commercial' | null
+  buildingUseFilter?: 'residential' | 'commercial' | 'mixed_use' | null
   selectedFootprintId?: string | null
   highlightedFootprintIds?: string[]
   onFootprintSelect?: (buildingId: string) => void
@@ -306,6 +307,7 @@ function GoogleStudyAreaMap({
   onUrbanVisualMaintenanceUpdate,
   onRoadSelect,
   onSummaryLoad,
+  onStudyAreaLoad,
   dataRevision,
   focusTarget,
   currentStreetViewPosition,
@@ -395,11 +397,12 @@ function GoogleStudyAreaMap({
   const reloadRoadsRef = useRef<(() => Promise<void>) | null>(null)
   const onRoadSelectRef = useRef(onRoadSelect)
   const onSummaryLoadRef = useRef(onSummaryLoad)
+  const onStudyAreaLoadRef = useRef(onStudyAreaLoad)
   const onLogicalStreetChangeRef = useRef(onLogicalStreetChange)
+  const cursorCoordinateRef = useRef<HTMLElement | null>(null)
   const [mapState, setMapState] = useState<LoadState>('loading')
   const [roadState, setRoadState] = useState<LoadState>('loading')
   const [message, setMessage] = useState('Loading Google Maps and official study area...')
-  const [metadata, setMetadata] = useState<StudyAreaProperties | null>(null)
   const [layers, setLayers] = useState<LayerVisibility>(INITIAL_LAYERS)
   const [corridorRevision, setCorridorRevision] = useState(0)
   const [selectedLogicalStreet, setSelectedLogicalStreet] = useState<LogicalStreetContext | null>(
@@ -455,9 +458,10 @@ function GoogleStudyAreaMap({
   useEffect(() => {
     onRoadSelectRef.current = onRoadSelect
     onSummaryLoadRef.current = onSummaryLoad
+    onStudyAreaLoadRef.current = onStudyAreaLoad
     onLogicalStreetChangeRef.current = onLogicalStreetChange
     onStreetRangeCompleteRef.current = onStreetRangeComplete
-  }, [onLogicalStreetChange, onRoadSelect, onStreetRangeComplete, onSummaryLoad])
+  }, [onLogicalStreetChange, onRoadSelect, onStreetRangeComplete, onStudyAreaLoad, onSummaryLoad])
 
   useEffect(() => {
     const wasDrawing = streetRangeDrawingRef.current
@@ -1044,7 +1048,7 @@ function GoogleStudyAreaMap({
     const map = mapRef.current
     const activeOverlay = activeModule === 'satellite'
       ? footprintOverlay
-      : activeModule === 'property' && buildingUseFilter
+      : activeModule === 'property' && (buildingUseFilter || buildingFloorColorMode)
         ? buildingUseFootprintOverlay
         : null
     if (!map || mapState !== 'ready' || !activeOverlay) return
@@ -1054,6 +1058,21 @@ function GoogleStudyAreaMap({
     const screened = new Set(screenedFootprintIds ?? [])
     dataLayer.setStyle((feature) => {
       if (activeModule === 'property') {
+        if (buildingFloorColorMode) {
+          const visibleFloors = Number(feature.getProperty('visible_floors'))
+          const color = buildingFloorMarkerColor(
+            Number.isInteger(visibleFloors) && visibleFloors > 0 ? visibleFloors : null,
+          )
+          return {
+            fillColor: color ?? '#94a3b8',
+            fillOpacity: 0.5,
+            strokeColor: color ?? '#94a3b8',
+            strokeWeight: 2,
+            visible: color !== null,
+            zIndex: 7,
+            clickable: color !== null,
+          }
+        }
         const useClass = feature.getProperty('use_class') as BuildingUseClass
         const visible = buildingUsePolygonIsVisible(useClass, buildingUseFilter)
         const color = FOOTPRINT_USE_STYLE[useClass]?.color ?? '#94a3b8'
@@ -1119,9 +1138,11 @@ function GoogleStudyAreaMap({
       if (event.latLng) infoWindow.setPosition(event.latLng)
       infoWindow.open(map)
       if (event.latLng) map.panTo(event.latLng)
-      const evidenceObservationId = Number(
-        event.feature.getProperty('evidence_observation_id'),
-      )
+      const evidenceObservationId = Number(event.feature.getProperty(
+        buildingFloorColorMode
+          ? 'floor_evidence_observation_id'
+          : 'evidence_observation_id',
+      ))
       if (Number.isInteger(evidenceObservationId) && evidenceObservationId > 0) {
         onBuildingFootprintEvidenceSelect?.(evidenceObservationId)
       }
@@ -1132,6 +1153,7 @@ function GoogleStudyAreaMap({
     }
   }, [
     activeModule,
+    buildingFloorColorMode,
     buildingUseFilter,
     buildingUseFootprintOverlay,
     buildingUseSummaries,
@@ -1207,6 +1229,7 @@ function GoogleStudyAreaMap({
 
         if (!active || !mapContainer.current) return
         if (studyArea.features.length === 0) {
+          onStudyAreaLoadRef.current?.(null)
           setMapState('empty')
           setMessage('No official study area is available in the database.')
           return
@@ -1224,6 +1247,11 @@ function GoogleStudyAreaMap({
         })
         mapRef.current = map
         addOsmAttribution(map)
+        listeners.push(map.addListener('mousemove', (event: google.maps.MapMouseEvent) => {
+          const coordinate = event.latLng?.toJSON()
+          if (!coordinate || !cursorCoordinateRef.current) return
+          cursorCoordinateRef.current.textContent = `${coordinate.lat.toFixed(6)}, ${coordinate.lng.toFixed(6)}`
+        }))
 
         const streetRangeOutline = new google.maps.Polyline({
           map: null,
@@ -1594,10 +1622,11 @@ function GoogleStudyAreaMap({
 
         await loadRoads()
         if (!active) return
-        setMetadata(studyArea.features[0].properties)
+        onStudyAreaLoadRef.current?.(studyArea.features[0].properties)
         setMapState('ready')
       } catch {
         if (!active) return
+        onStudyAreaLoadRef.current?.(null)
         setMapState('error')
         setMessage(
           'Google Maps could not load. Confirm the frontend API key and localhost referrer restrictions.',
@@ -1719,14 +1748,10 @@ function GoogleStudyAreaMap({
             </>
           )}
         </div>
-        {mapState === 'ready' && metadata && (
-          <div className="study-area-summary">
-            <span>Official study boundary</span>
-            <strong>{metadata.townname} - Ward {metadata.ward_lgd_name}</strong>
-            <p>{metadata.zone}, {metadata.state}</p>
-            <small>Source: FarmwiseAI-provided study boundary</small>
-          </div>
-        )}
+        <output className="map-cursor-coordinate" aria-live="off">
+          <span>Centroid</span>
+          <strong ref={cursorCoordinateRef}>Move cursor over map</strong>
+        </output>
         <div className="map-toolbar__status">
           <button
             aria-label="Fit official study boundary in map"

@@ -42,15 +42,17 @@ class BuildingFootprintComparisonTests(unittest.TestCase):
     def test_use_classification_picks_dominant_use(self):
         self.assertEqual(service.classify_use(0, 0, 0), "unclassified")
         self.assertEqual(service.classify_use(3, 1, 0), "residential")
-        self.assertEqual(service.classify_use(1, 1, 0), "commercial")
+        self.assertEqual(service.classify_use(0, 1, 0), "commercial")
         self.assertEqual(service.classify_use(0, 0, 2), "other")
+        self.assertEqual(service.classify_use(1, 1, 0, 0), "commercial")
+        self.assertEqual(service.classify_use(0, 0, 0, 2), "mixed_use")
 
     def test_use_overlay_exposes_matching_saved_evidence_observation(self):
         cursor = MagicMock()
         cursor.fetchall.return_value = [(
             "footprint-1", 120.0, 0.8,
             '{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,0]]]}',
-            2.0, 5.0, 0.0, 3, 101, 202, None,
+            2.0, 5.0, 0.0, 0.0, 3, 101, 202, None, None, 2, 202,
         )]
         connection = MagicMock()
         connection.__enter__.return_value = connection
@@ -63,6 +65,8 @@ class BuildingFootprintComparisonTests(unittest.TestCase):
         feature = result["features"][0]
         self.assertEqual(feature["properties"]["use_class"], "commercial")
         self.assertEqual(feature["properties"]["evidence_observation_id"], 202)
+        self.assertEqual(feature["properties"]["visible_floors"], 2)
+        self.assertEqual(feature["properties"]["floor_evidence_observation_id"], 202)
 
     def test_use_overlay_requires_session(self):
         app = FastAPI()

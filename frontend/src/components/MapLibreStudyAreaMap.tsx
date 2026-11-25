@@ -24,7 +24,11 @@ import {
 } from '../services/api'
 import type { GoogleStudyAreaMapProps, LogicalStreetContext, RoadClickLocation } from './GoogleStudyAreaMap'
 import type { CorridorCollection, StreetViewCoverageCollection } from '../services/api'
-import { FOOTPRINT_USE_COLOR_EXPRESSION, footprintInfoContent } from '../utils/buildingFootprintOverlay'
+import {
+  buildingUsePolygonIsVisible,
+  FOOTPRINT_USE_STYLE,
+  footprintInfoContent,
+} from '../utils/buildingFootprintOverlay'
 import { buildingAirConditionerDetections, buildingFloorMarkerColor, buildingPanoramaFloorCount, buildingPanoramaKey, buildingUseLabel } from '../utils/buildingSightings'
 import { urbanVisualPopup, urbanVisualRoadSegments } from '../utils/urbanVisualAnalysis'
 import {
@@ -128,11 +132,11 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
   const [loadState, setLoadState] = useState<LoadState>('loading')
   const [roadState, setRoadState] = useState<LoadState>('loading')
   const [message, setMessage] = useState('Loading OpenStreetMap and official study area...')
-  const [metadata, setMetadata] = useState<Awaited<ReturnType<typeof fetchStudyArea>>['features'][number]['properties'] | null>(null)
   const [layers, setLayers] = useState<LayerVisibility>({ studyArea: true, streetViewCoverage: false })
   const [selectedLogicalStreet, setSelectedLogicalStreet] = useState<LogicalStreetContext | null>(
     props.logicalStreetSelection ?? null,
   )
+  const cursorCoordinateRef = useRef<HTMLElement | null>(null)
   const [rangeStartSelected, setRangeStartSelected] = useState(false)
   const [rangeEndpointNotice, setRangeEndpointNotice] = useState('')
   const fitStudyArea = useCallback(() => {
@@ -153,6 +157,8 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
     selectedBuildingPanoramaKey,
     buildingFloorColorMode,
     buildingObservationMode,
+    buildingUseFootprintOverlay,
+    buildingUseFilter,
   } = props
 
   useEffect(() => {
@@ -311,7 +317,7 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
         type: 'fill',
         source: 'footprint-overlay',
         paint: {
-          'fill-color': FOOTPRINT_USE_COLOR_EXPRESSION as unknown as string,
+          'fill-color': ['get', 'display_color'],
           'fill-opacity': 0.45,
         },
       })
@@ -320,7 +326,7 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
         type: 'line',
         source: 'footprint-overlay',
         paint: {
-          'line-color': FOOTPRINT_USE_COLOR_EXPRESSION as unknown as string,
+          'line-color': ['get', 'display_color'],
           'line-width': 1,
         },
       })
@@ -400,6 +406,7 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
         const studyArea = await fetchStudyArea(abortController.signal)
         if (!active) return
         if (studyArea.features.length === 0) {
+          propsRef.current.onStudyAreaLoad?.(null)
           setLoadState('empty')
           setMessage('No official study area is available in the database.')
           return
@@ -411,11 +418,12 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
           studyAreaBoundsRef.current = bounds
           map.fitBounds(bounds, { padding: 72, maxZoom: 14, duration: 0 })
         }
-        setMetadata(studyArea.features[0].properties)
+        propsRef.current.onStudyAreaLoad?.(studyArea.features[0].properties)
         setLoadState('ready')
         void loadRoadData()
       } catch (error) {
         if (!active || (error instanceof DOMException && error.name === 'AbortError')) return
+        propsRef.current.onStudyAreaLoad?.(null)
         setLoadState('error')
         setMessage('Could not load the official boundary. Confirm that FastAPI is running on port 8000.')
       }
@@ -515,6 +523,14 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
             .setLngLat(event.lngLat)
             .setDOMContent(footprintInfoContent(footprint.properties ?? {}))
             .addTo(map)
+          const evidenceObservationId = Number(footprint.properties?.[
+            propsRef.current.buildingFloorColorMode
+              ? 'floor_evidence_observation_id'
+              : 'evidence_observation_id'
+          ])
+          if (Number.isInteger(evidenceObservationId) && evidenceObservationId > 0) {
+            propsRef.current.onBuildingFootprintEvidenceSelect?.(evidenceObservationId)
+          }
           return
         }
       }
@@ -646,12 +662,15 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
     }
 
     const updateCursor = (event: MapMouseEvent) => {
+      if (cursorCoordinateRef.current) {
+        cursorCoordinateRef.current.textContent = `${event.lngLat.lat.toFixed(6)}, ${event.lngLat.lng.toFixed(6)}`
+      }
       if (propsRef.current.streetRangeDrawing) {
         map.getCanvas().style.cursor = 'crosshair'
         return
       }
       const features = map.queryRenderedFeatures(event.point, {
-        layers: ['urban-visual-road-segments', 'urban-visual-rectified-segments', 'building-observations', 'inventory-observations', 'solar-potential', 'logical-corridors', 'streetview-verified'],
+        layers: ['urban-visual-road-segments', 'urban-visual-rectified-segments', 'building-observations', 'inventory-observations', 'solar-potential', 'footprint-overlay-fill', 'logical-corridors', 'streetview-verified'],
       })
       map.getCanvas().style.cursor = features.length > 0 ? 'pointer' : ''
     }
@@ -845,12 +864,55 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
 
   useEffect(() => {
     if (!mapRef.current || loadState !== 'ready') return
-    const visible = activeModule === 'satellite' && footprintOverlay
-    setData(
-      'footprint-overlay',
-      (visible ? footprintOverlay : EMPTY_POINTS) as GeoJSONSourceSpecification['data'],
-    )
-  }, [activeModule, loadState, footprintOverlay, setData])
+    if (activeModule === 'satellite' && footprintOverlay) {
+      setData('footprint-overlay', {
+        ...footprintOverlay,
+        features: footprintOverlay.features.map((feature) => ({
+          ...feature,
+          properties: {
+            ...feature.properties,
+            display_color: feature.properties.source === 'open_buildings' ? '#16a34a' : '#f97316',
+          },
+        })),
+      } as GeoJSONSourceSpecification['data'])
+      return
+    }
+    if (activeModule === 'property'
+      && buildingUseFootprintOverlay
+      && (buildingUseFilter || buildingFloorColorMode)) {
+      const features = buildingUseFootprintOverlay.features.flatMap((feature) => {
+        const properties = feature.properties
+        const floorColor = buildingFloorColorMode
+          ? buildingFloorMarkerColor(properties.visible_floors)
+          : null
+        const visible = buildingFloorColorMode
+          ? floorColor !== null
+          : buildingUsePolygonIsVisible(properties.use_class, buildingUseFilter ?? null)
+        if (!visible) return []
+        return [{
+          ...feature,
+          properties: {
+            ...properties,
+            display_color: floorColor ?? FOOTPRINT_USE_STYLE[properties.use_class].color,
+          },
+        }]
+      })
+      setData('footprint-overlay', {
+        type: 'FeatureCollection',
+        features,
+      } as GeoJSONSourceSpecification['data'])
+      return
+    }
+    setData('footprint-overlay', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
+  }, [
+    activeModule,
+    buildingFloorColorMode,
+    buildingUseFilter,
+    buildingUseFootprintOverlay,
+    loadState,
+    footprintOverlay,
+    setData,
+  ])
 
   useEffect(() => {
     if (!mapRef.current || loadState !== 'ready') return
@@ -920,14 +982,10 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
           </label>
           <label className="is-disabled"><input disabled type="checkbox" /> Parcels</label>
         </div>
-        {loadState === 'ready' && metadata && (
-          <div className="study-area-summary">
-            <span>Official study boundary</span>
-            <strong>{metadata.townname} - Ward {metadata.ward_lgd_name}</strong>
-            <p>{metadata.zone}, {metadata.state}</p>
-            <small>Source: FarmwiseAI-provided study boundary</small>
-          </div>
-        )}
+        <output className="map-cursor-coordinate" aria-live="off">
+          <span>Centroid</span>
+          <strong ref={cursorCoordinateRef}>Move cursor over map</strong>
+        </output>
         <div className="map-toolbar__status">
           <button
             aria-label="Fit official study boundary in map"
@@ -943,7 +1001,6 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
             <span>Fit boundary</span>
           </button>
           {props.toolbarActions}
-          <span className="demo-pill">MapLibre · OpenStreetMap</span>
         </div>
       </div>
       <div className="map-canvas map-canvas--live">

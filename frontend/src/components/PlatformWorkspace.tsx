@@ -63,6 +63,7 @@ import {
   type RoadSummary,
   type SolarPotentialMapBuilding,
   type SolarPotentialScan,
+  type StudyAreaProperties,
   type StreetRangeAnalysisResult,
   type StreetRangeDomain,
   type BuildingFootprintOverlay,
@@ -192,6 +193,7 @@ function inventoryPointLocation(
 
 function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [mapProvider, setMapProvider] = useState<'google' | 'maplibre'>('google')
+  const [studyAreaMetadata, setStudyAreaMetadata] = useState<StudyAreaProperties | null>(null)
   const [selectedRoad, setSelectedRoad] = useState<RoadFeature | null>(null)
   const [roadClickLocation, setRoadClickLocation] = useState<RoadClickLocation | null>(null)
   const [streetViewPosition, setStreetViewPosition] = useState<RoadClickLocation | null>(null)
@@ -470,6 +472,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const streetViewRequestRevision = useRef(0)
   const currentLocationLookupRevision = useRef(0)
   const attemptedPanoramaRefreshes = useRef(new Set<string>())
+  const pendingBuildingEvidenceObservationId = useRef<number | null>(null)
   const selectedRoadId = selectedRoad?.properties.id
   const selectedRoadStreetName = selectedRoad?.properties.street_name
   const buildingAreaRunId = buildingAreaRun.runId
@@ -724,6 +727,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     ) ?? allBuildingObservations.find(
       (item) => item.observation_id === observationId,
     )
+    pendingBuildingEvidenceObservationId.current = observation ? null : observationId
     const resolvedAirConditionerIndex = airConditionerIndex ?? (
       selectedBuildingCharacteristic === 'air-conditioner' && observation
         ? buildingAirConditionerDetections(observation)[0]?.index
@@ -785,6 +789,15 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     streetRangeBuildingObservations,
     streetViewSelectionSource,
   ])
+
+  useEffect(() => {
+    const observationId = pendingBuildingEvidenceObservationId.current
+    if (observationId == null) return
+    if (!allBuildingObservations.some(
+      (observation) => observation.observation_id === observationId,
+    )) return
+    handleBuildingObservationSelect(observationId)
+  }, [allBuildingObservations, handleBuildingObservationSelect])
 
   const handleClearBuildingPanoramaSelection = useCallback(() => {
     setSelectedBuildingPanoramaKey(null)
@@ -1890,18 +1903,26 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   return (
     <main className="workspace">
       <header className="workspace-header">
-        <div className="workspace-header__left">
-          <Brand compact />
-          <button className="back-button" onClick={onExit} type="button">
-            <span aria-hidden="true">←</span>
-            <span className="back-label-wide">Return to website</span>
-            <span className="back-label-short">Home</span>
-          </button>
+        <div className="workspace-header__content">
+          <div className="workspace-header__left">
+            <Brand compact />
+            <button className="back-button" onClick={onExit} type="button">
+              <span aria-hidden="true">←</span>
+              <span className="back-label-wide">Return to website</span>
+              <span className="back-label-short">Home</span>
+            </button>
+          </div>
+          <div className="workspace-state">
+            <span className="status-dot" /> LIVE MAP . PROTOYPE INTELLIGENCE WORKSPACE
+          </div>
+          <div className="workspace-study-area" aria-live="polite">
+            <span>Official study area</span>
+            <strong>{studyAreaMetadata
+              ? `${studyAreaMetadata.townname} · Ward ${studyAreaMetadata.ward_lgd_name}`
+              : 'Loading boundary…'}</strong>
+            <small>FarmwiseAI-provided study boundary</small>
+          </div>
         </div>
-        <div className="workspace-state">
-          <span className="status-dot" /> Live map · prototype intelligence workspace
-        </div>
-        <div className="workspace-header__spacer" aria-hidden="true" />
       </header>
 
       <div className="workspace-grid">
@@ -1947,6 +1968,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           buildingUseFootprintOverlay={buildingUseFootprintOverlay}
           buildingUseFilter={selectedBuildingCharacteristic === 'building-usage'
             ? 'residential'
+            : selectedBuildingCharacteristic === 'mixed-use'
+              ? 'mixed_use'
             : selectedBuildingCharacteristic === 'commercial'
               ? 'commercial'
               : null}
@@ -1987,6 +2010,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           onLogicalStreetChange={setCurrentLogicalStreet}
           onRoadSelect={handleRoadSelect}
           onSummaryLoad={handleSummaryLoad}
+          onStudyAreaLoad={setStudyAreaMetadata}
           resolvedStreet={resolvedStreet}
           resultObservations={resultObservations.filter((observation) => (
             observationIsVisibleForModule(activeIntelligenceModule, observation.category)
@@ -2018,7 +2042,6 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           toolbarActions={(
             <>
               <label className="map-provider-selector">
-                Map
                 <select
                   aria-label="Map provider"
                   disabled={activeIntelligenceModule === 'satellite'}

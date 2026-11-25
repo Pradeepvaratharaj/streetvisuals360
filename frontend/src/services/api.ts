@@ -984,7 +984,7 @@ export async function fetchBuildingFootprintComparison(
   return batchResponse<BuildingFootprintComparison>(response)
 }
 
-export type BuildingUseClass = 'residential' | 'commercial' | 'other' | 'unclassified'
+export type BuildingUseClass = 'residential' | 'commercial' | 'mixed_use' | 'other' | 'unclassified'
 
 export type BuildingFootprintOverlay = {
   type: 'FeatureCollection'
@@ -1023,6 +1023,8 @@ export type BuildingUseFootprintOverlay = {
       use_class: BuildingUseClass
       observations: number
       evidence_observation_id: number | null
+      visible_floors: number | null
+      floor_evidence_observation_id: number | null
       area_m2: number | null
       confidence: number | null
     }

@@ -17,6 +17,7 @@ export function satelliteFootprintIsVisible(
 export const FOOTPRINT_USE_STYLE: Record<BuildingUseClass, { color: string; label: string }> = {
   residential: { color: '#2563eb', label: 'Residential' },
   commercial: { color: '#dc2626', label: 'Commercial' },
+  mixed_use: { color: '#eab308', label: 'Residential + commercial' },
   other: { color: '#8b5cf6', label: 'Other use' },
   unclassified: { color: '#94a3b8', label: 'Not classified (no Street View sighting)' },
 }
@@ -26,13 +27,14 @@ export const FOOTPRINT_USE_COLOR_EXPRESSION = [
   ['get', 'use_class'],
   'residential', FOOTPRINT_USE_STYLE.residential.color,
   'commercial', FOOTPRINT_USE_STYLE.commercial.color,
+  'mixed_use', FOOTPRINT_USE_STYLE.mixed_use.color,
   'other', FOOTPRINT_USE_STYLE.other.color,
   FOOTPRINT_USE_STYLE.unclassified.color,
 ] as const
 
 export function buildingUsePolygonIsVisible(
   useClass: BuildingUseClass,
-  activeFilter: 'residential' | 'commercial' | null,
+  activeFilter: 'residential' | 'commercial' | 'mixed_use' | null,
 ): boolean {
   return activeFilter !== null && useClass === activeFilter
 }

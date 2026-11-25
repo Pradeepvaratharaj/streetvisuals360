@@ -91,6 +91,8 @@ WITH sightings AS (
     SELECT DISTINCT ON (a.observation_id)
            a.observation_id, a.geom,
            b.building_use, COALESCE(b.use_confidence, 1.0) AS weight,
+           b.visible_floors, COALESCE(b.floor_confidence, 0.0) AS floor_weight,
+           b.frontage_type, b.commercial_activity, b.attributes,
            e.heading
              + degrees(atan(
                  (((b.attributes #>> '{bbox_normalized,x1}')::float
@@ -102,16 +104,26 @@ WITH sightings AS (
     JOIN observation_evidence e ON e.observation_id = a.observation_id
     WHERE a.intelligence_type = 'building'
       AND a.metadata->>'observation_set' IS DISTINCT FROM 'old'
-      AND b.building_use IS NOT NULL AND b.building_use <> 'unknown'
+      AND ((b.building_use IS NOT NULL AND b.building_use <> 'unknown')
+           OR b.visible_floors IS NOT NULL)
       AND e.heading IS NOT NULL
       AND b.attributes #>> '{bbox_normalized,x1}' IS NOT NULL
       AND b.attributes #>> '{bbox_normalized,x2}' IS NOT NULL
     ORDER BY a.observation_id, e.evidence_id
 ), votes AS (
     SELECT n.id, s.observation_id,
-           CASE WHEN s.building_use IN ('residential', 'commercial')
-                THEN s.building_use ELSE 'other' END AS use_class,
-           s.weight
+           CASE
+             WHEN s.building_use = 'mixed_use'
+               OR (s.building_use = 'residential' AND (
+                 s.frontage_type IN ('ground_floor_shop', 'mixed')
+                 OR s.commercial_activity IN ('shopfront', 'restaurant')
+                 OR COALESCE(s.attributes->>'signage_text', '') <> ''
+               )) THEN 'mixed_use'
+             WHEN s.building_use IN ('residential', 'commercial') THEN s.building_use
+             WHEN s.building_use IS NOT NULL AND s.building_use <> 'unknown' THEN 'other'
+             ELSE NULL
+           END AS use_class,
+           s.weight, s.visible_floors, s.floor_weight
     FROM sightings s
     CROSS JOIN LATERAL (
         SELECT f.id FROM open_building_footprints f
@@ -125,6 +137,7 @@ WITH sightings AS (
     SELECT id,
            SUM(weight) FILTER (WHERE use_class = 'residential') AS res,
            SUM(weight) FILTER (WHERE use_class = 'commercial') AS com,
+           SUM(weight) FILTER (WHERE use_class = 'mixed_use') AS mix,
            SUM(weight) FILTER (WHERE use_class = 'other') AS oth,
            COUNT(*) AS observations,
            (ARRAY_AGG(observation_id ORDER BY weight DESC, observation_id)
@@ -132,13 +145,20 @@ WITH sightings AS (
            (ARRAY_AGG(observation_id ORDER BY weight DESC, observation_id)
                FILTER (WHERE use_class = 'commercial'))[1] AS commercial_evidence_id,
            (ARRAY_AGG(observation_id ORDER BY weight DESC, observation_id)
-               FILTER (WHERE use_class = 'other'))[1] AS other_evidence_id
+               FILTER (WHERE use_class = 'mixed_use'))[1] AS mixed_use_evidence_id,
+           (ARRAY_AGG(observation_id ORDER BY weight DESC, observation_id)
+               FILTER (WHERE use_class = 'other'))[1] AS other_evidence_id,
+           (ARRAY_AGG(visible_floors ORDER BY floor_weight DESC, weight DESC, observation_id)
+               FILTER (WHERE visible_floors IS NOT NULL AND visible_floors > 0))[1] AS visible_floors,
+           (ARRAY_AGG(observation_id ORDER BY floor_weight DESC, weight DESC, observation_id)
+               FILTER (WHERE visible_floors IS NOT NULL AND visible_floors > 0))[1] AS floor_evidence_id
     FROM votes GROUP BY id
 )
 SELECT f.id::text, f.area_in_meters, f.confidence, ST_AsGeoJSON(f.geom, 6),
-       COALESCE(s.res, 0), COALESCE(s.com, 0), COALESCE(s.oth, 0),
+       COALESCE(s.res, 0), COALESCE(s.com, 0), COALESCE(s.mix, 0), COALESCE(s.oth, 0),
        COALESCE(s.observations, 0), s.residential_evidence_id,
-       s.commercial_evidence_id, s.other_evidence_id
+       s.commercial_evidence_id, s.mixed_use_evidence_id, s.other_evidence_id,
+       s.visible_floors, s.floor_evidence_id
 FROM open_building_footprints f
 LEFT JOIN scored s ON s.id = f.id
 """
@@ -147,9 +167,13 @@ LEFT JOIN scored s ON s.id = f.id
 USE_RAY_REACH_METERS = 40
 
 
-def classify_use(residential: float, commercial: float, other: float) -> str:
-    if residential == 0 and commercial == 0 and other == 0:
+def classify_use(
+    residential: float, commercial: float, other: float, mixed_use: float = 0
+) -> str:
+    if residential == 0 and commercial == 0 and other == 0 and mixed_use == 0:
         return "unclassified"
+    if mixed_use > 0 and mixed_use >= max(residential, commercial, other):
+        return "mixed_use"
     if commercial >= residential and commercial >= other:
         return "commercial"
     if residential >= other:
@@ -169,15 +193,20 @@ def compute_use_overlay() -> dict[str, Any]:
             "Building use overlay is unavailable"
         ) from error
     features = []
-    counts = {"residential": 0, "commercial": 0, "other": 0, "unclassified": 0}
+    counts = {
+        "residential": 0, "commercial": 0, "mixed_use": 0,
+        "other": 0, "unclassified": 0,
+    }
     for (
-        fid, area, confidence, geometry, res, com, oth, observations,
-        residential_evidence_id, commercial_evidence_id, other_evidence_id,
+        fid, area, confidence, geometry, res, com, mix, oth, observations,
+        residential_evidence_id, commercial_evidence_id, mixed_use_evidence_id,
+        other_evidence_id, visible_floors, floor_evidence_id,
     ) in rows:
-        use_class = classify_use(float(res), float(com), float(oth))
+        use_class = classify_use(float(res), float(com), float(oth), float(mix))
         evidence_observation_id = {
             "residential": residential_evidence_id,
             "commercial": commercial_evidence_id,
+            "mixed_use": mixed_use_evidence_id,
             "other": other_evidence_id,
         }.get(use_class)
         counts[use_class] += 1
@@ -192,6 +221,8 @@ def compute_use_overlay() -> dict[str, Any]:
                 "area_m2": round(float(area), 1) if area is not None else None,
                 "confidence": confidence,
                 "evidence_observation_id": evidence_observation_id,
+                "visible_floors": visible_floors,
+                "floor_evidence_observation_id": floor_evidence_id,
             },
         })
     return {"type": "FeatureCollection", "features": features, "counts": counts}

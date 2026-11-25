@@ -50,9 +50,10 @@ test('satellite popup building use comes from the Building Properties overlay', 
   })
 })
 
-test('building property classifications use blue residential and red commercial polygons', () => {
+test('building property classifications use blue residential, red commercial, and yellow mixed-use polygons', () => {
   assert.equal(FOOTPRINT_USE_STYLE.residential.color, '#2563eb')
   assert.equal(FOOTPRINT_USE_STYLE.commercial.color, '#dc2626')
+  assert.equal(FOOTPRINT_USE_STYLE.mixed_use.color, '#eab308')
 })
 
 test('classification polygons appear only for the pressed building-use filter', () => {
@@ -60,6 +61,8 @@ test('classification polygons appear only for the pressed building-use filter', 
   assert.equal(buildingUsePolygonIsVisible('residential', 'residential'), true)
   assert.equal(buildingUsePolygonIsVisible('commercial', 'residential'), false)
   assert.equal(buildingUsePolygonIsVisible('commercial', 'commercial'), true)
+  assert.equal(buildingUsePolygonIsVisible('mixed_use', 'mixed_use'), true)
+  assert.equal(buildingUsePolygonIsVisible('mixed_use', 'residential'), false)
 })
 
 test('classified building popup exposes saved Street View evidence availability', () => {
