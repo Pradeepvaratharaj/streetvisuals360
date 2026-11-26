@@ -181,6 +181,25 @@ export type StudyAreaCollection = {
   }>
 }
 
+export type SecondaryStudyAreaProperties = Omit<StudyAreaProperties, 'data_source'> & {
+  ward_name: string
+  boundary_role: 'secondary'
+  data_source: 'OPENCITY_MADURAI_WARDS_2024'
+}
+
+export type SecondaryStudyAreaCollection = {
+  type: 'FeatureCollection'
+  features: Array<{
+    type: 'Feature'
+    id?: string
+    geometry: {
+      type: 'MultiPolygon'
+      coordinates: number[][][][]
+    }
+    properties: SecondaryStudyAreaProperties
+  }>
+}
+
 export type RoadProperties = {
   id: number
   source_id: string
@@ -930,6 +949,34 @@ export async function fetchStudyArea(signal: AbortSignal): Promise<StudyAreaColl
     throw new Error('Study-area response is not valid GeoJSON')
   }
 
+  return data
+}
+
+function isSecondaryStudyAreaCollection(value: unknown): value is SecondaryStudyAreaCollection {
+  if (!value || typeof value !== 'object') return false
+  const collection = value as Partial<SecondaryStudyAreaCollection>
+  return collection.type === 'FeatureCollection' &&
+    Array.isArray(collection.features) &&
+    collection.features.every((feature) =>
+      feature.type === 'Feature' &&
+      feature.geometry?.type === 'MultiPolygon' &&
+      Array.isArray(feature.geometry.coordinates) &&
+      feature.properties?.boundary_role === 'secondary' &&
+      feature.properties.data_source === 'OPENCITY_MADURAI_WARDS_2024')
+}
+
+export async function fetchSecondaryStudyArea(
+  signal: AbortSignal,
+): Promise<SecondaryStudyAreaCollection> {
+  const response = await fetch(`${API_BASE_URL}/study-area/secondary`, {
+    headers: { Accept: 'application/geo+json, application/json' },
+    signal,
+  })
+  if (!response.ok) throw new Error('Secondary study-area request failed')
+  const data: unknown = await response.json()
+  if (!isSecondaryStudyAreaCollection(data)) {
+    throw new Error('Secondary study-area response is not valid GeoJSON')
+  }
   return data
 }
 

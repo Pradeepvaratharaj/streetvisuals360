@@ -18,6 +18,7 @@ import {
   fetchCorridors,
   fetchRoads,
   fetchRoadSummary,
+  fetchSecondaryStudyArea,
   fetchStreetViewCoverage,
   fetchStudyArea,
   type RoadFeature,
@@ -53,7 +54,11 @@ const BASEMAP_STYLE: StyleSpecification = {
 }
 
 type LoadState = 'loading' | 'ready' | 'empty' | 'error'
-type LayerVisibility = { studyArea: boolean; streetViewCoverage: boolean }
+type LayerVisibility = {
+  studyArea: boolean
+  secondaryStudyArea: boolean
+  streetViewCoverage: boolean
+}
 type PointFeature = {
   type: 'Feature'
   geometry: { type: 'Point'; coordinates: [number, number] }
@@ -116,6 +121,7 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
   const mapContainer = useRef<HTMLDivElement>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
   const studyAreaBoundsRef = useRef<LngLatBounds | null>(null)
+  const secondaryStudyAreaBoundsRef = useRef<LngLatBounds | null>(null)
   const reloadRoadsRef = useRef<(() => Promise<void>) | null>(null)
   const roadsByIdRef = useRef(new Map<number, RoadFeature>())
   const coverageRef = useRef<StreetViewCoverageCollection['features']>([])
@@ -132,7 +138,11 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
   const [loadState, setLoadState] = useState<LoadState>('loading')
   const [roadState, setRoadState] = useState<LoadState>('loading')
   const [message, setMessage] = useState('Loading OpenStreetMap and official study area...')
-  const [layers, setLayers] = useState<LayerVisibility>({ studyArea: true, streetViewCoverage: false })
+  const [layers, setLayers] = useState<LayerVisibility>({
+    studyArea: true,
+    secondaryStudyArea: true,
+    streetViewCoverage: false,
+  })
   const [selectedLogicalStreet, setSelectedLogicalStreet] = useState<LogicalStreetContext | null>(
     props.logicalStreetSelection ?? null,
   )
@@ -142,6 +152,12 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
   const fitStudyArea = useCallback(() => {
     const map = mapRef.current
     const bounds = studyAreaBoundsRef.current
+    if (!map || !bounds || bounds.isEmpty()) return
+    map.fitBounds(bounds, { padding: 72, maxZoom: 14, duration: 350 })
+  }, [])
+  const fitSecondaryStudyArea = useCallback(() => {
+    const map = mapRef.current
+    const bounds = secondaryStudyAreaBoundsRef.current
     if (!map || !bounds || bounds.isEmpty()) return
     map.fitBounds(bounds, { padding: 72, maxZoom: 14, duration: 350 })
   }, [])
@@ -164,6 +180,12 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
   useEffect(() => {
     propsRef.current = props
   }, [props])
+
+  useEffect(() => {
+    if (loadState !== 'ready') return
+    if (props.boundaryView === 'secondary') fitSecondaryStudyArea()
+    else fitStudyArea()
+  }, [fitSecondaryStudyArea, fitStudyArea, loadState, props.boundaryView])
 
   const setData = useCallback((sourceId: string, data: GeoJSONSourceSpecification['data']) => {
     const source = mapRef.current?.getSource(sourceId) as GeoJSONSource | undefined
@@ -223,6 +245,19 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
         type: 'line',
         source: 'official-study-area',
         paint: { 'line-color': '#f97316', 'line-width': 3.25 },
+      })
+      addGeoJsonSource('secondary-study-area', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
+      map.addLayer({
+        id: 'secondary-study-area-fill',
+        type: 'fill',
+        source: 'secondary-study-area',
+        paint: { 'fill-color': '#a78bfa', 'fill-opacity': 0.14 },
+      })
+      map.addLayer({
+        id: 'secondary-study-area-outline',
+        type: 'line',
+        source: 'secondary-study-area',
+        paint: { 'line-color': '#7c3aed', 'line-width': 3.25 },
       })
       addGeoJsonSource('road-network', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
       addLine('road-network-hit', 'road-network', '#000000', 14, 0.01)
@@ -403,7 +438,10 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
 
     const loadStudyArea = async () => {
       try {
-        const studyArea = await fetchStudyArea(abortController.signal)
+        const [studyArea, secondaryStudyArea] = await Promise.all([
+          fetchStudyArea(abortController.signal),
+          fetchSecondaryStudyArea(abortController.signal).catch(() => null),
+        ])
         if (!active) return
         if (studyArea.features.length === 0) {
           propsRef.current.onStudyAreaLoad?.(null)
@@ -412,6 +450,14 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
           return
         }
         setData('official-study-area', studyArea as GeoJSONSourceSpecification['data'])
+        if (secondaryStudyArea) {
+          setData('secondary-study-area', secondaryStudyArea as GeoJSONSourceSpecification['data'])
+          const secondaryBounds = new LngLatBounds()
+          secondaryStudyArea.features.forEach((feature) => (
+            extendBounds(secondaryBounds, feature.geometry.coordinates)
+          ))
+          secondaryStudyAreaBoundsRef.current = secondaryBounds
+        }
         const bounds = new LngLatBounds()
         studyArea.features.forEach((feature) => extendBounds(bounds, feature.geometry.coordinates))
         if (!bounds.isEmpty()) {
@@ -700,6 +746,8 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
       mountedRange.endMarker?.remove()
       map.remove()
       mapRef.current = null
+      studyAreaBoundsRef.current = null
+      secondaryStudyAreaBoundsRef.current = null
     }
   }, [setData])
 
@@ -711,6 +759,8 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
     if (!mapRef.current || loadState !== 'ready') return
     mapRef.current.setLayoutProperty('official-study-area-fill', 'visibility', layers.studyArea ? 'visible' : 'none')
     mapRef.current.setLayoutProperty('official-study-area-outline', 'visibility', layers.studyArea ? 'visible' : 'none')
+    mapRef.current.setLayoutProperty('secondary-study-area-fill', 'visibility', layers.secondaryStudyArea ? 'visible' : 'none')
+    mapRef.current.setLayoutProperty('secondary-study-area-outline', 'visibility', layers.secondaryStudyArea ? 'visible' : 'none')
     const coverageVisible = layers.streetViewCoverage || streetRangeDrawing || props.urbanVisualActive
     mapRef.current.setLayoutProperty('streetview-verified', 'visibility', coverageVisible ? 'visible' : 'none')
     mapRef.current.setLayoutProperty('road-network-hit', 'visibility', coverageVisible ? 'visible' : 'none')
@@ -975,6 +1025,10 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
           <label>
             <input checked={layers.studyArea} onChange={(event) => setLayers((current) => ({ ...current, studyArea: event.target.checked }))} type="checkbox" />
             Study area
+          </label>
+          <label>
+            <input checked={layers.secondaryStudyArea} onChange={(event) => setLayers((current) => ({ ...current, secondaryStudyArea: event.target.checked }))} type="checkbox" />
+            Secondary boundary
           </label>
           <label>
             <input checked={layers.streetViewCoverage || streetRangeDrawing} disabled={streetRangeDrawing} onChange={(event) => setLayers((current) => ({ ...current, streetViewCoverage: event.target.checked }))} type="checkbox" />

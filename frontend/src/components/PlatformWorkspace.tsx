@@ -81,6 +81,11 @@ import {
 } from '../services/api'
 import type { IntelligenceMapCallbacks, MapFocusTarget } from '../types/intelligence'
 import {
+  observeWorkspaceLanguage,
+  WORKSPACE_LANGUAGE_STORAGE_KEY,
+  type WorkspaceLanguage,
+} from '../utils/workspaceLanguage'
+import {
   buildingUsePopupSummaries,
   modeledRoofShapeFromSegments,
   type RooftopPopupSummary,
@@ -192,8 +197,13 @@ function inventoryPointLocation(
 }
 
 function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
+  const workspaceRootRef = useRef<HTMLElement | null>(null)
+  const [workspaceLanguage, setWorkspaceLanguage] = useState<WorkspaceLanguage>(() => (
+    window.localStorage.getItem(WORKSPACE_LANGUAGE_STORAGE_KEY) === 'ta' ? 'ta' : 'en'
+  ))
   const [mapProvider, setMapProvider] = useState<'google' | 'maplibre'>('google')
   const [studyAreaMetadata, setStudyAreaMetadata] = useState<StudyAreaProperties | null>(null)
+  const [boundaryView, setBoundaryView] = useState<'primary' | 'secondary'>('primary')
   const [selectedRoad, setSelectedRoad] = useState<RoadFeature | null>(null)
   const [roadClickLocation, setRoadClickLocation] = useState<RoadClickLocation | null>(null)
   const [streetViewPosition, setStreetViewPosition] = useState<RoadClickLocation | null>(null)
@@ -473,6 +483,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const currentLocationLookupRevision = useRef(0)
   const attemptedPanoramaRefreshes = useRef(new Set<string>())
   const pendingBuildingEvidenceObservationId = useRef<number | null>(null)
+  const pendingBuildingEvidenceFocusMap = useRef(true)
   const selectedRoadId = selectedRoad?.properties.id
   const selectedRoadStreetName = selectedRoad?.properties.street_name
   const buildingAreaRunId = buildingAreaRun.runId
@@ -721,6 +732,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     observationId: number,
     panoramaKey?: string,
     airConditionerIndex?: number,
+    focusMap = true,
   ) => {
     const observation = streetRangeBuildingObservations.find(
       (item) => item.observation_id === observationId,
@@ -728,6 +740,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       (item) => item.observation_id === observationId,
     )
     pendingBuildingEvidenceObservationId.current = observation ? null : observationId
+    pendingBuildingEvidenceFocusMap.current = focusMap
     const resolvedAirConditionerIndex = airConditionerIndex ?? (
       selectedBuildingCharacteristic === 'air-conditioner' && observation
         ? buildingAirConditionerDetections(observation)[0]?.index
@@ -756,7 +769,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     const evidencePosition = inventoryPointLocation(
       panorama?.camera_location ?? null,
     ) ?? position
-    if (position) {
+    if (position && focusMap) {
       setMapFocusTarget({
         domain: 'property',
         recordId: String(observationId),
@@ -796,8 +809,17 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     if (!allBuildingObservations.some(
       (observation) => observation.observation_id === observationId,
     )) return
-    handleBuildingObservationSelect(observationId)
+    handleBuildingObservationSelect(
+      observationId,
+      undefined,
+      undefined,
+      pendingBuildingEvidenceFocusMap.current,
+    )
   }, [allBuildingObservations, handleBuildingObservationSelect])
+
+  const handleBuildingFootprintEvidenceSelect = useCallback((observationId: number) => {
+    handleBuildingObservationSelect(observationId, undefined, undefined, false)
+  }, [handleBuildingObservationSelect])
 
   const handleClearBuildingPanoramaSelection = useCallback(() => {
     setSelectedBuildingPanoramaKey(null)
@@ -1895,13 +1917,32 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     streetViewPosition,
   ])
 
+  useEffect(() => {
+    const root = workspaceRootRef.current
+    if (!root) return
+    const previousDocumentLanguage = document.documentElement.lang
+    const documentLanguage = workspaceLanguage === 'ta' ? 'ta' : 'en'
+    root.lang = documentLanguage
+    document.documentElement.lang = documentLanguage
+    window.localStorage.setItem(WORKSPACE_LANGUAGE_STORAGE_KEY, workspaceLanguage)
+    const stopObserving = observeWorkspaceLanguage(root, workspaceLanguage)
+    return () => {
+      stopObserving()
+      document.documentElement.lang = previousDocumentLanguage
+    }
+  }, [workspaceLanguage])
+
+  const toggleWorkspaceLanguage = useCallback(() => {
+    setWorkspaceLanguage((current) => current === 'en' ? 'ta' : 'en')
+  }, [])
+
   const effectiveMapProvider = mapProviderForModule(activeIntelligenceModule, mapProvider)
   const ActiveStudyAreaMap = effectiveMapProvider === 'google'
     ? GoogleStudyAreaMap
     : MapLibreStudyAreaMap
 
   return (
-    <main className="workspace">
+    <main className="workspace" ref={workspaceRootRef}>
       <header className="workspace-header">
         <div className="workspace-header__content">
           <div className="workspace-header__left">
@@ -1912,15 +1953,50 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
               <span className="back-label-short">Home</span>
             </button>
           </div>
-          <div className="workspace-state">
-            <span className="status-dot" /> LIVE MAP . PROTOYPE INTELLIGENCE WORKSPACE
+          <div className="workspace-header__center">
+            <div className="workspace-state">
+              <span className="status-dot" /> LIVE MAP · PROTOTYPE INTELLIGENCE WORKSPACE
+            </div>
+            <div
+              aria-label="Workspace language"
+              className="workspace-language"
+              data-no-translate="true"
+              role="group"
+            >
+              <span className={workspaceLanguage === 'en' ? 'is-active' : ''}>EN</span>
+              <button
+                aria-label={workspaceLanguage === 'en'
+                  ? 'Switch workspace language to Tamil'
+                  : 'பணியக மொழியை ஆங்கிலத்திற்கு மாற்றவும்'}
+                aria-pressed={workspaceLanguage === 'ta'}
+                className={`workspace-language__switch${workspaceLanguage === 'ta' ? ' is-tamil' : ''}`}
+                onClick={toggleWorkspaceLanguage}
+                title={workspaceLanguage === 'en' ? 'தமிழுக்கு மாற்றவும்' : 'Switch to English'}
+                type="button"
+              >
+                <span aria-hidden="true" />
+              </button>
+              <span className={workspaceLanguage === 'ta' ? 'is-active' : ''}>தமிழ்</span>
+            </div>
           </div>
-          <div className="workspace-study-area" aria-live="polite">
+          <div className="workspace-study-area">
             <span>Official study area</span>
-            <strong>{studyAreaMetadata
-              ? `${studyAreaMetadata.townname} · Ward ${studyAreaMetadata.ward_lgd_name}`
-              : 'Loading boundary…'}</strong>
-            <small>FarmwiseAI-provided study boundary</small>
+            <label>
+              <span className="sr-only">Choose boundary to view</span>
+              <select
+                aria-label="Choose boundary to view"
+                onChange={(event) => setBoundaryView(event.target.value as 'primary' | 'secondary')}
+                value={boundaryView}
+              >
+                <option value="primary">{studyAreaMetadata
+                  ? `${studyAreaMetadata.townname} · Ward ${studyAreaMetadata.ward_lgd_name} · Primary`
+                  : 'Loading primary boundary…'}</option>
+                <option value="secondary">Thiruparankundram · Ward 97 · Secondary</option>
+              </select>
+            </label>
+            <small>{boundaryView === 'primary'
+              ? 'FarmwiseAI-provided study boundary'
+              : 'Secondary reference boundary · OpenCity 2024'}</small>
           </div>
         </div>
       </header>
@@ -1928,6 +2004,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       <div className="workspace-grid">
         <ActiveStudyAreaMap
           activeModule={activeIntelligenceModule}
+          boundaryView={boundaryView}
           urbanVisualActive={activeIntelligenceModule === 'urban' && urbanVisualCategory !== null}
           urbanVisualMarkers={activeIntelligenceModule === 'urban' ? visualMarkers : []}
           urbanVisualError={urbanVisualError || (urbanVisualResults && !urbanVisualResults.views.length
@@ -2006,7 +2083,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           selectedBuildingObservationId={selectedBuildingObservationId}
           selectedBuildingPanoramaKey={selectedBuildingPanoramaKey}
           onBuildingObservationSelect={handleBuildingObservationSelect}
-          onBuildingFootprintEvidenceSelect={handleBuildingObservationSelect}
+          onBuildingFootprintEvidenceSelect={handleBuildingFootprintEvidenceSelect}
           onLogicalStreetChange={setCurrentLogicalStreet}
           onRoadSelect={handleRoadSelect}
           onSummaryLoad={handleSummaryLoad}

@@ -4,7 +4,11 @@ from pathlib import Path
 from database import get_database_connection
 
 STUDY_AREA_PATH = Path(__file__).resolve().parents[1] / "data" / "Study_area.geojson"
+SECONDARY_STUDY_AREA_PATH = (
+    Path(__file__).resolve().parents[1] / "data" / "Thiruparankundram_secondary.geojson"
+)
 DATA_SOURCE = "FARMWISEAI_PROVIDED"
+SECONDARY_DATA_SOURCE = "OPENCITY_MADURAI_WARDS_2024"
 EXPECTED_CRS = "urn:ogc:def:crs:OGC:1.3:CRS84"
 
 
@@ -144,3 +148,20 @@ def get_study_area_collection() -> dict:
             for row in rows
         ],
     }
+
+
+def get_secondary_study_area_collection() -> dict:
+    document = json.loads(SECONDARY_STUDY_AREA_PATH.read_text(encoding="utf-8-sig"))
+    if document.get("type") != "FeatureCollection":
+        raise ValueError("Secondary study-area source must be a GeoJSON FeatureCollection")
+    features = document.get("features")
+    if not isinstance(features, list) or not features:
+        raise ValueError("Secondary study-area source must contain at least one feature")
+    for feature in features:
+        geometry = feature.get("geometry")
+        properties = feature.get("properties")
+        if not isinstance(geometry, dict) or geometry.get("type") != "MultiPolygon":
+            raise ValueError("Secondary study-area geometry must be a MultiPolygon")
+        if not isinstance(properties, dict) or properties.get("data_source") != SECONDARY_DATA_SOURCE:
+            raise ValueError("Secondary study-area provenance is missing or unexpected")
+    return document

@@ -3,6 +3,7 @@ import {
   fetchCorridors,
   fetchRoads,
   fetchRoadSummary,
+  fetchSecondaryStudyArea,
   fetchStreetViewCoverage,
   fetchStudyArea,
   type CorridorCollection,
@@ -130,6 +131,7 @@ type LoadState = 'loading' | 'ready' | 'empty' | 'error'
 
 export type GoogleStudyAreaMapProps = {
   activeModule: IntelligenceMapModule
+  boundaryView?: 'primary' | 'secondary'
   urbanVisualActive?: boolean
   urbanVisualMarkers?: UrbanVisualMarker[]
   urbanVisualError?: string
@@ -190,11 +192,13 @@ export type GoogleStudyAreaMapProps = {
 
 type LayerVisibility = {
   studyArea: boolean
+  secondaryStudyArea: boolean
   streetViewCoverage: boolean
 }
 
 const INITIAL_LAYERS: LayerVisibility = {
   studyArea: true,
+  secondaryStudyArea: true,
   streetViewCoverage: false,
 }
 
@@ -300,6 +304,7 @@ function pointLocation(
 }
 
 function GoogleStudyAreaMap({
+  boundaryView = 'primary',
   urbanVisualActive = false,
   urbanVisualMarkers = [],
   urbanVisualError = '',
@@ -363,8 +368,10 @@ function GoogleStudyAreaMap({
   }, [])
   const mapRef = useRef<google.maps.Map | null>(null)
   const studyAreaBoundsRef = useRef<google.maps.LatLngBounds | null>(null)
+  const secondaryStudyAreaBoundsRef = useRef<google.maps.LatLngBounds | null>(null)
   const streetViewCoverageLayerRef = useRef<google.maps.StreetViewCoverageLayer | null>(null)
   const boundaryLayerRef = useRef<google.maps.Data | null>(null)
+  const secondaryBoundaryLayerRef = useRef<google.maps.Data | null>(null)
   const roadLayerRef = useRef<google.maps.Data | null>(null)
   const roadHitLayerRef = useRef<google.maps.Data | null>(null)
   const verifiedCoverageLayerRef = useRef<google.maps.Data | null>(null)
@@ -416,6 +423,19 @@ function GoogleStudyAreaMap({
     if (!map || !bounds || bounds.isEmpty()) return
     map.fitBounds(bounds, { top: 72, right: 72, bottom: 72, left: 72 })
   }, [])
+
+  const fitSecondaryStudyArea = useCallback(() => {
+    const map = mapRef.current
+    const bounds = secondaryStudyAreaBoundsRef.current
+    if (!map || !bounds || bounds.isEmpty()) return
+    map.fitBounds(bounds, { top: 72, right: 72, bottom: 72, left: 72 })
+  }, [])
+
+  useEffect(() => {
+    if (mapState !== 'ready') return
+    if (boundaryView === 'secondary') fitSecondaryStudyArea()
+    else fitStudyArea()
+  }, [boundaryView, fitSecondaryStudyArea, fitStudyArea, mapState])
 
   useEffect(() => {
     const map = mapRef.current
@@ -767,7 +787,12 @@ function GoogleStudyAreaMap({
 
   useEffect(() => {
     const map = mapRef.current
-    if (!map || mapState !== 'ready' || buildingMarkersRef.current.length === 0) return
+    if (
+      !map
+      || mapState !== 'ready'
+      || selectedBuildingObservationId != null
+      || buildingMarkersRef.current.length === 0
+    ) return
 
     const positions = buildingMarkersRef.current
       .map((marker) => marker.getPosition())
@@ -781,7 +806,7 @@ function GoogleStudyAreaMap({
     const bounds = new google.maps.LatLngBounds()
     positions.forEach((position) => bounds.extend(position))
     map.fitBounds(bounds, 72)
-  }, [buildingObservations, mapState])
+  }, [buildingObservations, mapState, selectedBuildingObservationId])
 
   useEffect(() => {
     const clearSolarMarkers = () => {
@@ -1136,8 +1161,8 @@ function GoogleStudyAreaMap({
         }
       })()))
       if (event.latLng) infoWindow.setPosition(event.latLng)
+      infoWindow.setOptions({ disableAutoPan: true })
       infoWindow.open(map)
-      if (event.latLng) map.panTo(event.latLng)
       const evidenceObservationId = Number(event.feature.getProperty(
         buildingFloorColorMode
           ? 'floor_evidence_observation_id'
@@ -1182,6 +1207,9 @@ function GoogleStudyAreaMap({
   useEffect(() => {
     const roadOverlaysVisible = roadOverlaysVisibleForModule(activeModule)
     boundaryLayerRef.current?.setMap(layers.studyArea ? mapRef.current : null)
+    secondaryBoundaryLayerRef.current?.setMap(
+      layers.secondaryStudyArea ? mapRef.current : null,
+    )
     roadLayerRef.current?.revertStyle()
     roadLayerRef.current?.setStyle(roadStyle)
     roadHitLayerRef.current?.setStyle(() => (
@@ -1222,9 +1250,10 @@ function GoogleStudyAreaMap({
 
     const initialize = async () => {
       try {
-        const [{ maps, streetView }, studyArea] = await Promise.all([
+        const [{ maps, streetView }, studyArea, secondaryStudyArea] = await Promise.all([
           loadGoogleMapLibraries(),
           fetchStudyArea(abortController.signal),
+          fetchSecondaryStudyArea(abortController.signal).catch(() => null),
         ])
 
         if (!active || !mapContainer.current) return
@@ -1439,6 +1468,28 @@ function GoogleStudyAreaMap({
           zIndex: 9,
         })
 
+        if (secondaryStudyArea) {
+          const secondaryBoundaryLayer = new google.maps.Data()
+          secondaryBoundaryLayer.setMap(INITIAL_LAYERS.secondaryStudyArea ? map : null)
+          secondaryBoundaryLayerRef.current = secondaryBoundaryLayer
+          secondaryBoundaryLayer.addGeoJson(secondaryStudyArea as object)
+          secondaryBoundaryLayer.setStyle({
+            fillColor: '#a78bfa',
+            fillOpacity: 0.14,
+            strokeColor: '#7c3aed',
+            strokeOpacity: 1,
+            strokeWeight: 3.25,
+            clickable: false,
+            zIndex: 8,
+          })
+
+          const secondaryBounds = new google.maps.LatLngBounds()
+          secondaryStudyArea.features.forEach((feature) => {
+            extendBounds(secondaryBounds, feature.geometry.coordinates)
+          })
+          secondaryStudyAreaBoundsRef.current = secondaryBounds
+        }
+
         const bounds = new google.maps.LatLngBounds()
         studyArea.features.forEach((feature) => {
           extendBounds(bounds, feature.geometry.coordinates)
@@ -1650,6 +1701,9 @@ function GoogleStudyAreaMap({
       availableStreetViewCoverageRef.current = []
       boundaryLayerRef.current?.setMap(null)
       boundaryLayerRef.current = null
+      secondaryBoundaryLayerRef.current?.setMap(null)
+      secondaryBoundaryLayerRef.current = null
+      secondaryStudyAreaBoundsRef.current = null
       streetViewCoverageLayerRef.current?.setMap(null)
       streetViewCoverageLayerRef.current = null
       roadLayerRef.current?.setMap(null)
@@ -1703,6 +1757,17 @@ function GoogleStudyAreaMap({
               type="checkbox"
             />
             Study area
+          </label>
+          <label>
+            <input
+              checked={layers.secondaryStudyArea}
+              onChange={(event) => setLayers((current) => ({
+                ...current,
+                secondaryStudyArea: event.target.checked,
+              }))}
+              type="checkbox"
+            />
+            Secondary boundary
           </label>
           {activeModule !== 'satellite' && (
             <>
