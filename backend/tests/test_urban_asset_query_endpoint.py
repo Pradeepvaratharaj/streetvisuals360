@@ -14,7 +14,7 @@ class UrbanAssetQueryEndpointTests(unittest.TestCase):
         client = TestClient(app)
 
         with patch(
-            "routers.intelligence.query_urban_asset_inventory"
+            "routers.intelligence.query_street_intelligence"
         ) as query_inventory:
             response = client.post(
                 "/intelligence/queries/urban-assets",

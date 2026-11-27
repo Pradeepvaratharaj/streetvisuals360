@@ -63,6 +63,7 @@ from services.urban_visual_analysis_service import (
 from services.urban_asset_query_service import (
     UrbanAssetQueryStreetNotFound,
     query_urban_asset_inventory,
+    query_street_intelligence,
 )
 from services.authorized_imagery_service import (
     AuthorizedImageryError,
@@ -816,7 +817,7 @@ def query_saved_urban_assets(payload: UrbanAssetQueryRequest, request: Request):
     settings = AnalysisSessionSettings.from_environment()
     try:
         with MUTATION_LIMITER.acquire(session, settings):
-            result = query_urban_asset_inventory(
+            result = query_street_intelligence(
                 payload.query,
                 payload.street_id,
                 payload.model_provider,

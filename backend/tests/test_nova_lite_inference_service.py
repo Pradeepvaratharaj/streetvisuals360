@@ -165,6 +165,27 @@ def rooftop_response(solar_status="visible"):
     }
 
 
+def intelligence_query_response(payload=None):
+    payload = payload or {
+        "domain": "building",
+        "operation": "review_queue",
+        "asset_type": "all",
+        "building_use": "all",
+        "minimum_visible_floors": -1,
+        "maximum_floor_confidence": 0.7,
+        "property_match_status": "any",
+        "interval_m": 0,
+        "search_terms": [],
+    }
+    return {
+        "stopReason": "tool_use",
+        "output": {"message": {"content": [{"toolUse": {
+            "name": "classify_street_intelligence_query",
+            "input": payload,
+        }}]}},
+    }
+
+
 class NovaLiteInferenceTests(unittest.TestCase):
     def service(self, result=None):
         client = Mock()
@@ -175,6 +196,28 @@ class NovaLiteInferenceTests(unittest.TestCase):
             client_factory=lambda *_: client,
         )
         return service, client
+
+    def test_interprets_intelligence_query_as_validated_tool_payload(self):
+        service, client = self.service(intelligence_query_response())
+
+        parsed = service.interpret_intelligence_query(
+            "Display only low-confidence floor-count predictions"
+        )
+
+        self.assertEqual(parsed["operation"], "review_queue")
+        self.assertEqual(parsed["maximum_floor_confidence"], 0.7)
+        request = client.converse.call_args.kwargs
+        self.assertEqual(request["toolConfig"]["toolChoice"]["tool"]["name"],
+                         "classify_street_intelligence_query")
+        self.assertLessEqual(request["inferenceConfig"]["maxTokens"], 320)
+
+    def test_rejects_intelligence_query_payload_with_extra_key(self):
+        payload = intelligence_query_response()["output"]["message"]["content"][0]["toolUse"]["input"]
+        payload["sql"] = "SELECT * FROM ai_observations"
+        service, _ = self.service(intelligence_query_response(payload))
+
+        with self.assertRaises(UrbanAssetInferenceError):
+            service.interpret_intelligence_query("show buildings")
 
     def test_expired_sso_is_detected_before_client_is_created(self):
         session = Mock()

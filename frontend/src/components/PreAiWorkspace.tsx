@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import {
   type CurrentLocationContext,
+  type BuildingObservation,
   fetchMockAnalytics,
   fetchResolvedStreet,
   type LocationAddress,
@@ -34,6 +35,8 @@ type PreAiWorkspaceProps = {
   ) => void
   onObservationsChange: (observations: PreAiObservation[]) => void
   onUrbanQueryResults: (observations: UrbanAssetInventoryItem[] | null) => void
+  onBuildingQueryResults: (observations: BuildingObservation[] | null) => void
+  onQueryGapResults: (locations: Array<{ lat: number; lng: number }> | null) => void
   onSatelliteQueryResults: (buildingIds: string[]) => void
   onReviewEvidence: (observationId: number) => void
   inventoryModelProvider: UrbanAssetModelView
@@ -61,6 +64,8 @@ function PreAiWorkspace({
   onResolvedStreetChange,
   onObservationsChange,
   onUrbanQueryResults,
+  onBuildingQueryResults,
+  onQueryGapResults,
   onSatelliteQueryResults,
   onReviewEvidence,
   inventoryModelProvider,
@@ -79,10 +84,13 @@ function PreAiWorkspace({
   const [dashboardFilter, setDashboardFilter] = useState<DashboardFilter>('all')
   const [currentAnalysisPending, setCurrentAnalysisPending] = useState(false)
   const [urbanQuery, setUrbanQuery] = useState<Awaited<ReturnType<typeof querySavedUrbanAssets>> | null>(null)
+  const [urbanQueryStreetId, setUrbanQueryStreetId] = useState<string | null>(null)
+  const visibleUrbanQuery = urbanQueryStreetId === analysisStreet?.street_id ? urbanQuery : null
 
   useEffect(() => {
-    setUrbanQuery(null)
-  }, [analysisStreet?.street_id])
+    onBuildingQueryResults(null)
+    onQueryGapResults(null)
+  }, [analysisStreet?.street_id, onBuildingQueryResults, onQueryGapResults])
 
   const runQuery = async (event: FormEvent) => {
     event.preventDefault()
@@ -114,6 +122,9 @@ function PreAiWorkspace({
         ? 'Resolving the selected street before asking Nova Lite...'
         : 'Analyzing your query...')
     setUrbanQuery(null)
+    setUrbanQueryStreetId(null)
+    onBuildingQueryResults(null)
+    onQueryGapResults(null)
     onUrbanQueryResults(hasStreetContext ? [] : null)
     let queryStreet = analysisStreet
     if (!queryStreet && currentLocation) {
@@ -136,15 +147,29 @@ function PreAiWorkspace({
           inventoryModelProvider === 'all' ? undefined : inventoryModelProvider,
         )
         setUrbanQuery(routed)
+        setUrbanQueryStreetId(queryStreet.street_id)
         onUrbanQueryResults(routed.observations)
+        onBuildingQueryResults(routed.building_observations)
+        onQueryGapResults(routed.gap_locations.flatMap((gap) => {
+          const coordinates = gap.location.coordinates
+          return gap.location.type === 'Point'
+            && Array.isArray(coordinates)
+            && typeof coordinates[0] === 'number'
+            && typeof coordinates[1] === 'number'
+            ? [{ lat: coordinates[1], lng: coordinates[0] }]
+            : []
+        }))
         setObservations([])
         setSelectedObservation(null)
         onObservationsChange([])
         setAnalytics(null)
         setAnalyticsStreetId(null)
-        if (routed.domain === 'urban') {
+        if (routed.domain === 'urban' || routed.domain === 'combined') {
           setActiveDomain('urban_intelligence')
           onDomainChange('urban_intelligence')
+        } else if (routed.domain === 'building') {
+          setActiveDomain('building_property')
+          onDomainChange('building_property')
         }
         setNotice(routed.message)
         setLoadState(routed.status === 'success' || routed.status === 'no_observations'
@@ -157,6 +182,13 @@ function PreAiWorkspace({
           ? error.message
           : 'Nova Lite could not search saved urban asset observations.')
       }
+      return
+    }
+    const streetIntelligenceQuestion = /\b(buildings?|commercial|residential|floors?|property|records?|street\s*lights?|electric\s*poles?|road\s*signs?|signboards?|dustbins?|assets?|confidence|review\s*queue|selected\s*streets?|detect(?:ed|ion)?)\b/i.test(value)
+    const includesLocationPhrase = /\b(?:in|on|at)\s+[\p{L}\p{N}]/iu.test(value)
+    if (streetIntelligenceQuestion && !includesLocationPhrase) {
+      setLoadState('error')
+      setNotice('Select a street on the map first, then submit this query again. The query will search saved observations for that selected street.')
       return
     }
     try {
@@ -315,15 +347,15 @@ function PreAiWorkspace({
         <p className={`pre-ai-notice pre-ai-notice--${loadState}`} aria-live="polite">{notice}</p>
       )}
 
-      {urbanQuery && urbanQuery.domain === 'urban' && (
+      {visibleUrbanQuery && ['urban', 'combined'].includes(visibleUrbanQuery.domain) && (
         <section className="mock-results urban-query-results">
           <header>
             <strong>Saved urban asset matches</strong>
-            <span>{urbanQuery.result_count} found</span>
+            <span>{visibleUrbanQuery.observations.length} found</span>
           </header>
-          {urbanQuery.observations.length > 0 && (
+          {visibleUrbanQuery.observations.length > 0 && (
             <div>
-              {urbanQuery.observations.slice(0, 8).map((observation) => (
+              {visibleUrbanQuery.observations.slice(0, 8).map((observation) => (
                 <button
                   key={observation.observation_id}
                   onClick={() => onReviewEvidence(observation.observation_id)}
@@ -338,6 +370,42 @@ function PreAiWorkspace({
               ))}
             </div>
           )}
+        </section>
+      )}
+
+      {visibleUrbanQuery && visibleUrbanQuery.building_observations.length > 0 && (
+        <section className="mock-results urban-query-results">
+          <header>
+            <strong>{visibleUrbanQuery.structured_query.operation === 'review_queue'
+              ? 'Floor-count review queue'
+              : 'Saved building matches'}</strong>
+            <span>{visibleUrbanQuery.building_observations.length} found</span>
+          </header>
+          <div>
+            {visibleUrbanQuery.building_observations.slice(0, 8).map((observation) => (
+              <button key={observation.observation_id} type="button">
+                <strong>{titleCase(observation.building_use || 'Not available')}</strong>
+                <small>
+                  {observation.visible_floors == null
+                    ? 'Visible floors: Not available'
+                    : `${observation.visible_floors} visible floor${observation.visible_floors === 1 ? '' : 's'}`}
+                  {' - '}{observation.floor_confidence == null
+                    ? 'confidence Not available'
+                    : `${Math.round(observation.floor_confidence * 100)}% floor confidence`}
+                </small>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {visibleUrbanQuery && visibleUrbanQuery.gap_locations.length > 0 && (
+        <section className="mock-results urban-query-results">
+          <header>
+            <strong>Saved-evidence gaps</strong>
+            <span>{visibleUrbanQuery.gap_locations.length} sampled locations</span>
+          </header>
+          <p>No saved detection was found within the requested interval. This does not confirm that the physical asset is absent.</p>
         </section>
       )}
 

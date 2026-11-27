@@ -174,6 +174,8 @@ type IntelligenceWorkspaceProps = {
   ) => void
   onObservationsChange: (observations: PreAiObservation[]) => void
   onUrbanQueryResults: (observations: UrbanAssetInventoryItem[] | null) => void
+  onBuildingQueryResults: (observations: SavedBuildingObservation[] | null) => void
+  onQueryGapResults: (locations: Array<{ lat: number; lng: number }> | null) => void
   onSatelliteQueryResults: (buildingIds: string[]) => void
   onPrimaryModuleChange: (module: PrimaryModule) => void
   streetRangeDrawing: boolean
@@ -1036,6 +1038,8 @@ function UrbanModule({
   | 'onResolvedStreetChange'
   | 'onObservationsChange'
   | 'onUrbanQueryResults'
+  | 'onBuildingQueryResults'
+  | 'onQueryGapResults'
   | 'onSatelliteQueryResults'
   | 'onPrimaryModuleChange'
   | 'streetRangeDrawing'
@@ -1950,6 +1954,8 @@ function IntelligenceWorkspace({
   onResolvedStreetChange,
   onObservationsChange,
   onUrbanQueryResults,
+  onBuildingQueryResults,
+  onQueryGapResults,
   onSatelliteQueryResults,
   onPrimaryModuleChange,
   streetRangeDrawing,
@@ -2039,6 +2045,8 @@ function IntelligenceWorkspace({
         }}
         onObservationsChange={onObservationsChange}
         onUrbanQueryResults={onUrbanQueryResults}
+        onBuildingQueryResults={onBuildingQueryResults}
+        onQueryGapResults={onQueryGapResults}
         onSatelliteQueryResults={onSatelliteQueryResults}
         onReviewEvidence={onReviewEvidence}
         inventoryModelProvider={inventoryModelProvider}

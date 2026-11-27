@@ -231,6 +231,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [inventoryIncludeArchivedYolo, setInventoryIncludeArchivedYolo] = useState(true)
   const [inventoryObservations, setInventoryObservations] = useState<UrbanAssetInventoryItem[]>([])
   const [urbanQueryObservations, setUrbanQueryObservations] = useState<UrbanAssetInventoryItem[] | null>(null)
+  const [buildingQueryObservations, setBuildingQueryObservations] = useState<BuildingObservation[] | null>(null)
+  const [queryGapLocations, setQueryGapLocations] = useState<Array<{ lat: number; lng: number }> | null>(null)
   const [inventoryCounts, setInventoryCounts] = useState<UrbanAssetCategoryCounts>(EMPTY_URBAN_ASSET_COUNTS)
   const [inventoryCountsByModel, setInventoryCountsByModel] = useState(EMPTY_URBAN_ASSET_COUNTS_BY_MODEL)
   const [inventoryObservationTotal, setInventoryObservationTotal] = useState(0)
@@ -489,11 +491,15 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const buildingAreaRunId = buildingAreaRun.runId
   const allBuildingObservations = useMemo(() => {
     const observationsById = new Map<number, BuildingObservation>()
-    for (const observation of [...buildingAreaObservations, ...buildingObservations]) {
+    for (const observation of [
+      ...buildingAreaObservations,
+      ...buildingObservations,
+      ...(buildingQueryObservations ?? []),
+    ]) {
       observationsById.set(observation.observation_id, observation)
     }
     return [...observationsById.values()]
-  }, [buildingAreaObservations, buildingObservations])
+  }, [buildingAreaObservations, buildingObservations, buildingQueryObservations])
   const displayedBuildingObservations = useMemo(
     () => suppressLikelyDuplicateBuildings(deduplicateBuildingSightings(
       scopeBuildingObservationsToStreet(
@@ -2027,6 +2033,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
             urbanQueryObservations !== null,
             inventoryState === 'ready',
           ) ? (displayedUrbanQueryObservations ?? displayedInventoryObservations) : []}
+          queryGapLocations={queryGapLocations ?? []}
           buildingObservations={activeIntelligenceModule === 'property'
             ? mapBuildingObservations
             : []}
@@ -2194,6 +2201,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           mapCallbacks={mapCallbacks}
           onObservationsChange={setResultObservations}
           onUrbanQueryResults={setUrbanQueryObservations}
+          onBuildingQueryResults={setBuildingQueryObservations}
+          onQueryGapResults={setQueryGapLocations}
           onSatelliteQueryResults={(buildingIds) => {
             setHighlightedRooftopBuildingIds(buildingIds)
             if (buildingIds[0]) handleRooftopBuildingSelect(buildingIds[0])

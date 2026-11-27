@@ -657,11 +657,17 @@ export type UrbanAssetInventoryCounts = {
 
 export type UrbanAssetQueryResponse = {
   status: 'success' | 'no_observations' | 'unsupported_query' | 'domain_unavailable'
-  domain: 'urban' | 'building' | 'satellite' | 'other'
+    | 'property_records_unavailable' | 'confirmation_required'
+  domain: 'urban' | 'building' | 'combined' | 'satellite' | 'other'
   structured_query: {
-    domain: 'urban' | 'building' | 'satellite' | 'other'
+    domain: 'urban' | 'building' | 'combined' | 'satellite' | 'other'
+    operation: 'show' | 'count' | 'gap' | 'review_queue' | 'analyze'
     asset_type: UrbanAssetType | 'all' | 'unknown'
-    intent: 'show' | 'count'
+    building_use: 'all' | 'commercial' | 'residential' | 'mixed_use' | 'unknown'
+    minimum_visible_floors: number
+    maximum_floor_confidence: number
+    property_match_status: 'any' | 'matched' | 'unmatched'
+    interval_m: number
     search_terms: string[]
   }
   data_source: 'SAVED_AI_OBSERVATIONS'
@@ -670,6 +676,17 @@ export type UrbanAssetQueryResponse = {
   returned_count: number
   truncated: boolean
   observations: UrbanAssetInventoryItem[]
+  building_observations: BuildingObservation[]
+  review_queue: BuildingObservation[]
+  gap_locations: Array<{
+    road_id: number
+    sample_index: number
+    interval_m: number
+    location: InventoryGeometry
+  }>
+  property_records_available: boolean
+  requires_confirmation: boolean
+  inference_triggered: false
   message: string
 }
 

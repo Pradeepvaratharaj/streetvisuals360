@@ -148,6 +148,7 @@ export type GoogleStudyAreaMapProps = {
   streetViewPanel?: ReactNode
   resolvedStreet?: ResolvedStreet | null
   resultObservations?: PreAiObservation[]
+  queryGapLocations?: Array<{ lat: number; lng: number }>
   inventoryObservations?: UrbanAssetInventoryItem[]
   buildingObservations?: BuildingObservation[]
   inventoryModelProvider: UrbanAssetModelView
@@ -321,6 +322,7 @@ function GoogleStudyAreaMap({
   streetViewPanel,
   resolvedStreet,
   resultObservations = [],
+  queryGapLocations = [],
   inventoryObservations = [],
   inventoryModelProvider,
   onInventoryModelProviderChange,
@@ -378,6 +380,7 @@ function GoogleStudyAreaMap({
   const corridorLayerRef = useRef<google.maps.Data | null>(null)
   const resolvedStreetLayerRef = useRef<google.maps.Data | null>(null)
   const resultMarkersRef = useRef<google.maps.Marker[]>([])
+  const queryGapMarkersRef = useRef<google.maps.Marker[]>([])
   const inventoryMarkersRef = useRef<google.maps.Marker[]>([])
   const buildingMarkersRef = useRef<google.maps.Marker[]>([])
   const solarPotentialMarkersRef = useRef<Array<{
@@ -501,6 +504,7 @@ function GoogleStudyAreaMap({
     })
     const interactiveMarkers = [
       ...resultMarkersRef.current,
+      ...queryGapMarkersRef.current,
       ...inventoryMarkersRef.current,
       ...buildingMarkersRef.current,
       ...solarPotentialMarkersRef.current.map(({ marker }) => marker),
@@ -624,6 +628,28 @@ function GoogleStudyAreaMap({
       },
     }))
   }, [resultObservations])
+
+  useEffect(() => {
+    queryGapMarkersRef.current.forEach((marker) => marker.setMap(null))
+    queryGapMarkersRef.current = []
+    const map = mapRef.current
+    if (!map) return
+    queryGapMarkersRef.current = queryGapLocations.map((position) => new google.maps.Marker({
+      map,
+      position,
+      title: 'Saved-observation evidence gap; physical absence is not confirmed',
+      zIndex: 10,
+      icon: {
+        path: google.maps.SymbolPath.CIRCLE,
+        fillColor: '#f59e0b',
+        fillOpacity: 0.75,
+        strokeColor: '#7c2d12',
+        strokeOpacity: 1,
+        strokeWeight: 1.5,
+        scale: 5,
+      },
+    }))
+  }, [queryGapLocations])
 
   const onInventorySelectRef = useRef(onInventoryObservationSelect)
   useEffect(() => {
@@ -1721,6 +1747,8 @@ function GoogleStudyAreaMap({
       resolvedStreetLayerRef.current = null
       resultMarkersRef.current.forEach((marker) => marker.setMap(null))
       resultMarkersRef.current = []
+      queryGapMarkersRef.current.forEach((marker) => marker.setMap(null))
+      queryGapMarkersRef.current = []
       inventoryMarkersRef.current.forEach((marker) => {
         google.maps.event.clearInstanceListeners(marker)
         marker.setMap(null)
