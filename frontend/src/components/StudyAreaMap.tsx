@@ -5,6 +5,7 @@ import {
   Map,
   Marker,
   NavigationControl,
+  Popup,
   setWorkerUrl,
   type GeoJSONSource,
   type GeoJSONSourceSpecification,
@@ -19,10 +20,12 @@ import {
   fetchRoadSummary,
   fetchStreetViewCoverage,
   fetchStudyArea,
+  fetchPublicServices,
   type RoadFeature,
   type RoadSummary,
   type StudyAreaProperties,
 } from '../services/api'
+import { PUBLIC_SERVICE_STYLE } from '../utils/publicServices'
 
 setWorkerUrl(workerUrl)
 
@@ -120,6 +123,7 @@ function StudyAreaMap({
     let styleLoaded = false
     let roadsById = new globalThis.Map<number, RoadFeature>()
     let selectedMarker: Marker | null = null
+    let publicServicePopup: Popup | null = null
 
     const map = new Map({
       container: mapContainer.current,
@@ -135,6 +139,81 @@ function StudyAreaMap({
     const resizeObserver = new ResizeObserver(() => map.resize())
     resizeObserver.observe(mapContainer.current)
 
+    /* ------------------------------------------------------------------ */
+    /*  Load public-service points from OSM Overpass via backend           */
+    /* ------------------------------------------------------------------ */
+    const loadPublicServices = async (bounds: LngLatBounds) => {
+      try {
+        const data = await fetchPublicServices(
+          bounds.getSouth(),
+          bounds.getWest(),
+          bounds.getNorth(),
+          bounds.getEast(),
+          abortController.signal,
+        )
+        if (!active) return
+
+        const source = map.getSource('public-services') as GeoJSONSource | undefined
+        if (source) {
+          source.setData(data)
+        } else {
+          map.addSource('public-services', { type: 'geojson', data })
+
+          // Circle layer — colour-coded by service type
+          map.addLayer({
+            id: 'public-services-circle',
+            type: 'circle',
+            source: 'public-services',
+            paint: {
+              'circle-radius': 7,
+              'circle-color': [
+                'match',
+                ['get', 'service_type'],
+                'bus_stop', PUBLIC_SERVICE_STYLE.bus_stop.color,
+                'government_building', PUBLIC_SERVICE_STYLE.government_building.color,
+                'police_station', PUBLIC_SERVICE_STYLE.police_station.color,
+                'fire_station', PUBLIC_SERVICE_STYLE.fire_station.color,
+                'post_office', PUBLIC_SERVICE_STYLE.post_office.color,
+                'healthcare', PUBLIC_SERVICE_STYLE.healthcare.color,
+                'education', PUBLIC_SERVICE_STYLE.education.color,
+                'library', PUBLIC_SERVICE_STYLE.library.color,
+                'community_service', PUBLIC_SERVICE_STYLE.community_service.color,
+                PUBLIC_SERVICE_STYLE.other.color,
+              ],
+              'circle-stroke-width': 2,
+              'circle-stroke-color': '#ffffff',
+            },
+          })
+
+          // Symbol layer — text label beside circle
+          map.addLayer({
+            id: 'public-services-label',
+            type: 'symbol',
+            source: 'public-services',
+            layout: {
+              'text-field': ['coalesce', ['get', 'name'], ''],
+              'text-size': 11,
+              'text-offset': [0, 1.4],
+              'text-anchor': 'top',
+              'text-optional': true,
+              'text-allow-overlap': false,
+            },
+            paint: {
+              'text-color': '#1a1a1a',
+              'text-halo-color': 'rgba(255,255,255,0.92)',
+              'text-halo-width': 1.2,
+            },
+          })
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') return
+        console.warn('Public-service layer could not be loaded:', err)
+      }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /*  Road data                                                          */
+    /* ------------------------------------------------------------------ */
     const loadRoadData = async () => {
       setRoadState('loading')
       try {
@@ -237,6 +316,9 @@ function StudyAreaMap({
 
     reloadRoadLayers.current = loadRoadData
 
+    /* ------------------------------------------------------------------ */
+    /*  Main map loader (study area → roads → public services)             */
+    /* ------------------------------------------------------------------ */
     const loadMapData = async () => {
       try {
         const studyArea = await fetchStudyArea(abortController.signal)
@@ -283,6 +365,11 @@ function StudyAreaMap({
           map.fitBounds(bounds, { padding: 64, maxZoom: 15, duration: 0 })
         }
 
+        // ---- Fetch public services within study-area bounds ----
+        if (!bounds.isEmpty()) {
+          void loadPublicServices(bounds)
+        }
+
         setMetadata(studyArea.features[0].properties)
         setLoadState('ready')
       } catch (error) {
@@ -292,7 +379,62 @@ function StudyAreaMap({
       }
     }
 
+    /* ------------------------------------------------------------------ */
+    /*  Click handlers                                                     */
+    /* ------------------------------------------------------------------ */
     const selectRoadAtPoint = (event: MapMouseEvent) => {
+      // --- Check public-service click first ---
+      const psLayers = ['public-services-circle'].filter((id) => map.getLayer(id))
+      if (psLayers.length > 0) {
+        const psFeature = map.queryRenderedFeatures(event.point, { layers: psLayers })[0]
+        if (psFeature) {
+          const props = psFeature.properties ?? {}
+          const serviceType = String(props.service_type ?? 'other') as keyof typeof PUBLIC_SERVICE_STYLE
+          const serviceStyle = PUBLIC_SERVICE_STYLE[serviceType] ?? PUBLIC_SERVICE_STYLE.other
+          const content = document.createElement('section')
+          content.className = 'public-service-popup'
+          const heading = document.createElement('strong')
+          heading.textContent = String(props.name || serviceStyle.label)
+          const badge = document.createElement('span')
+          badge.style.background = serviceStyle.color
+          badge.textContent = serviceStyle.label
+          content.append(heading, badge)
+          if (props.operator || props.address) {
+            const details = document.createElement('dl')
+            ;([['Operator', props.operator], ['Address', props.address]] as const).forEach(([label, value]) => {
+              if (!value) return
+              const row = document.createElement('div')
+              const term = document.createElement('dt')
+              const description = document.createElement('dd')
+              term.textContent = label
+              description.textContent = String(value)
+              row.append(term, description)
+              details.append(row)
+            })
+            content.append(details)
+          }
+          if (props.source_url) {
+            const source = document.createElement('a')
+            source.href = String(props.source_url)
+            source.target = '_blank'
+            source.rel = 'noreferrer'
+            source.textContent = 'Open in OpenStreetMap'
+            content.append(source)
+          }
+          const note = document.createElement('small')
+          note.textContent = 'Independent OSM reference data. Verify with the responsible authority before operational use.'
+          content.append(note)
+
+          publicServicePopup?.remove()
+          publicServicePopup = new Popup({ closeButton: true, maxWidth: '280px' })
+            .setLngLat(event.lngLat)
+            .setDOMContent(content)
+            .addTo(map)
+          return   // don't also trigger road selection
+        }
+      }
+
+      // --- Road selection (original behaviour) ---
       const interactiveLayers = ['streetview-verified'].filter(
         (layerId) => map.getLayer(layerId),
       )
@@ -313,13 +455,13 @@ function StudyAreaMap({
     }
 
     const updateCursor = (event: MapMouseEvent) => {
-      const interactiveLayers = ['streetview-verified'].filter(
+      const interactiveLayers = ['streetview-verified', 'public-services-circle'].filter(
         (layerId) => map.getLayer(layerId),
       )
-      const hasRoad =
+      const hasHit =
         interactiveLayers.length > 0 &&
         map.queryRenderedFeatures(event.point, { layers: interactiveLayers }).length > 0
-      map.getCanvas().style.cursor = hasRoad ? 'pointer' : ''
+      map.getCanvas().style.cursor = hasHit ? 'pointer' : ''
     }
 
     map.on('click', selectRoadAtPoint)
@@ -341,6 +483,7 @@ function StudyAreaMap({
       resizeObserver.disconnect()
       reloadRoadLayers.current = null
       selectedMarker?.remove()
+      publicServicePopup?.remove()
       map.remove()
     }
   }, [])
@@ -392,6 +535,10 @@ function StudyAreaMap({
           <span><i className="legend-boundary" aria-hidden="true" /> Official boundary</span>
           <span><i className="legend-streetview-verified" aria-hidden="true" /> Street View available</span>
           <span><i className="legend-current-location" aria-hidden="true" /> Current Street View location</span>
+          <span><i className="legend-govt-building" aria-hidden="true" style={{ background: '#1565c0' }} /> Govt Building</span>
+          <span><i className="legend-bus-stop" aria-hidden="true" style={{ background: '#e65100' }} /> Bus Stop</span>
+          <span><i className="legend-police" aria-hidden="true" style={{ background: '#2e7d32' }} /> Police Station</span>
+          <span><i className="legend-post-office" aria-hidden="true" style={{ background: '#6a1b9a' }} /> Post Office</span>
         </div>
       </div>
     </section>

@@ -41,6 +41,7 @@ from services.observation_service import (
     update_mock_review,
 )
 from services.query_routing_service import parse_query, route_query
+from services.field_area_query_service import query_field_area_observations
 from services.urban_asset_inference_service import (
     InferenceAccessError,
     InferenceBusyError,
@@ -393,6 +394,10 @@ class UrbanAssetQueryRequest(BaseModel):
     query: str = Field(min_length=1, max_length=500)
     street_id: str = Field(min_length=1, max_length=120)
     model_provider: Literal["ultralytics", "amazon-bedrock"] | None = None
+
+
+class FieldAreaQueryRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=500)
 
 
 class ReviewUpdate(BaseModel):
@@ -845,6 +850,42 @@ def query_saved_urban_assets(payload: UrbanAssetQueryRequest, request: Request):
         raise HTTPException(
             status_code=503,
             detail="Saved urban asset observations are unavailable",
+        ) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@router.post("/queries/field-area")
+def query_saved_field_area(payload: FieldAreaQueryRequest, request: Request):
+    session = require_analysis_session(request)
+    require_csrf(request, session)
+    settings = AnalysisSessionSettings.from_environment()
+    try:
+        with MUTATION_LIMITER.acquire(session, settings):
+            result = query_field_area_observations(payload.query)
+        audit_analysis_event(
+            "field_area_query_completed",
+            session,
+            result_count=result["result_count"],
+            status=result["status"],
+        )
+        return result
+    except InferenceInputError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except InferenceConfigurationError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Dynamic field-area query interpretation is not configured.",
+        ) from error
+    except UrbanAssetInferenceError as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Dynamic field-area query interpretation is unavailable.",
+        ) from error
+    except (psycopg.Error, OSError) as error:
+        raise HTTPException(
+            status_code=503,
+            detail="Saved field-area observations are unavailable.",
         ) from error
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error

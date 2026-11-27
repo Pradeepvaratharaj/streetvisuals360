@@ -12,11 +12,13 @@ from routers.rooftop_solar_reviews import router as rooftop_solar_reviews_router
 from routers.area_analysis import router as area_analysis_router, building_router as building_area_analysis_router
 from routers.intelligence import router as intelligence_router
 from routers.locations import router as locations_router
+from routers.public_services import router as public_services_router
 from routers.parcels import router as parcels_router
 from routers.roads import router as roads_router
 from routers.solar_potential import router as solar_potential_router
 from routers.streetview import router as streetview_router
 from routers.study_area import router as study_area_router
+from routers.voice import router as voice_router
 from database import close_database_pool, open_database_pool
 from services.ai_observation_service import ensure_ai_observation_schema
 from services.location_resolution_service import ensure_location_resolution_schema
@@ -69,6 +71,7 @@ app.include_router(area_analysis_router)
 app.include_router(building_area_analysis_router)
 app.include_router(intelligence_router)
 app.include_router(locations_router)
+app.include_router(public_services_router)
 app.include_router(parcels_router)
 app.include_router(study_area_router)
 app.include_router(roads_router)
@@ -77,6 +80,7 @@ app.include_router(building_footprint_comparison_router)
 app.include_router(earth_engine_router)
 app.include_router(rooftop_solar_reviews_router)
 app.include_router(streetview_router)
+app.include_router(voice_router)
 
 
 @app.get("/")

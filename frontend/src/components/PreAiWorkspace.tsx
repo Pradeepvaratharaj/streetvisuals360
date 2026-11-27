@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import {
   type CurrentLocationContext,
   type BuildingObservation,
@@ -13,11 +13,21 @@ import {
   type PreAiObservation,
   type ResolvedStreet,
   type StreetPreparation,
+  querySavedFieldArea,
   querySavedUrbanAssets,
   querySavedSatelliteReviews,
   type UrbanAssetInventoryItem,
+  type UrbanAssetType,
   type UrbanAssetModelView,
 } from '../services/api'
+import logo from '../assets/street-visuals-360-logo.png'
+import { useSpeechRecognition } from '../hooks/useSpeechRecognition'
+import { localeForLanguage, type VoiceLanguage } from '../types/voice'
+import { LanguageSelector } from './voice/LanguageSelector'
+import { VoiceInputControl } from './voice/VoiceInputControl'
+import { VoiceOutputToggle } from './voice/VoiceOutputToggle'
+import { VoicePlayer } from './voice/VoicePlayer'
+import { VoiceStatusIndicator } from './voice/VoiceStatusIndicator'
 import type { RoadClickLocation } from './GoogleStudyAreaMap'
 
 type PreAiWorkspaceProps = {
@@ -40,13 +50,23 @@ type PreAiWorkspaceProps = {
   onSatelliteQueryResults: (buildingIds: string[]) => void
   onReviewEvidence: (observationId: number) => void
   inventoryModelProvider: UrbanAssetModelView
+  onInventoryCategoryChange: (category: UrbanAssetType | null) => void
   onDomainChange: (
     domain: 'location' | 'urban_intelligence' | 'building_property' | 'satellite_intelligence'
   ) => void
+  mapChatMode?: boolean
+  onOpenMapChat?: () => void
+  onCloseMapChat?: () => void
 }
 
 type LoadState = 'idle' | 'loading' | 'ready' | 'error'
 type DashboardFilter = 'all' | 'matched' | 'unmatched' | 'task5'
+type ChatTurn = {
+  id: number
+  question: string
+  answer: string
+  state: LoadState
+}
 
 function titleCase(value: string): string {
   return value.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase())
@@ -69,7 +89,11 @@ function PreAiWorkspace({
   onSatelliteQueryResults,
   onReviewEvidence,
   inventoryModelProvider,
+  onInventoryCategoryChange,
   onDomainChange,
+  mapChatMode = false,
+  onOpenMapChat,
+  onCloseMapChat,
 }: PreAiWorkspaceProps) {
   const [query, setQuery] = useState('')
   const [loadState, setLoadState] = useState<LoadState>('idle')
@@ -85,7 +109,65 @@ function PreAiWorkspace({
   const [currentAnalysisPending, setCurrentAnalysisPending] = useState(false)
   const [urbanQuery, setUrbanQuery] = useState<Awaited<ReturnType<typeof querySavedUrbanAssets>> | null>(null)
   const [urbanQueryStreetId, setUrbanQueryStreetId] = useState<string | null>(null)
+  const [lastQuestion, setLastQuestion] = useState('')
+  const [chatTurns, setChatTurns] = useState<ChatTurn[]>([])
+  const [attachedImage, setAttachedImage] = useState<{ file: File; previewUrl: string } | null>(null)
+  const [language, setLanguage] = useState<VoiceLanguage>(() => (
+    localStorage.getItem('sv360-assistant-language') === 'ta' ? 'ta' : 'en'
+  ))
+  const [voiceOutput, setVoiceOutput] = useState(() => (
+    localStorage.getItem('sv360-assistant-voice-output') === 'true'
+  ))
+  const [autoPlayToken, setAutoPlayToken] = useState(0)
+  const [assistantSpeaking, setAssistantSpeaking] = useState(false)
+  const imageInputRef = useRef<HTMLInputElement | null>(null)
+  const composerRef = useRef<HTMLFormElement | null>(null)
+  const chatEndRef = useRef<HTMLDivElement | null>(null)
+  const activeChatTurnRef = useRef<number | null>(null)
+  const nextChatTurnRef = useRef(1)
+  const lastAutoSpokenRef = useRef('')
+  const speechRecognition = useSpeechRecognition(
+    localeForLanguage(language),
+    (transcript) => setQuery((current) => current ? `${current} ${transcript}` : transcript),
+  )
+  const cancelSpeechRecognition = speechRecognition.cancel
   const visibleUrbanQuery = urbanQueryStreetId === analysisStreet?.street_id ? urbanQuery : null
+
+  useEffect(() => () => {
+    if (attachedImage) URL.revokeObjectURL(attachedImage.previewUrl)
+  }, [attachedImage])
+
+  useEffect(() => {
+    localStorage.setItem('sv360-assistant-language', language)
+  }, [language])
+
+  useEffect(() => {
+    localStorage.setItem('sv360-assistant-voice-output', String(voiceOutput))
+  }, [voiceOutput])
+
+  useEffect(() => {
+    if (assistantSpeaking) cancelSpeechRecognition()
+  }, [assistantSpeaking, cancelSpeechRecognition])
+
+  useEffect(() => {
+    if (!voiceOutput || loadState !== 'ready' || !notice) return
+    const responseKey = `${lastQuestion}\u0000${notice}`
+    if (lastAutoSpokenRef.current === responseKey) return
+    lastAutoSpokenRef.current = responseKey
+    setAutoPlayToken((current) => current + 1)
+  }, [lastQuestion, loadState, notice, voiceOutput])
+
+  useEffect(() => {
+    const activeTurn = activeChatTurnRef.current
+    if (activeTurn === null || !notice) return
+    setChatTurns((turns) => turns.map((turn) => turn.id === activeTurn
+      ? { ...turn, answer: notice, state: loadState }
+      : turn))
+  }, [loadState, notice])
+
+  useEffect(() => {
+    chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+  }, [chatTurns])
 
   useEffect(() => {
     onBuildingQueryResults(null)
@@ -96,6 +178,16 @@ function PreAiWorkspace({
     event.preventDefault()
     const value = query.trim()
     if (!value) return
+    const turnId = nextChatTurnRef.current
+    nextChatTurnRef.current += 1
+    activeChatTurnRef.current = turnId
+    setChatTurns((turns) => [
+      ...turns,
+      { id: turnId, question: value, answer: '', state: 'loading' },
+    ])
+    setQuery('')
+    setLastQuestion(value)
+    onOpenMapChat?.()
     setLoadState('loading')
     const satelliteQuestion = /\b(rooftops?|solar|panels?)\b/i.test(value)
     if (satelliteQuestion) {
@@ -114,6 +206,55 @@ function PreAiWorkspace({
         setLoadState('error')
       }
       return
+    }
+    if (!analysisStreet && !currentLocation) {
+      setNotice('Interpreting the field-area query and searching saved observations...')
+      setUrbanQuery(null)
+      setUrbanQueryStreetId(null)
+      onBuildingQueryResults(null)
+      onQueryGapResults(null)
+      onUrbanQueryResults([])
+      try {
+        const result = await querySavedFieldArea(value)
+        if (result.domain !== 'other') {
+          if (result.domain === 'building') {
+            onInventoryCategoryChange(null)
+            onDomainChange('building_property')
+          } else if (result.domain === 'satellite') {
+            onInventoryCategoryChange(null)
+            onDomainChange('satellite_intelligence')
+          } else {
+            const assetType = result.structured_query.asset_type
+            onInventoryCategoryChange(
+              assetType !== 'all' && assetType !== 'unknown' ? assetType : null,
+            )
+            onDomainChange('urban_intelligence')
+          }
+          onUrbanQueryResults(result.observations)
+          onBuildingQueryResults(result.building_observations)
+          onQueryGapResults(result.gap_locations.flatMap((gap) => {
+            const coordinates = gap.location.coordinates
+            return gap.location.type === 'Point'
+              && Array.isArray(coordinates)
+              && typeof coordinates[0] === 'number'
+              && typeof coordinates[1] === 'number'
+              ? [{ lat: coordinates[1], lng: coordinates[0] }]
+              : []
+          }))
+          setNotice(result.message)
+          setLoadState(result.status === 'success' || result.status === 'no_observations'
+            ? 'ready'
+            : 'error')
+          return
+        }
+      } catch (error) {
+        onUrbanQueryResults(null)
+        setNotice(error instanceof Error
+          ? error.message
+          : 'Saved field-area asset observations could not be loaded.')
+        setLoadState('error')
+        return
+      }
     }
     const hasStreetContext = Boolean(analysisStreet || currentLocation)
     setNotice(analysisStreet
@@ -184,13 +325,6 @@ function PreAiWorkspace({
       }
       return
     }
-    const streetIntelligenceQuestion = /\b(buildings?|commercial|residential|floors?|property|records?|street\s*lights?|electric\s*poles?|road\s*signs?|signboards?|dustbins?|assets?|confidence|review\s*queue|selected\s*streets?|detect(?:ed|ion)?)\b/i.test(value)
-    const includesLocationPhrase = /\b(?:in|on|at)\s+[\p{L}\p{N}]/iu.test(value)
-    if (streetIntelligenceQuestion && !includesLocationPhrase) {
-      setLoadState('error')
-      setNotice('Select a street on the map first, then submit this query again. The query will search saved observations for that selected street.')
-      return
-    }
     try {
       const routed = await routePreAiQuery(value)
       onDomainChange(routed.structured_query.domain)
@@ -237,6 +371,13 @@ function PreAiWorkspace({
       setLoadState('error')
       setNotice('The query could not be routed. Confirm that the backend is available.')
     }
+  }
+
+  const selectImage = (file: File | undefined) => {
+    setAttachedImage((current) => {
+      if (current) URL.revokeObjectURL(current.previewUrl)
+      return file ? { file, previewUrl: URL.createObjectURL(file) } : null
+    })
   }
 
   const reviewObservation = async (status: MockReviewStatus) => {
@@ -321,6 +462,124 @@ function PreAiWorkspace({
   const dashboardTitle = activeDomain === 'building_property'
     ? 'Building & Property Dashboard'
     : 'Urban Intelligence Dashboard'
+
+  const submitOnEnter = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+      event.preventDefault()
+      composerRef.current?.requestSubmit()
+    }
+  }
+
+  if (mapChatMode) {
+    return (
+      <section className="pre-ai-workspace pre-ai-workspace--chat" aria-label="Field area map chat">
+        <header className="map-chat-header">
+          <div className="map-chat-header__identity">
+            <img alt="" className="map-chat-header__logo" src={logo} />
+            <div>
+              <span>Field area assistant</span>
+              <strong>Ask about the map</strong>
+            </div>
+          </div>
+          <button aria-label="Close map chat" onClick={onCloseMapChat} type="button">&times;</button>
+        </header>
+
+        <div className="map-chat-messages" aria-live="polite">
+          <div className="map-chat-message map-chat-message--assistant">
+            Ask about saved street, building, urban-asset, rooftop, or solar observations. Results will appear on the field-area map.
+          </div>
+          {chatTurns.map((turn, index) => (
+            <div className="map-chat-turn" key={turn.id}>
+              <div className="map-chat-message map-chat-message--user">{turn.question}</div>
+              <div className={`map-chat-message map-chat-message--assistant map-chat-message--${turn.state}`}>
+                {turn.state === 'loading' && <span className="map-chat-typing" aria-hidden="true" />}
+                {turn.answer || 'Processing your query...'}
+                {turn.state !== 'loading' && turn.answer && (
+                  <VoicePlayer
+                    autoPlayToken={index === chatTurns.length - 1 ? autoPlayToken : 0}
+                    language={language}
+                    onSpeakingChange={setAssistantSpeaking}
+                    text={turn.answer}
+                  />
+                )}
+              </div>
+            </div>
+          ))}
+          <div aria-hidden="true" ref={chatEndRef} />
+        </div>
+
+        {attachedImage && (
+          <div className="map-chat-attachment">
+            <img alt="Selected attachment preview" src={attachedImage.previewUrl} />
+            <div>
+              <strong>{attachedImage.file.name}</strong>
+              <small>Attached for reference. Image analysis is not connected yet.</small>
+            </div>
+            <button aria-label="Remove attached image" onClick={() => selectImage(undefined)} type="button">&times;</button>
+          </div>
+        )}
+
+        <form className="map-chat-composer" onSubmit={runQuery} ref={composerRef}>
+          <div className="map-chat-preferences">
+            <LanguageSelector
+              disabled={loadState === 'loading' || speechRecognition.isListening}
+              onChange={setLanguage}
+              value={language}
+            />
+            <VoiceOutputToggle enabled={voiceOutput} onChange={setVoiceOutput} />
+          </div>
+          <label className="sr-only" htmlFor="map-chat-query">Ask about the field area</label>
+          <textarea
+            id="map-chat-query"
+            onChange={(event) => setQuery(event.target.value)}
+            onKeyDown={submitOnEnter}
+            placeholder="Ask about this field area..."
+            rows={2}
+            value={query}
+          />
+          {(speechRecognition.interimTranscript || speechRecognition.error) && (
+            <VoiceStatusIndicator
+              detail={speechRecognition.error || speechRecognition.interimTranscript}
+              status={speechRecognition.error ? 'error' : 'transcribing'}
+            />
+          )}
+          <div className="map-chat-actions">
+            <input
+              accept="image/*"
+              className="sr-only"
+              onChange={(event) => selectImage(event.target.files?.[0])}
+              ref={imageInputRef}
+              type="file"
+            />
+            <button
+              aria-label="Attach image"
+              className="map-chat-tool"
+              onClick={() => imageInputRef.current?.click()}
+              title="Attach image"
+              type="button"
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <rect height="16" rx="3" width="18" x="3" y="4" />
+                <circle cx="8.5" cy="9" r="1.5" />
+                <path d="m5.5 17 4.2-4.3 3.1 3 2.2-2.2 3.5 3.5" />
+              </svg>
+            </button>
+            <VoiceInputControl
+              disabled={loadState === 'loading' || assistantSpeaking}
+              isListening={speechRecognition.isListening}
+              onCancel={speechRecognition.cancel}
+              onStart={speechRecognition.start}
+              onStop={speechRecognition.stop}
+              supported={speechRecognition.supported}
+            />
+            <button className="map-chat-send" disabled={loadState === 'loading' || !query.trim()} type="submit">
+              {loadState === 'loading' ? 'Asking...' : 'Send'}
+            </button>
+          </div>
+        </form>
+      </section>
+    )
+  }
 
   return (
     <section className="pre-ai-workspace" aria-label="Street intelligence query">

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import {
   fetchCorridors,
+  fetchPublicServices,
   fetchRoads,
   fetchRoadSummary,
   fetchSecondaryStudyArea,
@@ -9,6 +10,7 @@ import {
   type CorridorCollection,
   type BuildingObservation,
   type PreAiObservation,
+  type PublicServiceFeature,
   type ResolvedStreet,
   type RoadFeature,
   type RoadSummary,
@@ -17,6 +19,7 @@ import {
   type StreetViewCoverageCollection,
   type StreetRangeAnalysisResult,
   type StudyAreaProperties,
+  type StudyAreaCollection,
   type UrbanAssetModelView,
   type UrbanAssetInventoryItem,
 } from '../services/api'
@@ -47,6 +50,11 @@ import {
   calculateScaledSolarEstimates,
   createManualSolarCapacityRow,
 } from '../utils/solarPotentialCapacityInput'
+import {
+  PUBLIC_SERVICE_STYLE,
+  publicServicePopupContent,
+  publicServicesWithinStudyArea,
+} from '../utils/publicServices'
 import {
   buildingAirConditionerDetections,
   buildingFloorMarkerColor,
@@ -182,6 +190,7 @@ export type GoogleStudyAreaMapProps = {
   openSpaceAreas?: OpenSpaceItem[]
   onOpenSpaceSelect?: (openSpaceId: string) => void
   solarPotentialBuildings?: SolarPotentialMapBuilding[]
+  publicServicesVisible?: boolean
   streetRangeDrawing?: boolean
   streetRangeBusy?: boolean
   onStreetRangeComplete?: (
@@ -351,6 +360,7 @@ function GoogleStudyAreaMap({
   openSpaceAreas,
   onOpenSpaceSelect,
   solarPotentialBuildings = [],
+  publicServicesVisible = false,
   streetRangeDrawing = false,
   streetRangeBusy = false,
   onStreetRangeComplete,
@@ -370,6 +380,7 @@ function GoogleStudyAreaMap({
   }, [])
   const mapRef = useRef<google.maps.Map | null>(null)
   const studyAreaBoundsRef = useRef<google.maps.LatLngBounds | null>(null)
+  const studyAreaCollectionRef = useRef<StudyAreaCollection | null>(null)
   const secondaryStudyAreaBoundsRef = useRef<google.maps.LatLngBounds | null>(null)
   const streetViewCoverageLayerRef = useRef<google.maps.StreetViewCoverageLayer | null>(null)
   const boundaryLayerRef = useRef<google.maps.Data | null>(null)
@@ -384,6 +395,10 @@ function GoogleStudyAreaMap({
   const inventoryMarkersRef = useRef<google.maps.Marker[]>([])
   const buildingMarkersRef = useRef<google.maps.Marker[]>([])
   const solarPotentialMarkersRef = useRef<Array<{
+    marker: google.maps.Marker
+    infoWindow: google.maps.InfoWindow
+  }>>([])
+  const publicServiceMarkersRef = useRef<Array<{
     marker: google.maps.Marker
     infoWindow: google.maps.InfoWindow
   }>>([])
@@ -420,6 +435,8 @@ function GoogleStudyAreaMap({
   )
   const [streetRangeStartSelected, setStreetRangeStartSelected] = useState(false)
   const [streetRangeEndpointNotice, setStreetRangeEndpointNotice] = useState('')
+  const [publicServiceState, setPublicServiceState] = useState<LoadState>('empty')
+  const [publicServiceCount, setPublicServiceCount] = useState(0)
   const fitStudyArea = useCallback(() => {
     const map = mapRef.current
     const bounds = studyAreaBoundsRef.current
@@ -1522,6 +1539,7 @@ function GoogleStudyAreaMap({
           extendBounds(bounds, feature.geometry.coordinates)
         })
         studyAreaBoundsRef.current = bounds
+        studyAreaCollectionRef.current = studyArea
         map.fitBounds(bounds, { top: 72, right: 72, bottom: 72, left: 72 })
 
         const roadLayer = new google.maps.Data({ map })
@@ -1762,11 +1780,95 @@ function GoogleStudyAreaMap({
         marker.setMap(null)
       })
       solarPotentialMarkersRef.current = []
+      publicServiceMarkersRef.current.forEach(({ marker, infoWindow }) => {
+        google.maps.event.clearInstanceListeners(marker)
+        infoWindow.close()
+        marker.setMap(null)
+      })
+      publicServiceMarkersRef.current = []
+      studyAreaCollectionRef.current = null
       corridorFeaturesRef.current = []
       corridorCenters.clear()
       mapRef.current = null
     }
   }, [mapContainerNode])
+
+  useEffect(() => {
+    publicServiceMarkersRef.current.forEach(({ marker, infoWindow }) => {
+      google.maps.event.clearInstanceListeners(marker)
+      infoWindow.close()
+      marker.setMap(null)
+    })
+    publicServiceMarkersRef.current = []
+    if (!publicServicesVisible || mapState !== 'ready') {
+      return
+    }
+    const map = mapRef.current
+    const bounds = studyAreaBoundsRef.current
+    const studyArea = studyAreaCollectionRef.current
+    if (!map || !bounds || !studyArea) return
+    const abortController = new AbortController()
+    queueMicrotask(() => {
+      if (!abortController.signal.aborted) {
+        setPublicServiceCount(0)
+        setPublicServiceState('loading')
+      }
+    })
+    void fetchPublicServices(
+      bounds.getSouthWest().lat(),
+      bounds.getSouthWest().lng(),
+      bounds.getNorthEast().lat(),
+      bounds.getNorthEast().lng(),
+      abortController.signal,
+    ).then((collection) => {
+      if (abortController.signal.aborted) return
+      const visible = publicServicesWithinStudyArea(collection, studyArea)
+      setPublicServiceCount(visible.features.length)
+      setPublicServiceState(visible.features.length ? 'ready' : 'empty')
+      publicServiceMarkersRef.current = visible.features.map((feature: PublicServiceFeature) => {
+        const markerStyle = PUBLIC_SERVICE_STYLE[feature.properties.service_type]
+          ?? PUBLIC_SERVICE_STYLE.other
+        const marker = new google.maps.Marker({
+          map,
+          position: {
+            lat: feature.geometry.coordinates[1],
+            lng: feature.geometry.coordinates[0],
+          },
+          title: feature.properties.name || markerStyle.label,
+          zIndex: 18,
+          icon: {
+            path: google.maps.SymbolPath.CIRCLE,
+            fillColor: markerStyle.color,
+            fillOpacity: 0.96,
+            strokeColor: '#ffffff',
+            strokeOpacity: 1,
+            strokeWeight: 2,
+            scale: 10,
+          },
+          label: {
+            text: markerStyle.marker,
+            color: '#ffffff',
+            fontSize: markerStyle.marker.length > 1 ? '8px' : '10px',
+            fontWeight: '800',
+          },
+        })
+        const infoWindow = new google.maps.InfoWindow({
+          content: publicServicePopupContent(feature),
+          maxWidth: 300,
+        })
+        marker.addListener('click', () => {
+          publicServiceMarkersRef.current.forEach((entry) => entry.infoWindow.close())
+          infoWindow.open({ anchor: marker, map })
+        })
+        return { marker, infoWindow }
+      })
+    }).catch((error: unknown) => {
+      if (abortController.signal.aborted) return
+      setPublicServiceState('error')
+      console.warn('Public-service reference overlay could not be loaded:', error)
+    })
+    return () => abortController.abort()
+  }, [mapState, publicServicesVisible])
 
   return (
     <section className="map-preview" aria-label={activeModule === 'satellite'
@@ -1865,6 +1967,16 @@ function GoogleStudyAreaMap({
       </div>
       <div className="map-canvas google-map-canvas">
         <div className="google-study-area-map" ref={setMapContainerRef} />
+        {publicServicesVisible && (
+          <div className={`public-service-map-status public-service-map-status--${publicServiceState}`} role="status">
+            <strong>Government &amp; public services</strong>
+            <span>{publicServiceState === 'loading'
+              ? 'Loading OpenStreetMap reference locations...'
+              : publicServiceState === 'error'
+                ? 'Public-service reference locations are temporarily unavailable.'
+                : `${publicServiceCount} OSM reference location${publicServiceCount === 1 ? '' : 's'} inside the field area`}</span>
+          </div>
+        )}
         {streetRangeDrawing && (
           <div className="street-range-map-notice" role="status">
             <strong>{streetRangeStartSelected ? 'Choose the end point' : 'Choose the start point'}</strong>

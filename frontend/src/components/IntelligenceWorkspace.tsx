@@ -117,6 +117,9 @@ type VisualKind =
   | 'open-space'
 
 type IntelligenceWorkspaceProps = {
+  mapChatMode?: boolean
+  onOpenMapChat?: () => void
+  onCloseMapChat?: () => void
   accessibilityFindingCount: number | null
   onRefreshUrbanVisualResults: () => void
   analysisAddress: LocationAddress | null
@@ -1409,6 +1412,11 @@ function PropertyModule({
             </button>
           ))}
         </div>
+        {selectedCharacteristic === 'government-building' && (
+          <p className="public-service-reference-note">
+            The map is showing OpenStreetMap reference locations for government offices, public transport, emergency services, post offices, healthcare, education, libraries, and community services inside the official field area. Verify these independent records with the responsible authority before operational use.
+          </p>
+        )}
         <section className="building-review-dashboard" aria-label="Building review dashboard">
         <div className="building-review-panel">
         <div className="building-review-heading">
@@ -1907,6 +1915,9 @@ function SatelliteModule({
 }
 
 function IntelligenceWorkspace({
+  mapChatMode = false,
+  onOpenMapChat,
+  onCloseMapChat,
   accessibilityFindingCount,
   onRefreshUrbanVisualResults,
   analysisAddress,
@@ -2024,7 +2035,7 @@ function IntelligenceWorkspace({
   }
 
   return (
-    <aside className="workspace-intelligence intelligence-workspace simplified-intelligence-workspace">
+    <aside className={`workspace-intelligence intelligence-workspace simplified-intelligence-workspace${mapChatMode ? ' intelligence-workspace--map-chat' : ''}`}>
       <PreAiWorkspace
         analysisAddress={analysisAddress}
         analysisPreparation={analysisPreparation}
@@ -2050,6 +2061,7 @@ function IntelligenceWorkspace({
         onSatelliteQueryResults={onSatelliteQueryResults}
         onReviewEvidence={onReviewEvidence}
         inventoryModelProvider={inventoryModelProvider}
+        onInventoryCategoryChange={onInventoryCategoryChange}
         onDoAnalysisCurrentLocation={async () => {
           const street = await onAnalyzeCurrentLocation()
           if (primaryModule === 'property') {
@@ -2064,8 +2076,12 @@ function IntelligenceWorkspace({
           return street
         }}
         onResolvedStreetChange={onResolvedStreetChange}
+        mapChatMode={mapChatMode}
+        onOpenMapChat={onOpenMapChat}
+        onCloseMapChat={onCloseMapChat}
       />
 
+      {!mapChatMode && <>
       <div className="intelligence-capabilities-heading">
         <span>Street Visuals 360 Intelligence</span>
         <button
@@ -2261,6 +2277,7 @@ function IntelligenceWorkspace({
           )}
         <p className="inspector-footnote">Inventory views use saved observations only and never trigger model inference. No detections or property records are fabricated.</p>
       </div>
+      </>}
     </aside>
   )
 }

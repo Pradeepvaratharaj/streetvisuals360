@@ -68,6 +68,64 @@ export async function fetchUrbanVisualResults(signal?: AbortSignal): Promise<Urb
   return response.json() as Promise<UrbanVisualResults>
 }
 
+export type PublicServiceType =
+  | 'government_building'
+  | 'bus_stop'
+  | 'police_station'
+  | 'fire_station'
+  | 'post_office'
+  | 'healthcare'
+  | 'education'
+  | 'library'
+  | 'community_service'
+  | 'other'
+
+export type PublicServiceFeature = {
+  type: 'Feature'
+  id: string
+  geometry: { type: 'Point'; coordinates: [number, number] }
+  properties: {
+    name: string | null
+    service_type: PublicServiceType
+    amenity: string | null
+    government: string | null
+    operator: string | null
+    address: string | null
+    phone: string | null
+    website: string | null
+    opening_hours: string | null
+    wheelchair: string | null
+    route_ref: string | null
+    shelter: string | null
+    osm_element_type: 'node' | 'way' | 'relation'
+    osm_element_id: number
+    source: 'OpenStreetMap'
+    source_url: string
+    provenance: 'INDEPENDENT_REFERENCE'
+  }
+}
+
+export type PublicServiceCollection = {
+  type: 'FeatureCollection'
+  features: PublicServiceFeature[]
+}
+
+/** Fetch OpenStreetMap public-service reference points within a bounding box. */
+export async function fetchPublicServices(
+  min_lat: number,
+  min_lon: number,
+  max_lat: number,
+  max_lon: number,
+  signal?: AbortSignal,
+): Promise<PublicServiceCollection> {
+  const response = await fetch(
+    `${API_BASE_URL}/public-services?min_lat=${min_lat}&min_lon=${min_lon}&max_lat=${max_lat}&max_lon=${max_lon}`,
+    { signal },
+  )
+  if (!response.ok) throw new Error('Public services data could not be loaded.')
+  return response.json() as Promise<PublicServiceCollection>
+}
+
 export async function updateUrbanVisualMaintenance(
   runId: number,
   observationId: number,
@@ -145,6 +203,43 @@ async function ensureAnalysisSession(forceRenewal = false): Promise<string> {
     )
   }
   return analysisSessionRequest
+}
+
+export async function synthesizeVoice(
+  text: string,
+  language: 'en' | 'ta',
+  signal?: AbortSignal,
+): Promise<{
+  success: boolean
+  audio_base64: string | null
+  provider: string | null
+  error: string | null
+}> {
+  const request = (csrfToken: string) => fetch(`${API_BASE_URL}/api/v1/voice/synthesize`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-SV360-CSRF-Token': csrfToken,
+    },
+    body: JSON.stringify({ text, language }),
+    signal,
+  })
+  let response = await request(await ensureAnalysisSession())
+  if (response.status === 401 || response.status === 403) {
+    response = await request(await ensureAnalysisSession(true))
+  }
+  if (!response.ok) {
+    let detail = 'Server speech is unavailable.'
+    try {
+      const payload = await response.json() as { detail?: string }
+      if (payload.detail) detail = payload.detail
+    } catch {
+      // Keep the safe generic message when the server does not return JSON.
+    }
+    throw new Error(detail)
+  }
+  return response.json()
 }
 
 async function fetchWithAnalysisSession(
@@ -1753,6 +1848,38 @@ export async function querySavedUrbanAssets(
     }),
   })
   return batchResponse<UrbanAssetQueryResponse>(response)
+}
+
+export async function querySavedFieldArea(
+  query: string,
+): Promise<UrbanAssetQueryResponse> {
+  const request = (csrfToken: string) => fetch(
+    `${API_BASE_URL}/intelligence/queries/field-area`,
+    {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-SV360-CSRF-Token': csrfToken,
+      },
+      body: JSON.stringify({ query }),
+    },
+  )
+  let response = await request(await ensureAnalysisSession())
+  if (response.status === 401 || response.status === 403) {
+    response = await request(await ensureAnalysisSession(true))
+  }
+  if (!response.ok) {
+    let message = 'Dynamic field-area query failed.'
+    try {
+      const payload = await response.json() as { detail?: string }
+      if (payload.detail) message = payload.detail
+    } catch {
+      // Preserve the safe generic message for non-JSON failures.
+    }
+    throw new Error(message)
+  }
+  return response.json() as Promise<UrbanAssetQueryResponse>
 }
 
 export async function fetchUrbanAssetObservation(

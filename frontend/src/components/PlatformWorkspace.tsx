@@ -197,6 +197,7 @@ function inventoryPointLocation(
 }
 
 function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
+  const [mapChatOpen, setMapChatOpen] = useState(false)
   const workspaceRootRef = useRef<HTMLElement | null>(null)
   const [workspaceLanguage, setWorkspaceLanguage] = useState<WorkspaceLanguage>(() => (
     window.localStorage.getItem(WORKSPACE_LANGUAGE_STORAGE_KEY) === 'ta' ? 'ta' : 'en'
@@ -305,12 +306,6 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     () => urbanQueryObservations ? suppressLikelyDuplicateUrbanAssets(urbanQueryObservations) : null,
     [urbanQueryObservations],
   )
-  const visualRejectedCount = urbanVisualResults?.views.reduce(
-    (total, view) => total + view.rejected_findings_count, 0,
-  ) ?? 0
-  const visualRejectedRoads = urbanVisualResults?.views.filter(
-    (view) => view.road_assessment_rejected,
-  ).length ?? 0
   const handleUrbanVisualMaintenanceUpdate = useCallback<UrbanVisualMaintenanceUpdate>(
     async (entry, status: UrbanVisualMaintenanceStatus, notes) => {
       const finding = entry.finding
@@ -1536,11 +1531,11 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       setInventoryRunId(null)
       setAreaInventoryScope(null)
     }
-    setUrbanQueryObservations(null)
+    if (resolvedStreet) setUrbanQueryObservations(null)
     setSelectedInventoryObservationId(null)
     setInventoryDetail(null)
     setInventoryDetailState('idle')
-  }, [inventoryCategory])
+  }, [inventoryCategory, resolvedStreet])
 
   const handleInventoryObservationSelect = useCallback((observationId: number) => {
     setVisualDetection(null)
@@ -1948,7 +1943,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     : MapLibreStudyAreaMap
 
   return (
-    <main className="workspace" ref={workspaceRootRef}>
+    <main className={`workspace${mapChatOpen ? ' workspace--map-chat' : ''}`} ref={workspaceRootRef}>
       <header className="workspace-header">
         <div className="workspace-header__content">
           <div className="workspace-header__left">
@@ -2015,9 +2010,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           urbanVisualMarkers={activeIntelligenceModule === 'urban' ? visualMarkers : []}
           urbanVisualError={urbanVisualError || (urbanVisualResults && !urbanVisualResults.views.length
             ? 'No completed visual-analysis results are available; an empty map does not mean there are no defects.'
-            : visualRejectedCount || visualRejectedRoads
-              ? `Results are incomplete: ${visualRejectedCount} invalid or duplicate findings and ${visualRejectedRoads} uncertain road assessments were excluded.`
-              : '')}
+            : '')}
           onUrbanVisualEvidenceOpen={handleVisualEvidenceOpen}
           onUrbanVisualMaintenanceUpdate={handleUrbanVisualMaintenanceUpdate}
           streetRangeDrawing={streetRangeDrawing}
@@ -2080,6 +2073,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
             ? screenedFootprintIds
             : undefined}
           solarPotentialBuildings={satelliteAnalysis === 'solar' ? solarPotentialBuildings : []}
+          publicServicesVisible={activeIntelligenceModule === 'property'
+            && selectedBuildingCharacteristic === 'government-building'}
           buildingFloorColorMode={
             activeIntelligenceModule === 'property'
             && selectedBuildingCharacteristic === 'floors'
@@ -2159,6 +2154,9 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
         />
 
         <IntelligenceWorkspace
+          mapChatMode={mapChatOpen}
+          onOpenMapChat={() => setMapChatOpen(true)}
+          onCloseMapChat={() => setMapChatOpen(false)}
           accessibilityFindingCount={displayedVisualResults === null ? null : displayedVisualResults.views.reduce(
             (total, view) => total + view.findings.filter((finding) => finding.category === 'accessibility').length,
             0,

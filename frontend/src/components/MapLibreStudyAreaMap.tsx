@@ -16,12 +16,15 @@ import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import {
   fetchCorridors,
+  fetchPublicServices,
   fetchRoads,
   fetchRoadSummary,
   fetchSecondaryStudyArea,
   fetchStreetViewCoverage,
   fetchStudyArea,
+  type PublicServiceFeature,
   type RoadFeature,
+  type StudyAreaCollection,
 } from '../services/api'
 import type { GoogleStudyAreaMapProps, LogicalStreetContext, RoadClickLocation } from './GoogleStudyAreaMap'
 import type { CorridorCollection, StreetViewCoverageCollection } from '../services/api'
@@ -36,6 +39,11 @@ import {
   calculateScaledSolarEstimates,
   createManualSolarCapacityRow,
 } from '../utils/solarPotentialCapacityInput'
+import {
+  PUBLIC_SERVICE_STYLE,
+  publicServicePopupContent,
+  publicServicesWithinStudyArea,
+} from '../utils/publicServices'
 
 setWorkerUrl(workerUrl)
 
@@ -121,11 +129,13 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
   const mapContainer = useRef<HTMLDivElement>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
   const studyAreaBoundsRef = useRef<LngLatBounds | null>(null)
+  const studyAreaCollectionRef = useRef<StudyAreaCollection | null>(null)
   const secondaryStudyAreaBoundsRef = useRef<LngLatBounds | null>(null)
   const reloadRoadsRef = useRef<(() => Promise<void>) | null>(null)
   const roadsByIdRef = useRef(new Map<number, RoadFeature>())
   const coverageRef = useRef<StreetViewCoverageCollection['features']>([])
   const corridorsRef = useRef<CorridorCollection['features']>([])
+  const publicServicesRef = useRef<PublicServiceFeature[]>([])
   const corridorCentersRef = useRef(new Map<string, RoadClickLocation>())
   const propsRef = useRef(props)
   const rangeRef = useRef<{
@@ -149,6 +159,8 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
   const cursorCoordinateRef = useRef<HTMLElement | null>(null)
   const [rangeStartSelected, setRangeStartSelected] = useState(false)
   const [rangeEndpointNotice, setRangeEndpointNotice] = useState('')
+  const [publicServiceState, setPublicServiceState] = useState<LoadState>('empty')
+  const [publicServiceCount, setPublicServiceCount] = useState(0)
   const fitStudyArea = useCallback(() => {
     const map = mapRef.current
     const bounds = studyAreaBoundsRef.current
@@ -334,6 +346,31 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
           'circle-stroke-width': ['case', ['==', ['get', 'selected'], 1], 3, 1],
         },
       })
+      addGeoJsonSource('public-services', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
+      map.addLayer({
+        id: 'public-services',
+        type: 'circle',
+        source: 'public-services',
+        layout: { visibility: 'none' },
+        paint: {
+          'circle-radius': 10,
+          'circle-color': ['get', 'marker_color'],
+          'circle-stroke-color': '#ffffff',
+          'circle-stroke-width': 2,
+        },
+      })
+      map.addLayer({
+        id: 'public-services-label',
+        type: 'symbol',
+        source: 'public-services',
+        layout: {
+          visibility: 'none',
+          'text-field': ['get', 'marker_label'],
+          'text-size': 9,
+          'text-allow-overlap': true,
+        },
+        paint: { 'text-color': '#ffffff' },
+      })
       addGeoJsonSource('building-observations', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
       map.addLayer({
         id: 'building-observations',
@@ -450,6 +487,7 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
           return
         }
         setData('official-study-area', studyArea as GeoJSONSourceSpecification['data'])
+        studyAreaCollectionRef.current = studyArea
         if (secondaryStudyArea) {
           setData('secondary-study-area', secondaryStudyArea as GeoJSONSourceSpecification['data'])
           const secondaryBounds = new LngLatBounds()
@@ -556,7 +594,7 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
 
     const selectMapFeature = (event: MapMouseEvent) => {
       const feature = map.queryRenderedFeatures(event.point, {
-        layers: ['urban-visual-road-segments', 'urban-visual-rectified-segments', 'building-observations', 'inventory-observations', 'solar-potential', 'logical-corridors', 'streetview-verified', 'road-network-hit'],
+        layers: ['public-services', 'urban-visual-road-segments', 'urban-visual-rectified-segments', 'building-observations', 'inventory-observations', 'solar-potential', 'logical-corridors', 'streetview-verified', 'road-network-hit'],
       })[0]
       if (propsRef.current.streetRangeDrawing) {
         addRangePoint({ lat: event.lngLat.lat, lng: event.lngLat.lng })
@@ -579,6 +617,17 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
           }
           return
         }
+      }
+      if (feature?.layer.id === 'public-services') {
+        const sourceId = String(feature.properties?.source_id ?? '')
+        const publicService = publicServicesRef.current.find((item) => item.id === sourceId)
+        if (publicService) {
+          new Popup({ closeButton: true, maxWidth: '300px' })
+            .setLngLat(event.lngLat)
+            .setDOMContent(publicServicePopupContent(publicService))
+            .addTo(map)
+        }
+        return
       }
       if (feature?.layer.id === 'urban-visual-road-segments'
         || feature?.layer.id === 'urban-visual-rectified-segments') {
@@ -716,7 +765,7 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
         return
       }
       const features = map.queryRenderedFeatures(event.point, {
-        layers: ['urban-visual-road-segments', 'urban-visual-rectified-segments', 'building-observations', 'inventory-observations', 'solar-potential', 'footprint-overlay-fill', 'logical-corridors', 'streetview-verified'],
+        layers: ['public-services', 'urban-visual-road-segments', 'urban-visual-rectified-segments', 'building-observations', 'inventory-observations', 'solar-potential', 'footprint-overlay-fill', 'logical-corridors', 'streetview-verified'],
       })
       map.getCanvas().style.cursor = features.length > 0 ? 'pointer' : ''
     }
@@ -748,12 +797,71 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
       mapRef.current = null
       studyAreaBoundsRef.current = null
       secondaryStudyAreaBoundsRef.current = null
+      studyAreaCollectionRef.current = null
     }
   }, [setData])
 
   useEffect(() => {
     if (props.dataRevision > 0) void reloadRoadsRef.current?.()
   }, [props.dataRevision])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || loadState !== 'ready' || !map.getLayer('public-services')) return
+    if (!props.publicServicesVisible) {
+      publicServicesRef.current = []
+      setData('public-services', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
+      map.setLayoutProperty('public-services', 'visibility', 'none')
+      map.setLayoutProperty('public-services-label', 'visibility', 'none')
+      return
+    }
+    const bounds = studyAreaBoundsRef.current
+    const studyArea = studyAreaCollectionRef.current
+    if (!bounds || !studyArea) return
+    const abortController = new AbortController()
+    queueMicrotask(() => {
+      if (!abortController.signal.aborted) {
+        setPublicServiceCount(0)
+        setPublicServiceState('loading')
+      }
+    })
+    void fetchPublicServices(
+      bounds.getSouth(),
+      bounds.getWest(),
+      bounds.getNorth(),
+      bounds.getEast(),
+      abortController.signal,
+    ).then((collection) => {
+      if (abortController.signal.aborted) return
+      const visible = publicServicesWithinStudyArea(collection, studyArea)
+      publicServicesRef.current = visible.features
+      setPublicServiceCount(visible.features.length)
+      setPublicServiceState(visible.features.length ? 'ready' : 'empty')
+      setData('public-services', {
+        ...visible,
+        features: visible.features.map((feature) => {
+          const style = PUBLIC_SERVICE_STYLE[feature.properties.service_type]
+            ?? PUBLIC_SERVICE_STYLE.other
+          return {
+            ...feature,
+            properties: {
+              ...feature.properties,
+              source_id: feature.id,
+              marker_color: style.color,
+              marker_label: style.marker,
+            },
+          }
+        }),
+      } as GeoJSONSourceSpecification['data'])
+      map.setLayoutProperty('public-services', 'visibility', 'visible')
+      map.setLayoutProperty('public-services-label', 'visibility', 'visible')
+    }).catch((error: unknown) => {
+      if (abortController.signal.aborted) return
+      setPublicServiceState('error')
+      console.warn('Public-service reference overlay could not be loaded:', error)
+    })
+    return () => abortController.abort()
+  }, [loadState, props.publicServicesVisible, setData])
 
   useEffect(() => {
     if (!mapRef.current || loadState !== 'ready') return
@@ -1060,6 +1168,16 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
       </div>
       <div className="map-canvas map-canvas--live">
         <div className="study-area-map" ref={mapContainer} />
+        {props.publicServicesVisible && (
+          <div className={`public-service-map-status public-service-map-status--${publicServiceState}`} role="status">
+            <strong>Government &amp; public services</strong>
+            <span>{publicServiceState === 'loading'
+              ? 'Loading OpenStreetMap reference locations...'
+              : publicServiceState === 'error'
+                ? 'Public-service reference locations are temporarily unavailable.'
+                : `${publicServiceCount} OSM reference location${publicServiceCount === 1 ? '' : 's'} inside the field area`}</span>
+          </div>
+        )}
         {streetRangeDrawing && (
           <div className="street-range-map-notice" role="status">
             <strong>{rangeStartSelected ? 'Choose the end point' : 'Choose the start point'}</strong>
