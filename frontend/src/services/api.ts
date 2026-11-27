@@ -1,4 +1,5 @@
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000'
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL
+  ?? (import.meta.env.PROD ? '/api' : 'http://localhost:8000')
 let analysisCsrfToken: string | null = null
 let analysisSessionRequest: Promise<string> | null = null
 let analysisSessionRenewal: Promise<string> | null = null

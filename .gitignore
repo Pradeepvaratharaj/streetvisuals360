@@ -20,6 +20,8 @@ backend-ai-venv/
 .env
 .env.*
 !.env.example
+!**/*.env.example
+!**/.env.production.example
 backend/data/imagery_authorization.json
 
 # Frontend dependencies and build output
@@ -27,6 +29,7 @@ node_modules/
 frontend/node_modules/
 dist/
 frontend/dist/
+infra/cdk.out*/
 
 # Logs and temporary files
 *.log

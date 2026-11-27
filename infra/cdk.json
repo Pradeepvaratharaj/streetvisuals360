@@ -1,0 +1,10 @@
+{
+  "app": "npx tsx bin/street-visuals-360.ts",
+  "context": {
+    "ephemeral": true,
+    "apiDesiredCount": 0,
+    "publicOrigin": "https://replace-after-first-deploy.invalid",
+    "modelBucketName": "fai-tce-team64-streetvisuals-899810483626-ap-south-1-an",
+    "originVerifyHeader": "replace-with-a-long-random-value-before-deploy"
+  }
+}

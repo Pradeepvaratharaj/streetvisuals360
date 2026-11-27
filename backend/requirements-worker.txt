@@ -1,0 +1,5 @@
+# Worker-only computer-vision packages. PyTorch is installed separately from
+# the official CPU wheel index in Dockerfile.worker to avoid CUDA image bloat.
+ultralytics==8.4.172
+numpy==2.5.3
+opencv-python==5.0.0.93
