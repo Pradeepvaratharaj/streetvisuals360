@@ -184,7 +184,10 @@ export type StudyAreaCollection = {
 export type SecondaryStudyAreaProperties = Omit<StudyAreaProperties, 'data_source'> & {
   ward_name: string
   boundary_role: 'secondary'
-  data_source: 'OPENCITY_MADURAI_WARDS_2024'
+  boundary_kind?: 'custom_study_area'
+  official_ward?: string
+  approximate?: boolean
+  data_source: 'CUSTOM_THIRUPARANKUNDRAM_STUDY_AREA_2026'
 }
 
 export type SecondaryStudyAreaCollection = {
@@ -962,7 +965,7 @@ function isSecondaryStudyAreaCollection(value: unknown): value is SecondaryStudy
       feature.geometry?.type === 'MultiPolygon' &&
       Array.isArray(feature.geometry.coordinates) &&
       feature.properties?.boundary_role === 'secondary' &&
-      feature.properties.data_source === 'OPENCITY_MADURAI_WARDS_2024')
+      feature.properties.data_source === 'CUSTOM_THIRUPARANKUNDRAM_STUDY_AREA_2026')
 }
 
 export async function fetchSecondaryStudyArea(

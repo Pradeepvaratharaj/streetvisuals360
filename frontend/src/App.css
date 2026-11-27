@@ -849,13 +849,14 @@
 }
 
 .workspace-study-area {
+  width: 240px;
   min-width: 0;
   justify-self: end;
   border: 1px solid #c9dcd4;
-  border-radius: 10px;
-  padding: 6px 10px;
+  border-radius: 9px;
+  padding: 4px 8px;
   display: grid;
-  gap: 2px;
+  gap: 1px;
   background: #f8fcfa;
   box-shadow: 0 3px 10px rgba(10, 41, 48, 0.06);
   text-align: right;
@@ -863,7 +864,7 @@
 
 .workspace-study-area span {
   color: var(--green);
-  font-size: 0.56rem;
+  font-size: 0.5rem;
   font-weight: 750;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -882,7 +883,7 @@
   color: var(--navy);
   background-color: transparent;
   font: inherit;
-  font-size: 0.68rem;
+  font-size: 0.62rem;
   font-weight: 750;
   text-align: right;
   cursor: pointer;
@@ -904,7 +905,7 @@
 .workspace-study-area small {
   overflow: hidden;
   color: #71817e;
-  font-size: 0.5rem;
+  font-size: 0.46rem;
   font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -932,19 +933,19 @@
 
 .workspace-language {
   position: absolute;
-  top: 50%;
+  top: calc(50% - 13px);
   left: calc(100% + 12px);
   transform: translateY(-50%);
   border: 1px solid #c9dcd4;
   border-radius: 999px;
-  padding: 4px 6px;
+  padding: 2px 4px;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 3px;
   color: #71817e;
   background: #f8fcfa;
   box-shadow: 0 3px 10px rgba(10, 41, 48, 0.06);
-  font-size: 0.56rem;
+  font-size: 0.49rem;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -955,8 +956,8 @@
 
 .workspace-language__switch {
   position: relative;
-  width: 32px;
-  height: 18px;
+  width: 26px;
+  height: 14px;
   border: 0;
   border-radius: 999px;
   padding: 0;
@@ -969,8 +970,8 @@
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 14px;
-  height: 14px;
+  width: 10px;
+  height: 10px;
   border-radius: 50%;
   background: #fff;
   box-shadow: 0 2px 5px rgba(10, 41, 48, 0.24);
@@ -982,7 +983,7 @@
 }
 
 .workspace-language__switch.is-tamil > span {
-  transform: translateX(14px);
+  transform: translateX(12px);
 }
 
 .workspace-language__switch:focus-visible {

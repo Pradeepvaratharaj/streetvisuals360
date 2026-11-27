@@ -1991,12 +1991,12 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
                 <option value="primary">{studyAreaMetadata
                   ? `${studyAreaMetadata.townname} · Ward ${studyAreaMetadata.ward_lgd_name} · Primary`
                   : 'Loading primary boundary…'}</option>
-                <option value="secondary">Thiruparankundram · Ward 97 · Secondary</option>
+                <option value="secondary">Thiruparankundram · Custom secondary</option>
               </select>
             </label>
             <small>{boundaryView === 'primary'
               ? 'FarmwiseAI-provided study boundary'
-              : 'Secondary reference boundary · OpenCity 2024'}</small>
+              : 'Custom boundary · Ward 97 + marked extension'}</small>
           </div>
         </div>
       </header>

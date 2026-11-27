@@ -46,5 +46,6 @@ test('secondary study-area controls are bilingual', () => {
   assert.equal(translateWorkspaceText('Thiruparankundram', 'ta'), 'திருப்பரங்குன்றம்')
   assert.equal(translateWorkspaceText('Choose boundary to view', 'ta'), 'காண வேண்டிய எல்லையைத் தேர்ந்தெடுக்கவும்')
   assert.equal(translateWorkspaceText('Coimbatore · Ward 29 · Primary', 'ta'), 'Coimbatore · வார்டு 29 · முதன்மை')
-  assert.equal(translateWorkspaceText('Thiruparankundram · Ward 97 · Secondary', 'ta'), 'திருப்பரங்குன்றம் · வார்டு 97 · துணை')
+  assert.equal(translateWorkspaceText('Thiruparankundram · Custom secondary', 'ta'), 'திருப்பரங்குன்றம் · தனிப்பயன் துணை எல்லை')
+  assert.equal(translateWorkspaceText('Custom boundary · Ward 97 + marked extension', 'ta'), 'தனிப்பயன் எல்லை · வார்டு 97 + குறிக்கப்பட்ட விரிவாக்கம்')
 })

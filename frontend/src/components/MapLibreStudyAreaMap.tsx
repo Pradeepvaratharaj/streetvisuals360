@@ -897,7 +897,7 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
       }))
     })
     setData('building-observations', featureCollection(points) as GeoJSONSourceSpecification['data'])
-    if (points.length > 0) {
+    if (points.length > 0 && props.boundaryView !== 'secondary') {
       const bounds = new LngLatBounds()
       points.forEach((point) => bounds.extend(point.geometry.coordinates))
       mapRef.current.fitBounds(bounds, { padding: 72, maxZoom: 17, duration: 350 })
@@ -909,6 +909,7 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
     selectedBuildingPanoramaKey,
     buildingFloorColorMode,
     buildingObservationMode,
+    props.boundaryView,
     setData,
   ])
 

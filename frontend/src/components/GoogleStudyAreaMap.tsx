@@ -790,6 +790,7 @@ function GoogleStudyAreaMap({
     if (
       !map
       || mapState !== 'ready'
+      || boundaryView !== 'primary'
       || selectedBuildingObservationId != null
       || buildingMarkersRef.current.length === 0
     ) return
@@ -806,7 +807,7 @@ function GoogleStudyAreaMap({
     const bounds = new google.maps.LatLngBounds()
     positions.forEach((position) => bounds.extend(position))
     map.fitBounds(bounds, 72)
-  }, [buildingObservations, mapState, selectedBuildingObservationId])
+  }, [boundaryView, buildingObservations, mapState, selectedBuildingObservationId])
 
   useEffect(() => {
     const clearSolarMarkers = () => {
