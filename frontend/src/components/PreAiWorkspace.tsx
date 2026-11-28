@@ -1,5 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import {
+  chatWithAssistant,
+  type AssistantSpatialAnalysis,
+  type AssistantBuildingUseClass,
+  submitFloorReviewDecision,
   type CurrentLocationContext,
   type BuildingObservation,
   fetchMockAnalytics,
@@ -29,6 +33,7 @@ import { VoiceOutputToggle } from './voice/VoiceOutputToggle'
 import { VoicePlayer } from './voice/VoicePlayer'
 import { VoiceStatusIndicator } from './voice/VoiceStatusIndicator'
 import type { RoadClickLocation } from './GoogleStudyAreaMap'
+import type { SatelliteAnalysis } from '../utils/mapObservationVisibility'
 
 type PreAiWorkspaceProps = {
   analysisAddress: LocationAddress | null
@@ -46,8 +51,12 @@ type PreAiWorkspaceProps = {
   onObservationsChange: (observations: PreAiObservation[]) => void
   onUrbanQueryResults: (observations: UrbanAssetInventoryItem[] | null) => void
   onBuildingQueryResults: (observations: BuildingObservation[] | null) => void
+  onBuildingUseFilterChange: (useClass: AssistantBuildingUseClass | null) => void
   onQueryGapResults: (locations: Array<{ lat: number; lng: number }> | null) => void
+  onSpatialAnalysisChange: (analysis: AssistantSpatialAnalysis | null) => void
+  onUrbanAnalysisChange: (analysis: 'road' | 'road-condition' | 'trees' | 'accessibility' | 'infrastructure-condition' | 'gap-analysis' | 'maintenance' | 'field-verification') => void
   onSatelliteQueryResults: (buildingIds: string[]) => void
+  onSatelliteAnalysisChange: (analysis: SatelliteAnalysis) => void
   onReviewEvidence: (observationId: number) => void
   inventoryModelProvider: UrbanAssetModelView
   onInventoryCategoryChange: (category: UrbanAssetType | null) => void
@@ -66,6 +75,7 @@ type ChatTurn = {
   question: string
   answer: string
   state: LoadState
+  spatialAnalysis?: AssistantSpatialAnalysis | null
 }
 
 function titleCase(value: string): string {
@@ -85,8 +95,12 @@ function PreAiWorkspace({
   onObservationsChange,
   onUrbanQueryResults,
   onBuildingQueryResults,
+  onBuildingUseFilterChange,
   onQueryGapResults,
+  onSpatialAnalysisChange,
+  onUrbanAnalysisChange,
   onSatelliteQueryResults,
+  onSatelliteAnalysisChange,
   onReviewEvidence,
   inventoryModelProvider,
   onInventoryCategoryChange,
@@ -111,7 +125,11 @@ function PreAiWorkspace({
   const [urbanQueryStreetId, setUrbanQueryStreetId] = useState<string | null>(null)
   const [lastQuestion, setLastQuestion] = useState('')
   const [chatTurns, setChatTurns] = useState<ChatTurn[]>([])
+  const [conversationId, setConversationId] = useState<string | null>(() => (
+    localStorage.getItem('sv360-assistant-conversation')
+  ))
   const [attachedImage, setAttachedImage] = useState<{ file: File; previewUrl: string } | null>(null)
+  const [reviewCorrections, setReviewCorrections] = useState<Record<number, string>>({})
   const [language, setLanguage] = useState<VoiceLanguage>(() => (
     localStorage.getItem('sv360-assistant-language') === 'ta' ? 'ta' : 'en'
   ))
@@ -172,7 +190,8 @@ function PreAiWorkspace({
   useEffect(() => {
     onBuildingQueryResults(null)
     onQueryGapResults(null)
-  }, [analysisStreet?.street_id, onBuildingQueryResults, onQueryGapResults])
+    onSpatialAnalysisChange(null)
+  }, [analysisStreet?.street_id, onBuildingQueryResults, onQueryGapResults, onSpatialAnalysisChange])
 
   const runQuery = async (event: FormEvent) => {
     event.preventDefault()
@@ -189,6 +208,89 @@ function PreAiWorkspace({
     setLastQuestion(value)
     onOpenMapChat?.()
     setLoadState('loading')
+    if (mapChatMode) {
+      setNotice('Thinking...')
+      try {
+        const result = await chatWithAssistant(value, conversationId, {
+          selected_street_id: analysisStreet?.street_id ?? null,
+          current_location: currentLocation?.position ?? null,
+          active_intelligence_category: activeDomain,
+          filters: {
+            model_provider: inventoryModelProvider,
+            dashboard_filter: dashboardFilter,
+          },
+          language,
+          voice_output: voiceOutput,
+        })
+        if (result.conversation_id !== conversationId) {
+          setConversationId(result.conversation_id)
+          localStorage.setItem('sv360-assistant-conversation', result.conversation_id)
+        }
+        const ui = result.ui
+        if (ui.domain) {
+          onDomainChange(ui.domain)
+          setActiveDomain(
+            ui.domain === 'urban_intelligence' || ui.domain === 'building_property'
+              ? ui.domain
+              : null,
+          )
+        }
+        if (ui.street) onResolvedStreetChange(ui.street)
+        if (ui.asset_type !== undefined) {
+          onInventoryCategoryChange(
+            ui.asset_type && ui.asset_type !== 'all' ? ui.asset_type : null,
+          )
+        }
+        if (ui.urban_analysis) {
+          onUrbanAnalysisChange(ui.urban_analysis)
+          onInventoryCategoryChange(ui.urban_analysis === 'trees' ? 'tree' : null)
+        }
+        if (ui.urban_observations !== undefined && ui.urban_observations !== null) {
+          onUrbanQueryResults(ui.urban_observations)
+        }
+        if (ui.building_observations !== undefined && ui.building_observations !== null) {
+          onBuildingQueryResults(ui.building_observations)
+        }
+        if (ui.building_use !== undefined) {
+          onBuildingUseFilterChange(ui.building_use ?? null)
+          if (ui.spatial_analysis?.operation === 'filter_classified_building_footprints') {
+            onBuildingQueryResults(null)
+            onQueryGapResults(null)
+          }
+        }
+        if (ui.gap_locations !== undefined && ui.gap_locations !== null) {
+          onQueryGapResults(ui.gap_locations)
+        }
+        if (ui.satellite_analysis) {
+          onSatelliteAnalysisChange(ui.satellite_analysis)
+        }
+        if (ui.satellite_building_ids !== undefined && ui.satellite_building_ids !== null) {
+          onSatelliteQueryResults(ui.satellite_building_ids)
+        }
+        if (ui.spatial_analysis) {
+          onSpatialAnalysisChange(ui.spatial_analysis)
+          const pointLocations = ui.spatial_analysis.geojson?.features.flatMap((feature) => {
+            if (feature.geometry.type !== 'Point' || !Array.isArray(feature.geometry.coordinates)) return []
+            const [lng, lat] = feature.geometry.coordinates
+            return typeof lat === 'number' && typeof lng === 'number' ? [{ lat, lng }] : []
+          }) ?? []
+          onQueryGapResults(pointLocations)
+          setChatTurns((turns) => turns.map((turn) => turn.id === turnId
+            ? { ...turn, spatialAnalysis: ui.spatial_analysis }
+            : turn))
+        } else if (ui.domain === 'building_property') {
+          onSpatialAnalysisChange(null)
+        }
+        setNotice(result.message)
+        setLoadState('ready')
+      } catch (error) {
+        setLoadState('error')
+        setNotice(error instanceof Error
+          ? error.message
+          : 'The conversational assistant is unavailable.')
+      }
+      return
+    }
     const satelliteQuestion = /\b(rooftops?|solar|panels?)\b/i.test(value)
     if (satelliteQuestion) {
       setNotice('Searching saved human-reviewed rooftop and solar observations…')
@@ -196,6 +298,7 @@ function PreAiWorkspace({
       onUrbanQueryResults(null)
       try {
         const result = await querySavedSatelliteReviews(value)
+        onSatelliteAnalysisChange(/\bsolar|panels?\b/i.test(value) ? 'solar-detection' : 'rooftop')
         onSatelliteQueryResults(result.matched_building_ids)
         onDomainChange('satellite_intelligence')
         setNotice(result.message)
@@ -231,7 +334,32 @@ function PreAiWorkspace({
             onDomainChange('urban_intelligence')
           }
           onUrbanQueryResults(result.observations)
-          onBuildingQueryResults(result.building_observations)
+          const footprintFeatures = result.building_footprints?.features ?? []
+          if (result.domain === 'building' && footprintFeatures.length > 0) {
+            const buildingUse = result.structured_query.building_use
+            onBuildingUseFilterChange(
+              buildingUse === 'residential' || buildingUse === 'commercial' || buildingUse === 'mixed_use'
+                ? buildingUse
+                : null,
+            )
+            onBuildingQueryResults(null)
+            onSpatialAnalysisChange({
+              analysis_id: `saved-field-area-${Date.now()}`,
+              query_id: `saved-field-area-${Date.now()}`,
+              operation: 'filter_classified_building_footprints',
+              data_sources: ['Open Buildings footprint geometry', 'saved Street View facade observations'],
+              filters: result.structured_query,
+              counts: { matching_footprints: result.unique_building_count ?? footprintFeatures.length },
+              geojson: { type: 'FeatureCollection', features: footprintFeatures },
+              limitations: [
+                'Footprints are Open Buildings geometry, not surveyed property boundaries.',
+                'Building classifications are linked to saved facade evidence.',
+              ],
+            })
+          } else {
+            onBuildingQueryResults(result.building_observations)
+            onSpatialAnalysisChange(null)
+          }
           onQueryGapResults(result.gap_locations.flatMap((gap) => {
             const coordinates = gap.location.coordinates
             return gap.location.type === 'Point'
@@ -373,6 +501,43 @@ function PreAiWorkspace({
     }
   }
 
+  const decideFloorReview = async (
+    turnId: number,
+    taskId: number,
+    status: 'approved' | 'rejected' | 'corrected',
+  ) => {
+    const correctionText = reviewCorrections[taskId]
+    const correction = correctionText === undefined || correctionText === ''
+      ? undefined
+      : Number(correctionText)
+    if (status === 'corrected' && (!Number.isInteger(correction) || correction! < 0 || correction! > 100)) {
+      setNotice('Enter a corrected visible-floor count between 0 and 100.')
+      return
+    }
+    try {
+      const result = await submitFloorReviewDecision(taskId, status, correction)
+      setChatTurns((turns) => turns.map((turn) => {
+        if (turn.id !== turnId || !turn.spatialAnalysis?.review_queue) return turn
+        return {
+          ...turn,
+          spatialAnalysis: {
+            ...turn.spatialAnalysis,
+            review_queue: {
+              ...turn.spatialAnalysis.review_queue,
+              tasks: turn.spatialAnalysis.review_queue.tasks.map((task) => (
+                task.review_task_id === taskId
+                  ? { ...task, status: result.status as typeof task.status }
+                  : task
+              )),
+            },
+          },
+        }
+      }))
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : 'The review decision could not be saved.')
+    }
+  }
+
   const selectImage = (file: File | undefined) => {
     setAttachedImage((current) => {
       if (current) URL.revokeObjectURL(current.previewUrl)
@@ -478,7 +643,7 @@ function PreAiWorkspace({
             <img alt="" className="map-chat-header__logo" src={logo} />
             <div>
               <span>Field area assistant</span>
-              <strong>Ask about the map</strong>
+              <strong>Conversational AI</strong>
             </div>
           </div>
           <button aria-label="Close map chat" onClick={onCloseMapChat} type="button">&times;</button>
@@ -486,7 +651,7 @@ function PreAiWorkspace({
 
         <div className="map-chat-messages" aria-live="polite">
           <div className="map-chat-message map-chat-message--assistant">
-            Ask about saved street, building, urban-asset, rooftop, or solar observations. Results will appear on the field-area map.
+            Ask a general question or explore saved street, building, urban-asset, rooftop, and map information. I will use project tools only when they are needed.
           </div>
           {chatTurns.map((turn, index) => (
             <div className="map-chat-turn" key={turn.id}>
@@ -503,6 +668,70 @@ function PreAiWorkspace({
                   />
                 )}
               </div>
+              {turn.spatialAnalysis && (
+                <section className="map-chat-analysis" aria-label="Spatial analysis result">
+                  <header>
+                    <strong>Spatial analysis</strong>
+                    <small>{turn.spatialAnalysis.analysis_id.slice(0, 8)}</small>
+                  </header>
+                  <div className="map-chat-analysis__counts">
+                    {Object.entries(turn.spatialAnalysis.counts).map(([label, value]) => (
+                      <span key={label}><b>{value ?? 'Not available'}</b>{titleCase(label)}</span>
+                    ))}
+                  </div>
+                  {turn.spatialAnalysis.charts?.map((chart) => {
+                    const maximum = Math.max(1, ...chart.rows.map((row) => row.value))
+                    return (
+                      <div className="street-bar-chart" key={chart.title}>
+                        <strong>{chart.title}</strong>
+                        {chart.rows.slice(0, 20).map((row, rowIndex) => (
+                          <button
+                            disabled={!row.street_id}
+                            key={`${row.label}-${rowIndex}`}
+                            onClick={() => row.street_id && focusAnalyticsStreet(row.street_id)}
+                            type="button"
+                          >
+                            <span>{row.label}</span>
+                            <i style={{ width: `${Math.max(4, row.value / maximum * 100)}%` }} />
+                            <b>{row.value}</b>
+                          </button>
+                        ))}
+                      </div>
+                    )
+                  })}
+                  {turn.spatialAnalysis.review_queue && (
+                    <div className="map-chat-review-queue">
+                      <strong>{turn.spatialAnalysis.review_queue.count} persistent floor-review task(s)</strong>
+                      {turn.spatialAnalysis.review_queue.tasks.slice(0, 10).map((task) => (
+                        <article key={task.review_task_id}>
+                          <span>Observation {task.observation_id}</span>
+                          <small>
+                            Predicted {task.predicted_value.visible_floors ?? 'Not available'} floor(s)
+                            {' · '}{task.confidence == null ? 'Confidence not available' : `${Math.round(task.confidence * 100)}%`}
+                            {' · '}{titleCase(task.status)}
+                          </small>
+                          {task.status === 'pending' && <div>
+                            <button onClick={() => decideFloorReview(turn.id, task.review_task_id, 'approved')} type="button">Approve</button>
+                            <button onClick={() => decideFloorReview(turn.id, task.review_task_id, 'rejected')} type="button">Reject</button>
+                            <input
+                              aria-label={`Corrected floors for observation ${task.observation_id}`}
+                              max={100} min={0}
+                              onChange={(event) => setReviewCorrections((values) => ({ ...values, [task.review_task_id]: event.target.value }))}
+                              placeholder="Floors" type="number" value={reviewCorrections[task.review_task_id] ?? ''}
+                            />
+                            <button onClick={() => decideFloorReview(turn.id, task.review_task_id, 'corrected')} type="button">Correct</button>
+                          </div>}
+                        </article>
+                      ))}
+                    </div>
+                  )}
+                  {turn.spatialAnalysis.limitations && turn.spatialAnalysis.limitations.length > 0 && (
+                    <details><summary>Evidence limits</summary><ul>
+                      {turn.spatialAnalysis.limitations.map((item) => <li key={item}>{item}</li>)}
+                    </ul></details>
+                  )}
+                </section>
+              )}
             </div>
           ))}
           <div aria-hidden="true" ref={chatEndRef} />

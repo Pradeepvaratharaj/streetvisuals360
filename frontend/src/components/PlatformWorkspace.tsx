@@ -107,6 +107,7 @@ import {
   deduplicateBuildingSightings,
   filterBuildingObservations,
   scopeBuildingObservationsToStreet,
+  type BuildingFloorFilter,
 } from '../utils/buildingSightings'
 import {
   deduplicateUrbanAssetsBySavedImage,
@@ -234,6 +235,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [urbanQueryObservations, setUrbanQueryObservations] = useState<UrbanAssetInventoryItem[] | null>(null)
   const [buildingQueryObservations, setBuildingQueryObservations] = useState<BuildingObservation[] | null>(null)
   const [queryGapLocations, setQueryGapLocations] = useState<Array<{ lat: number; lng: number }> | null>(null)
+  const [assistantSpatialAnalysis, setAssistantSpatialAnalysis] = useState<import('../services/api').AssistantSpatialAnalysis | null>(null)
   const [inventoryCounts, setInventoryCounts] = useState<UrbanAssetCategoryCounts>(EMPTY_URBAN_ASSET_COUNTS)
   const [inventoryCountsByModel, setInventoryCountsByModel] = useState(EMPTY_URBAN_ASSET_COUNTS_BY_MODEL)
   const [inventoryObservationTotal, setInventoryObservationTotal] = useState(0)
@@ -248,6 +250,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const [inventoryEvidenceNotice, setInventoryEvidenceNotice] = useState('')
   const [inventoryStreetViewEvidence, setInventoryStreetViewEvidence] = useState<InventoryStreetViewEvidence | null>(null)
   const [visualDetection, setVisualDetection] = useState<DetectionView | null>(null)
+  const [selectedUrbanVisualEvidence, setSelectedUrbanVisualEvidence] = useState<UrbanVisualEntry | null>(null)
   const [urbanVisualCategory, setUrbanVisualCategory] = useState<UrbanVisualCategory | null>(null)
   const [urbanGapAsset, setUrbanGapAsset] = useState<UrbanGapAsset>('street_light')
   const [urbanVisualResults, setUrbanVisualResults] = useState<UrbanVisualResults | null>(null)
@@ -274,6 +277,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     useState<number | null>(null)
   const [selectedBuildingPanoramaKey, setSelectedBuildingPanoramaKey] = useState<string | null>(null)
   const [selectedBuildingCharacteristic, setSelectedBuildingCharacteristic] = useState('')
+  const [selectedBuildingFloorFilter, setSelectedBuildingFloorFilter] =
+    useState<BuildingFloorFilter | null>(null)
   const [buildingRefreshRevision, setBuildingRefreshRevision] = useState(0)
   const [inventoryRefreshRevision, setInventoryRefreshRevision] = useState(0)
   const [activeIntelligenceModule, setActiveIntelligenceModule] = useState<IntelligenceMapModule>('urban')
@@ -531,6 +536,13 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     selectedBuildingObservationId,
     streetRangeBuildingObservations,
   ])
+  const selectedPolygonEvidenceObservations = useMemo(() => {
+    if (selectedBuildingObservationId == null) return []
+    const selected = allBuildingObservations.find(
+      (observation) => observation.observation_id === selectedBuildingObservationId,
+    )
+    return selected ? [selected] : []
+  }, [allBuildingObservations, selectedBuildingObservationId])
   const solarPotentialBuildings = useMemo<SolarPotentialMapBuilding[]>(
     () => coarseScreening.flatMap((building) => {
       const potential = building.solar_potential
@@ -735,6 +747,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     airConditionerIndex?: number,
     focusMap = true,
   ) => {
+    setSelectedUrbanVisualEvidence(null)
     const observation = streetRangeBuildingObservations.find(
       (item) => item.observation_id === observationId,
     ) ?? allBuildingObservations.find(
@@ -829,7 +842,18 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   }, [])
 
   const handleBuildingCharacteristicChange = useCallback((characteristic: string) => {
+    setAssistantSpatialAnalysis(null)
     setSelectedBuildingCharacteristic(characteristic)
+    setSelectedBuildingFloorFilter(null)
+    setSelectedBuildingPanoramaKey(null)
+    setSelectedBuildingObservationId(null)
+    setSelectedBuildingAirConditionerIndex(null)
+  }, [])
+
+  const handleBuildingFloorFilterChange = useCallback((floor: BuildingFloorFilter | null) => {
+    setAssistantSpatialAnalysis(null)
+    setSelectedBuildingFloorFilter(floor)
+    setSelectedBuildingCharacteristic(floor === null ? '' : 'floors')
     setSelectedBuildingPanoramaKey(null)
     setSelectedBuildingObservationId(null)
     setSelectedBuildingAirConditionerIndex(null)
@@ -1499,6 +1523,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
 
   const handleInventoryCategoryChange = useCallback((category: UrbanAssetType | null) => {
     setVisualDetection(null)
+    setSelectedUrbanVisualEvidence(null)
     setInventoryCategory(category)
     if (category === 'dustbin') {
       setInventoryModelProvider('all')
@@ -1539,6 +1564,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
 
   const handleInventoryObservationSelect = useCallback((observationId: number) => {
     setVisualDetection(null)
+    setSelectedUrbanVisualEvidence(null)
     setSelectedInventoryObservationId(observationId)
   }, [])
 
@@ -1556,6 +1582,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
     setInventoryDetail(null)
     setInventoryFocusItem(null)
     setVisualDetection(detection)
+    setSelectedUrbanVisualEvidence({ view, finding })
     setInventoryStreetViewEvidence({
       result: { availability: 'available', panorama_id: view.panorama_id, imagery_date: null },
       location, heading: focus?.heading ?? view.heading, pitch: focus?.pitch ?? view.pitch,
@@ -1941,6 +1968,42 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
   const ActiveStudyAreaMap = effectiveMapProvider === 'google'
     ? GoogleStudyAreaMap
     : MapLibreStudyAreaMap
+  const assistantBuildingFootprintStyles = useMemo(() => {
+    if (assistantSpatialAnalysis?.operation !== 'filter_classified_building_footprints') return {}
+    return Object.fromEntries((assistantSpatialAnalysis.geojson?.features ?? []).flatMap((feature) => {
+      const footprintId = feature.properties.footprint_id
+      if (footprintId === null || footprintId === undefined || footprintId === '') return []
+      const style = feature.properties.style_class ?? feature.properties.use_class ?? 'unclassified'
+      return [[String(footprintId), String(style)]]
+    }))
+  }, [assistantSpatialAnalysis])
+  const sharedAssistantBuildingOverlayActive = (
+    assistantSpatialAnalysis?.operation === 'filter_classified_building_footprints'
+    && buildingUseFootprintOverlay !== null
+    && Object.keys(assistantBuildingFootprintStyles).length > 0
+  )
+  const assistantBuildingFloorColorMode = (
+    assistantSpatialAnalysis?.operation === 'filter_classified_building_footprints'
+    && assistantSpatialAnalysis.filters.floor_operator !== undefined
+    && assistantSpatialAnalysis.filters.floor_operator !== 'any'
+  )
+  const assistantBuildingFootprintMode = (
+    assistantSpatialAnalysis?.operation === 'filter_classified_building_footprints'
+  )
+  const buildingPropertyUseCaseActive = (
+    selectedBuildingCharacteristic !== '' || assistantBuildingFootprintMode
+  )
+  const buildingPolygonOnlyMode = (
+    activeIntelligenceModule === 'property'
+    && (
+      ['building-usage', 'commercial', 'mixed-use', 'floors'].includes(selectedBuildingCharacteristic)
+      || assistantBuildingFootprintMode
+    )
+  )
+  const suppressBuildingPointLayers = (
+    activeIntelligenceModule === 'property'
+    && (!buildingPropertyUseCaseActive || buildingPolygonOnlyMode)
+  )
 
   return (
     <main className={`workspace${mapChatOpen ? ' workspace--map-chat' : ''}`} ref={workspaceRootRef}>
@@ -2026,10 +2089,17 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
             urbanQueryObservations !== null,
             inventoryState === 'ready',
           ) ? (displayedUrbanQueryObservations ?? displayedInventoryObservations) : []}
-          queryGapLocations={queryGapLocations ?? []}
-          buildingObservations={activeIntelligenceModule === 'property'
-            ? mapBuildingObservations
-            : []}
+          queryGapLocations={suppressBuildingPointLayers ? [] : (queryGapLocations ?? [])}
+          spatialAnalysis={activeIntelligenceModule === 'property' && !buildingPropertyUseCaseActive
+            ? null
+            : sharedAssistantBuildingOverlayActive ? null : assistantSpatialAnalysis}
+          buildingObservations={activeIntelligenceModule !== 'property'
+            ? []
+            : !buildingPropertyUseCaseActive
+              ? []
+            : buildingPolygonOnlyMode
+              ? selectedPolygonEvidenceObservations
+              : mapBuildingObservations}
           buildingObservationMode={selectedBuildingCharacteristic === 'air-conditioner'
             ? 'air-conditioner'
             : 'building'}
@@ -2043,6 +2113,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
             ? footprintOverlay
             : null}
           buildingUseFootprintOverlay={buildingUseFootprintOverlay}
+          queryBuildingFootprintStyles={assistantBuildingFootprintStyles}
           buildingUseFilter={selectedBuildingCharacteristic === 'building-usage'
             ? 'residential'
             : selectedBuildingCharacteristic === 'mixed-use'
@@ -2077,8 +2148,9 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
             && selectedBuildingCharacteristic === 'government-building'}
           buildingFloorColorMode={
             activeIntelligenceModule === 'property'
-            && selectedBuildingCharacteristic === 'floors'
+            && (selectedBuildingCharacteristic === 'floors' || assistantBuildingFloorColorMode)
           }
+          buildingFloorFilter={selectedBuildingFloorFilter}
           inventoryModelProvider={inventoryModelProvider}
           onInventoryModelProviderChange={handleInventoryModelProviderChange}
           onInventoryObservationSelect={handleInventoryObservationSelect}
@@ -2091,9 +2163,11 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           onSummaryLoad={handleSummaryLoad}
           onStudyAreaLoad={setStudyAreaMetadata}
           resolvedStreet={resolvedStreet}
-          resultObservations={resultObservations.filter((observation) => (
-            observationIsVisibleForModule(activeIntelligenceModule, observation.category)
-          ))}
+          resultObservations={suppressBuildingPointLayers
+            ? []
+            : resultObservations.filter((observation) => (
+              observationIsVisibleForModule(activeIntelligenceModule, observation.category)
+            ))}
           selectedInventoryObservationId={selectedInventoryObservationId}
           streetViewPanel={streetViewVisible ? (
             <StreetViewPanel
@@ -2103,6 +2177,8 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
                   ?? (inventoryFocusItem?.observation_id === selectedInventoryObservationId ? inventoryFocusItem : null))
                 : null}
               visualDetection={inventoryStreetViewEvidence ? visualDetection : null}
+              visualEvidence={inventoryStreetViewEvidence ? selectedUrbanVisualEvidence : null}
+              onVisualMaintenanceUpdate={handleUrbanVisualMaintenanceUpdate}
               initialHeading={inventoryStreetViewEvidence?.heading}
               initialPitch={inventoryStreetViewEvidence?.pitch}
               loading={streetViewCheckPending}
@@ -2180,6 +2256,7 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           selectedBuildingObservationId={selectedBuildingObservationId}
           selectedBuildingPanoramaKey={selectedBuildingPanoramaKey}
           selectedBuildingCharacteristic={selectedBuildingCharacteristic}
+          selectedBuildingFloorFilter={selectedBuildingFloorFilter}
           currentLocation={currentLocation}
           inventoryCategory={inventoryCategory}
           inventoryModelProvider={inventoryModelProvider}
@@ -2192,7 +2269,9 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           inventoryError={inventoryError}
           inventoryEvidenceNotice={inventoryEvidenceNotice}
           inventoryObservationTotal={inventoryObservationTotal}
+          inventoryObservations={displayedInventoryObservations}
           inventoryState={inventoryState}
+          urbanVisualResults={displayedVisualResults}
           onInventoryIncludeArchivedYoloChange={setInventoryIncludeArchivedYolo}
           location={streetViewPosition ?? roadClickLocation}
           logicalStreet={currentLogicalStreet}
@@ -2200,7 +2279,32 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           onObservationsChange={setResultObservations}
           onUrbanQueryResults={setUrbanQueryObservations}
           onBuildingQueryResults={setBuildingQueryObservations}
+          onBuildingUseFilterChange={(useClass) => {
+            setSelectedBuildingObservationId(null)
+            setSelectedBuildingPanoramaKey(null)
+            setSelectedBuildingAirConditionerIndex(null)
+            setSelectedBuildingCharacteristic(
+              useClass === 'residential'
+                ? 'building-usage'
+                : useClass === 'commercial'
+                  ? 'commercial'
+                  : useClass === 'mixed_use'
+                    ? 'mixed-use'
+                    : useClass === 'religious'
+                      ? 'religious-place'
+                      : useClass === 'industrial'
+                        ? 'industry'
+                        : useClass === 'educational'
+                          ? 'education'
+                          : useClass === 'government'
+                            ? 'government-building'
+                            : useClass === 'institutional'
+                              ? 'group-public'
+                    : '',
+            )
+          }}
           onQueryGapResults={setQueryGapLocations}
+          onSpatialAnalysisChange={setAssistantSpatialAnalysis}
           onSatelliteQueryResults={(buildingIds) => {
             setHighlightedRooftopBuildingIds(buildingIds)
             if (buildingIds[0]) handleRooftopBuildingSelect(buildingIds[0])
@@ -2244,9 +2348,11 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           onRetryBuildingBatch={handleRetryBuildingBatch}
           onBuildingObservationSelect={handleBuildingObservationSelect}
           onBuildingCharacteristicChange={handleBuildingCharacteristicChange}
+          onBuildingFloorFilterChange={handleBuildingFloorFilterChange}
           onClearBuildingPanoramaSelection={handleClearBuildingPanoramaSelection}
           onBuildingAreaRunChange={handleBuildingAreaRunChange}
           onReviewEvidence={handleInventoryObservationSelect}
+          onUrbanVisualEvidenceOpen={handleVisualEvidenceOpen}
           onAreaInventoryScope={setAreaInventoryScope}
           inventoryScopeLabel={areaInventoryScope?.label}
           onIdentityReviewed={() => {

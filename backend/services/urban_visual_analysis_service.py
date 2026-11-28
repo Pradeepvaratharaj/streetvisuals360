@@ -444,8 +444,45 @@ def list_urban_visual_analysis(*, connection_factory=get_database_connection) ->
                        job.result_metadata->>'image_height',
                        COALESCE((job.result_metadata->>'rejected_findings_count')::int, 0),
                        COALESCE((job.result_metadata->>'road_assessment_rejected')::boolean, false),
-                       job.road_id
+                       job.road_id,
+                       COALESCE(
+                           NULLIF(BTRIM(job_street.display_name), ''),
+                           NULLIF(BTRIM(road.street_name), ''),
+                           NULLIF(BTRIM(corridor_street.street_name), ''),
+                           NULLIF(BTRIM(mapped_street.display_name), '')
+                       )
                 FROM urban_asset_analysis_jobs job
+                LEFT JOIN roads road ON road.id=job.road_id
+                LEFT JOIN resolved_streets job_street
+                  ON job_street.street_id=job.street_id
+                 AND job_street.entity_type IN ('street', 'road')
+                 AND LOWER(BTRIM(job_street.display_name)) <> 'coimbatore'
+                LEFT JOIN LATERAL (
+                    SELECT CASE
+                      WHEN COUNT(DISTINCT NULLIF(BTRIM(peer.street_name), '')) = 1
+                        THEN MAX(NULLIF(BTRIM(peer.street_name), ''))
+                      ELSE NULL
+                    END AS street_name
+                    FROM roads peer
+                    WHERE road.logical_street_number IS NOT NULL
+                      AND peer.logical_street_number=road.logical_street_number
+                      AND NULLIF(BTRIM(peer.street_name), '') IS NOT NULL
+                ) corridor_street ON TRUE
+                LEFT JOIN LATERAL (
+                    SELECT street.display_name
+                    FROM resolved_street_roads membership
+                    JOIN resolved_streets street ON street.street_id=membership.street_id
+                    WHERE membership.road_id=job.road_id
+                      AND street.entity_type IN ('street', 'road')
+                      AND LOWER(BTRIM(street.display_name)) <> 'coimbatore'
+                    ORDER BY
+                      ST_DistanceSphere(street.resolved_point, job.camera_geometry) NULLS LAST,
+                      membership.match_score DESC,
+                      street.resolution_confidence DESC,
+                      street.updated_at DESC,
+                      street.street_id
+                    LIMIT 1
+                ) mapped_street ON TRUE
                 WHERE job.analysis_run_id=ANY(%s) AND job.status='completed'
                 ORDER BY job.job_id
             """, (run_ids,))
@@ -455,7 +492,7 @@ def list_urban_visual_analysis(*, connection_factory=get_database_connection) ->
                 "latitude": row[5], "longitude": row[6], "road": row[7],
                 "image_width": int(row[8]), "image_height": int(row[9]),
                 "rejected_findings_count": row[10], "road_assessment_rejected": row[11],
-                "road_id": row[12],
+                "road_id": row[12], "street_name": row[13],
                 "findings": [],
             } for row in cursor.fetchall()]
             by_job = {view["job_id"]: view for view in views}

@@ -18,7 +18,7 @@ export const FOOTPRINT_USE_STYLE: Record<BuildingUseClass, { color: string; labe
   residential: { color: '#2563eb', label: 'Residential' },
   commercial: { color: '#dc2626', label: 'Commercial' },
   mixed_use: { color: '#eab308', label: 'Residential + commercial' },
-  other: { color: '#8b5cf6', label: 'Other use' },
+  other: { color: '#64748b', label: 'Other use' },
   unclassified: { color: '#94a3b8', label: 'Not classified (no Street View sighting)' },
 }
 
@@ -246,6 +246,7 @@ export function footprintInfoContent(properties: {
   footprint_id?: unknown
   observations?: unknown
   evidence_observation_id?: unknown
+  visible_floors?: unknown
   area_m2?: unknown
 }, popup?: {
   rooftopEnabled: boolean
@@ -327,6 +328,9 @@ export function footprintInfoContent(properties: {
   )
   addSection('Building Properties Intelligence', [
     ['Building use', useClass ? FOOTPRINT_USE_STYLE[useClass]?.label ?? 'Unknown' : 'Not available'],
+    ['Visible floors', typeof properties.visible_floors === 'number'
+      ? String(properties.visible_floors)
+      : 'Not available'],
     ['Street View sightings', sightings == null ? 'No matched observation' : String(sightings)],
     ['Street View evidence', streetViewEvidenceLabel(properties.evidence_observation_id)],
     ['Information source', 'Building Properties Intelligence'],

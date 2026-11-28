@@ -3,7 +3,7 @@ import type { BuildingObservation } from '../services/api'
 const BUILDING_USE_STYLES: Record<string, { code: string; color: string }> = {
   residential: { code: 'RE', color: '#2563eb' },
   commercial: { code: 'CO', color: '#dc2626' },
-  mixed_use: { code: 'MX', color: '#7c3aed' },
+  mixed_use: { code: 'MX', color: '#eab308' },
   industrial: { code: 'IN', color: '#b45309' },
   educational: { code: 'ED', color: '#0891b2' },
   government: { code: 'GV', color: '#475569' },
@@ -13,6 +13,17 @@ const BUILDING_USE_STYLES: Record<string, { code: string; color: string }> = {
 }
 
 const MIXED_USE_MINIMUM_CONFIDENCE = 0.95
+
+export type BuildingFloorFilter = 1 | 2 | 3 | 4 | '5+'
+
+export function matchesBuildingFloorFilter(
+  visibleFloors: number | null | undefined,
+  filter: BuildingFloorFilter | null,
+): boolean {
+  if (filter === null) return visibleFloors != null && visibleFloors > 0
+  if (filter === '5+') return visibleFloors != null && visibleFloors >= 5
+  return visibleFloors === filter
+}
 
 export type BuildingAirConditionerDetection = {
   index: number

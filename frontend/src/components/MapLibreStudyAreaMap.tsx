@@ -10,13 +10,14 @@ import {
   type GeoJSONSource,
   type GeoJSONSourceSpecification,
   type MapMouseEvent,
+  type MapLayerMouseEvent,
   type StyleSpecification,
 } from 'maplibre-gl'
 import workerUrl from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url'
 import 'maplibre-gl/dist/maplibre-gl.css'
 import {
   fetchCorridors,
-  fetchPublicServices,
+  fetchCoimbatoreCityPublicServices,
   fetchRoads,
   fetchRoadSummary,
   fetchSecondaryStudyArea,
@@ -33,8 +34,8 @@ import {
   FOOTPRINT_USE_STYLE,
   footprintInfoContent,
 } from '../utils/buildingFootprintOverlay'
-import { buildingAirConditionerDetections, buildingFloorMarkerColor, buildingPanoramaFloorCount, buildingPanoramaKey, buildingUseLabel } from '../utils/buildingSightings'
-import { urbanVisualPopup, urbanVisualRoadSegments } from '../utils/urbanVisualAnalysis'
+import { buildingAirConditionerDetections, buildingFloorMarkerColor, buildingPanoramaFloorCount, buildingPanoramaKey, buildingUseColor, buildingUseLabel, matchesBuildingFloorFilter } from '../utils/buildingSightings'
+import { primaryUrbanVisualEntry, urbanVisualRoadSegments } from '../utils/urbanVisualAnalysis'
 import {
   calculateScaledSolarEstimates,
   createManualSolarCapacityRow,
@@ -42,7 +43,6 @@ import {
 import {
   PUBLIC_SERVICE_STYLE,
   publicServicePopupContent,
-  publicServicesWithinStudyArea,
 } from '../utils/publicServices'
 
 setWorkerUrl(workerUrl)
@@ -184,9 +184,11 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
     selectedBuildingObservationId,
     selectedBuildingPanoramaKey,
     buildingFloorColorMode,
+    buildingFloorFilter,
     buildingObservationMode,
     buildingUseFootprintOverlay,
     buildingUseFilter,
+    queryBuildingFootprintStyles = {},
   } = props
 
   useEffect(() => {
@@ -333,6 +335,58 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
           'circle-stroke-color': '#ffffff',
           'circle-stroke-width': 1.5,
         },
+      })
+      addGeoJsonSource('assistant-spatial-analysis', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
+      map.addLayer({
+        id: 'assistant-spatial-analysis-fill', type: 'fill', source: 'assistant-spatial-analysis',
+        filter: ['==', ['geometry-type'], 'Polygon'],
+        paint: {
+          'fill-color': [
+            'match', ['get', 'style_class'],
+            'potentially_unmatched', '#dc2626',
+            'low_confidence', '#f97316',
+            ['match', ['get', 'use_class'],
+              'commercial', '#2563eb',
+              'residential', '#16a34a',
+              'mixed_use', '#8b5cf6',
+              'other', '#8b5cf6',
+              '#f59e0b'],
+          ],
+          'fill-opacity': ['case', ['==', ['get', 'style_class'], 'buffer'], 0.22, 0.5],
+        },
+      })
+      map.addLayer({
+        id: 'assistant-spatial-analysis-outline', type: 'line', source: 'assistant-spatial-analysis',
+        filter: ['in', ['geometry-type'], ['literal', ['Polygon', 'MultiPolygon']]],
+        paint: {
+          'line-color': [
+            'match', ['get', 'style_class'],
+            'potentially_unmatched', '#dc2626',
+            'low_confidence', '#f97316',
+            ['match', ['get', 'use_class'],
+              'commercial', '#2563eb',
+              'residential', '#16a34a',
+              'mixed_use', '#8b5cf6',
+              'other', '#8b5cf6',
+              '#f59e0b'],
+          ],
+          'line-width': 2,
+        },
+      })
+      map.addLayer({
+        id: 'assistant-spatial-analysis-selected', type: 'line', source: 'assistant-spatial-analysis',
+        filter: ['==', ['get', 'footprint_id'], '__none__'],
+        paint: { 'line-color': '#facc15', 'line-width': 5 },
+      })
+      map.addLayer({
+        id: 'assistant-spatial-analysis-line', type: 'line', source: 'assistant-spatial-analysis',
+        filter: ['in', ['geometry-type'], ['literal', ['LineString', 'MultiLineString']]],
+        paint: { 'line-color': '#dc2626', 'line-width': 4, 'line-opacity': 0.95 },
+      })
+      map.addLayer({
+        id: 'assistant-spatial-analysis-point', type: 'circle', source: 'assistant-spatial-analysis',
+        filter: ['==', ['geometry-type'], 'Point'],
+        paint: { 'circle-radius': 6, 'circle-color': '#f59e0b', 'circle-stroke-color': '#ffffff', 'circle-stroke-width': 1.5 },
       })
       addGeoJsonSource('inventory-observations', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
       map.addLayer({
@@ -600,18 +654,22 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
         addRangePoint({ lat: event.lngLat.lat, lng: event.lngLat.lng })
         return
       }
-      if (!feature) {
+      if (propsRef.current.activeModule === 'property') {
         const footprint = map.queryRenderedFeatures(event.point, { layers: ['footprint-overlay-fill'] })[0]
         if (footprint) {
+          const evidenceField = propsRef.current.buildingFloorColorMode
+            ? 'floor_evidence_observation_id'
+            : 'evidence_observation_id'
+          const evidenceObservationId = Number(footprint.properties?.[evidenceField])
           new Popup({ closeButton: true, maxWidth: '280px' })
             .setLngLat(event.lngLat)
-            .setDOMContent(footprintInfoContent(footprint.properties ?? {}))
+            .setDOMContent(footprintInfoContent({
+              ...(footprint.properties ?? {}),
+              evidence_observation_id: Number.isInteger(evidenceObservationId)
+                ? evidenceObservationId
+                : null,
+            }))
             .addTo(map)
-          const evidenceObservationId = Number(footprint.properties?.[
-            propsRef.current.buildingFloorColorMode
-              ? 'floor_evidence_observation_id'
-              : 'evidence_observation_id'
-          ])
           if (Number.isInteger(evidenceObservationId) && evidenceObservationId > 0) {
             propsRef.current.onBuildingFootprintEvidenceSelect?.(evidenceObservationId)
           }
@@ -634,14 +692,9 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
         const panoramaId = String(feature.properties?.panorama_id ?? '')
         const marker = propsRef.current.urbanVisualMarkers?.find((item) => item.panoramaId === panoramaId)
         if (marker) {
-          new Popup({ closeButton: true, maxWidth: '320px' })
-            .setLngLat(event.lngLat)
-            .setDOMContent(urbanVisualPopup(
-              marker,
-              (entry) => propsRef.current.onUrbanVisualEvidenceOpen?.(entry),
-              propsRef.current.onUrbanVisualMaintenanceUpdate,
-            ))
-            .addTo(map)
+          const entry = primaryUrbanVisualEntry(marker)
+          if (entry) propsRef.current.onUrbanVisualEvidenceOpen?.(entry)
+          map.easeTo({ center: event.lngLat, duration: 300 })
         }
         return
       }
@@ -815,9 +868,6 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
       map.setLayoutProperty('public-services-label', 'visibility', 'none')
       return
     }
-    const bounds = studyAreaBoundsRef.current
-    const studyArea = studyAreaCollectionRef.current
-    if (!bounds || !studyArea) return
     const abortController = new AbortController()
     queueMicrotask(() => {
       if (!abortController.signal.aborted) {
@@ -825,15 +875,9 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
         setPublicServiceState('loading')
       }
     })
-    void fetchPublicServices(
-      bounds.getSouth(),
-      bounds.getWest(),
-      bounds.getNorth(),
-      bounds.getEast(),
-      abortController.signal,
-    ).then((collection) => {
+    void fetchCoimbatoreCityPublicServices(abortController.signal).then((collection) => {
       if (abortController.signal.aborted) return
-      const visible = publicServicesWithinStudyArea(collection, studyArea)
+      const visible = collection
       publicServicesRef.current = visible.features
       setPublicServiceCount(visible.features.length)
       setPublicServiceState(visible.features.length ? 'ready' : 'empty')
@@ -855,6 +899,11 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
       } as GeoJSONSourceSpecification['data'])
       map.setLayoutProperty('public-services', 'visibility', 'visible')
       map.setLayoutProperty('public-services-label', 'visibility', 'visible')
+      if (visible.features.length) {
+        const cityBounds = new LngLatBounds()
+        visible.features.forEach((feature) => cityBounds.extend(feature.geometry.coordinates))
+        map.fitBounds(cityBounds, { padding: 48, maxZoom: 13, duration: 500 })
+      }
     }).catch((error: unknown) => {
       if (abortController.signal.aborted) return
       setPublicServiceState('error')
@@ -932,6 +981,65 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
       { category: observation.category, observation_id: observation.observation_id },
     ))) as GeoJSONSourceSpecification['data'])
   }, [loadState, props.resultObservations, setData])
+
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || loadState !== 'ready') return
+    setData('assistant-spatial-analysis', (
+      props.spatialAnalysis?.geojson ?? EMPTY_POINTS
+    ) as GeoJSONSourceSpecification['data'])
+    map.setFilter('assistant-spatial-analysis-selected', ['==', ['get', 'footprint_id'], '__none__'])
+    const features = props.spatialAnalysis?.geojson?.features ?? []
+    if (features.length) {
+      const bounds = new LngLatBounds()
+      features.forEach((feature) => extendBounds(bounds, feature.geometry.coordinates))
+      if (!bounds.isEmpty()) map.fitBounds(bounds, { padding: 76, maxZoom: 18, duration: 500 })
+    }
+    const handleClick = (event: MapLayerMouseEvent) => {
+      const feature = event.features?.[0]
+      if (!feature) return
+      const properties = feature.properties ?? {}
+      const footprintId = String(properties.footprint_id ?? '')
+      map.setFilter('assistant-spatial-analysis-selected', ['==', ['get', 'footprint_id'], footprintId])
+      const content = document.createElement('div')
+      content.className = 'building-footprint-popup'
+      const heading = document.createElement('strong')
+      heading.textContent = `Building ${String(properties.building_id ?? (footprintId || 'Not available'))}`
+      content.append(heading)
+      const fields: Array<[string, unknown]> = [
+        ['Use', properties.building_use], ['Visible floors', properties.visible_floors],
+        ['Street', properties.street_name], ['Parcel', properties.parcel_id],
+        ['Property match', properties.property_matching_status],
+        ['Detection confidence', properties.building_detection_confidence],
+        ['Floor confidence', properties.floor_confidence],
+        ['Verification', properties.verification_status],
+        ['Geometry source', properties.geometry_source],
+      ]
+      fields.forEach(([label, value]) => {
+        const row = document.createElement('div')
+        const term = document.createElement('b')
+        term.textContent = `${label}: `
+        row.append(term, value === null || value === undefined || value === '' ? 'Not available' : String(value))
+        content.append(row)
+      })
+      new Popup({ closeButton: true, maxWidth: '320px' })
+        .setLngLat(event.lngLat).setDOMContent(content).addTo(map)
+      const evidenceId = Number(properties.evidence_observation_id)
+      if (Number.isInteger(evidenceId) && evidenceId > 0) {
+        propsRef.current.onBuildingFootprintEvidenceSelect?.(evidenceId)
+      }
+    }
+    const handleEnter = () => { map.getCanvas().style.cursor = 'pointer' }
+    const handleLeave = () => { map.getCanvas().style.cursor = '' }
+    map.on('click', 'assistant-spatial-analysis-fill', handleClick)
+    map.on('mouseenter', 'assistant-spatial-analysis-fill', handleEnter)
+    map.on('mouseleave', 'assistant-spatial-analysis-fill', handleLeave)
+    return () => {
+      map.off('click', 'assistant-spatial-analysis-fill', handleClick)
+      map.off('mouseenter', 'assistant-spatial-analysis-fill', handleEnter)
+      map.off('mouseleave', 'assistant-spatial-analysis-fill', handleLeave)
+    }
+  }, [loadState, props.spatialAnalysis, setData])
 
   useEffect(() => {
     if (!mapRef.current || loadState !== 'ready') return
@@ -1038,21 +1146,35 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
     }
     if (activeModule === 'property'
       && buildingUseFootprintOverlay
-      && (buildingUseFilter || buildingFloorColorMode)) {
+      && (buildingUseFilter || buildingFloorColorMode || Object.keys(queryBuildingFootprintStyles).length > 0)) {
+      const queryFootprintIds = new Set(Object.keys(queryBuildingFootprintStyles))
       const features = buildingUseFootprintOverlay.features.flatMap((feature) => {
         const properties = feature.properties
+        const queryStyle = queryBuildingFootprintStyles[properties.footprint_id]
         const floorColor = buildingFloorColorMode
           ? buildingFloorMarkerColor(properties.visible_floors)
           : null
-        const visible = buildingFloorColorMode
-          ? floorColor !== null
-          : buildingUsePolygonIsVisible(properties.use_class, buildingUseFilter ?? null)
+        const visible = queryFootprintIds.size > 0
+          ? queryFootprintIds.has(properties.footprint_id)
+          : buildingFloorColorMode
+            ? floorColor !== null && matchesBuildingFloorFilter(
+              properties.visible_floors,
+              buildingFloorFilter ?? null,
+            )
+            : buildingUsePolygonIsVisible(properties.use_class, buildingUseFilter ?? null)
         if (!visible) return []
+        const queryColor = floorColor ?? (queryStyle === 'potentially_unmatched'
+          ? '#dc2626'
+          : queryStyle === 'low_confidence'
+            ? '#f97316'
+            : ['industrial', 'educational', 'government', 'institutional', 'religious'].includes(queryStyle)
+              ? buildingUseColor(queryStyle)
+            : FOOTPRINT_USE_STYLE[properties.use_class]?.color)
         return [{
           ...feature,
           properties: {
             ...properties,
-            display_color: floorColor ?? FOOTPRINT_USE_STYLE[properties.use_class].color,
+            display_color: queryColor ?? FOOTPRINT_USE_STYLE[properties.use_class].color,
           },
         }]
       })
@@ -1060,16 +1182,23 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
         type: 'FeatureCollection',
         features,
       } as GeoJSONSourceSpecification['data'])
+      if (queryFootprintIds.size > 0 && features.length > 0) {
+        const bounds = new LngLatBounds()
+        features.forEach((feature) => extendBounds(bounds, feature.geometry.coordinates))
+        if (!bounds.isEmpty()) mapRef.current.fitBounds(bounds, { padding: 76, maxZoom: 18, duration: 500 })
+      }
       return
     }
     setData('footprint-overlay', EMPTY_POINTS as GeoJSONSourceSpecification['data'])
   }, [
     activeModule,
     buildingFloorColorMode,
+    buildingFloorFilter,
     buildingUseFilter,
     buildingUseFootprintOverlay,
     loadState,
     footprintOverlay,
+    queryBuildingFootprintStyles,
     setData,
   ])
 
@@ -1170,12 +1299,13 @@ function MapLibreStudyAreaMap(props: GoogleStudyAreaMapProps) {
         <div className="study-area-map" ref={mapContainer} />
         {props.publicServicesVisible && (
           <div className={`public-service-map-status public-service-map-status--${publicServiceState}`} role="status">
-            <strong>Government &amp; public services</strong>
+            <strong>Essential public services</strong>
             <span>{publicServiceState === 'loading'
               ? 'Loading OpenStreetMap reference locations...'
               : publicServiceState === 'error'
                 ? 'Public-service reference locations are temporarily unavailable.'
-                : `${publicServiceCount} OSM reference location${publicServiceCount === 1 ? '' : 's'} inside the field area`}</span>
+                : `${publicServiceCount} OSM reference location${publicServiceCount === 1 ? '' : 's'} in Coimbatore City`}</span>
+            <small>Community-mapped coverage may be incomplete. © OpenStreetMap contributors, ODbL.</small>
           </div>
         )}
         {streetRangeDrawing && (

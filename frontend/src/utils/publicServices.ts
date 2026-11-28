@@ -15,8 +15,8 @@ export const PUBLIC_SERVICE_STYLE: Record<PublicServiceType, {
   police_station: { color: '#166534', label: 'Police station', marker: 'P' },
   fire_station: { color: '#dc2626', label: 'Fire station', marker: 'F' },
   post_office: { color: '#7e22ce', label: 'Post office', marker: 'PO' },
-  healthcare: { color: '#be123c', label: 'Public healthcare', marker: 'H' },
-  education: { color: '#0369a1', label: 'Education service', marker: 'E' },
+  healthcare: { color: '#be123c', label: 'Hospital', marker: 'H' },
+  education: { color: '#0369a1', label: 'Education facility', marker: 'E' },
   library: { color: '#6d28d9', label: 'Library', marker: 'L' },
   community_service: { color: '#0f766e', label: 'Community service', marker: 'C' },
   other: { color: '#475569', label: 'Public service', marker: 'S' },
@@ -70,6 +70,9 @@ export function publicServicePopupContent(feature: PublicServiceFeature): HTMLEl
 
   const rows: Array<[string, string | null]> = [
     ['Operator', properties.operator],
+    ['Operator type', properties.operator_type],
+    ['Ownership', properties.ownership],
+    ['Government function', properties.government],
     ['Address', properties.address],
     ['Routes', properties.route_ref],
     ['Opening hours', properties.opening_hours],

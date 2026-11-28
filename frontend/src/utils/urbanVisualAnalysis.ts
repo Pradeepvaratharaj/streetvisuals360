@@ -229,3 +229,12 @@ export function urbanVisualPopup(
   }
   return container
 }
+
+export function primaryUrbanVisualEntry(marker: UrbanVisualMarker): UrbanVisualEntry | null {
+  return [...marker.entries].sort((first, second) => {
+    const firstPriority = first.finding && first.finding.status !== 'visible' ? 1 : 0
+    const secondPriority = second.finding && second.finding.status !== 'visible' ? 1 : 0
+    return secondPriority - firstPriority
+      || (second.finding?.confidence ?? 0) - (first.finding?.confidence ?? 0)
+  })[0] ?? null
+}

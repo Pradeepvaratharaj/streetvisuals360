@@ -107,3 +107,15 @@ building results with satellite-derived roof-segment count, area, and structured
 segment metadata. The solar-potential schema initializer applies it
 idempotently at backend startup. The migration does not call Google APIs or run
 inference.
+
+## Conversational assistant memory
+
+Migration `014_assistant_conversations.sql` creates user-scoped conversation
+and message tables for the Field Area Assistant. The backend applies it
+idempotently at startup. It stores text, validated tool-call audit summaries,
+client context, and model usage metadata; it does not invoke Bedrock or start
+imagery analysis during migration.
+
+Migration `015_assistant_spatial_analysis.sql` persists bounded PostGIS analysis
+responses and a deduplicated, auditable visible-floor human-review queue. It does
+not create authoritative property matches or launch imagery/model inference.

@@ -55,8 +55,8 @@ class UrbanVisualAnalysisTests(unittest.TestCase):
         cursor.fetchall.side_effect = [
             [(7,)],
             [
-                (10, "pano1", 0, 0, 90, 1, 2, {}, "640", "640", 0, False, 123),
-                (11, "pano2", 0, 0, 90, 1, 2, {}, "640", "640", 0, False, None),
+                (10, "pano1", 0, 0, 90, 1, 2, {}, "640", "640", 0, False, 123, "Gandhi Nagar Main Road"),
+                (11, "pano2", 0, 0, 90, 1, 2, {}, "640", "640", 0, False, None, None),
             ],
             [(7, 42, "10", {"category": "infrastructure_condition", "feature": "electric_pole",
                             "status": "damaged"}, "in_progress", "Field visit scheduled",
@@ -70,6 +70,10 @@ class UrbanVisualAnalysisTests(unittest.TestCase):
         factory.return_value.__exit__ = Mock(return_value=False)
         result = list_urban_visual_analysis(connection_factory=factory)
         self.assertEqual([view["road_id"] for view in result["views"]], [123, None])
+        self.assertEqual(
+            [view["street_name"] for view in result["views"]],
+            ["Gandhi Nagar Main Road", None],
+        )
         self.assertEqual(result["views"][0]["findings"][0]["run_id"], 7)
         self.assertEqual(result["views"][0]["findings"][0]["maintenance_status"], "in_progress")
         self.assertIn("job.road_id", cursor.execute.call_args_list[1].args[0])

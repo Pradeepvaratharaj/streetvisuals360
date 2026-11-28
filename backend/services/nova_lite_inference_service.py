@@ -552,8 +552,6 @@ class NovaLiteInferenceService:
                         "additionalProperties": False,
                         "required": [
                             "domain", "operation", "asset_type", "building_use",
-                            "minimum_visible_floors", "maximum_floor_confidence",
-                            "property_match_status", "interval_m", "search_terms",
                         ],
                         "properties": {
                             "domain": {"type": "string", "enum": [
@@ -571,6 +569,11 @@ class NovaLiteInferenceService:
                                 "all", "commercial", "residential", "mixed_use", "unknown",
                             ]},
                             "minimum_visible_floors": {"type": "integer", "minimum": -1, "maximum": 100},
+                            "floor_operator": {"type": "string", "enum": [
+                                "any", "eq", "gt", "gte", "lt", "lte", "between",
+                            ]},
+                            "floor_value": {"type": "integer", "minimum": 0, "maximum": 100},
+                            "floor_max": {"type": "integer", "minimum": 0, "maximum": 100},
                             "maximum_floor_confidence": {"type": "number", "minimum": 0, "maximum": 1},
                             "property_match_status": {"type": "string", "enum": [
                                 "any", "matched", "unmatched",
@@ -612,8 +615,11 @@ class NovaLiteInferenceService:
                     "generate SQL. Use gap for requests asking where an asset was not detected; this "
                     "means a saved-observation evidence gap, not proof the physical asset is absent. "
                     "Use review_queue for low-confidence floor-count requests. Use analyze when the "
-                    "request asks to acquire or analyse new Street View imagery. A phrase such as "
-                    "'more than two floors' means minimum_visible_floors 3. Use -1 when no floor "
+                    "request asks to acquire or analyse new Street View imagery. "
+                    "Preserve visible-floor comparisons: exactly 2 uses floor_operator eq and "
+                    "floor_value 2; more than 2 uses gt; fewer than 3 uses lt; a range uses "
+                    "between with floor_value and floor_max. Use any when no floor filter applies. "
+                    "For compatibility, 'more than two floors' also means minimum_visible_floors 3. Use -1 when no floor "
                     "minimum applies, 1 when no confidence ceiling applies, and 0 when no interval "
                     "was supplied. Commercial, residential, and mixed-use are distinct saved classes. "
                     "Government buildings are a supported urban asset class. Use asset_type all when "
@@ -631,30 +637,63 @@ class NovaLiteInferenceService:
                 or tool_calls[0].get("name") != "classify_street_intelligence_query"):
             raise UrbanAssetInferenceError("Nova Lite returned no valid structured query")
         payload = tool_calls[0].get("input")
-        expected = {
+        allowed = {
             "domain", "operation", "asset_type", "building_use",
             "minimum_visible_floors", "maximum_floor_confidence",
             "property_match_status", "interval_m", "search_terms",
+            "floor_operator", "floor_value", "floor_max",
         }
+        if not isinstance(payload, dict) or not set(payload).issubset(allowed):
+            raise UrbanAssetInferenceError("Nova Lite returned an invalid query payload")
+        normalized_payload = {
+            "minimum_visible_floors": -1,
+            "maximum_floor_confidence": 1,
+            "property_match_status": "any",
+            "interval_m": 0,
+            "search_terms": [],
+            "floor_operator": "any",
+            "floor_value": None,
+            "floor_max": None,
+            **payload,
+        }
+        floor_operator = normalized_payload.get("floor_operator")
+        floor_value = normalized_payload.get("floor_value")
+        floor_max = normalized_payload.get("floor_max")
         valid = (
-            isinstance(payload, dict) and set(payload) == expected
-            and payload.get("domain") in {"urban", "building", "combined", "satellite", "other"}
-            and payload.get("operation") in {"show", "count", "gap", "review_queue", "analyze"}
-            and payload.get("asset_type") in {"all", *QUERY_URBAN_ASSET_TYPES, "unknown"}
-            and payload.get("building_use") in {"all", "commercial", "residential", "mixed_use", "unknown"}
-            and isinstance(payload.get("minimum_visible_floors"), int)
-            and -1 <= payload.get("minimum_visible_floors", -2) <= 100
-            and isinstance(payload.get("maximum_floor_confidence"), (int, float))
-            and 0 <= payload.get("maximum_floor_confidence", -1) <= 1
-            and payload.get("property_match_status") in {"any", "matched", "unmatched"}
-            and isinstance(payload.get("interval_m"), int) and 0 <= payload.get("interval_m", -1) <= 1000
-            and isinstance(payload.get("search_terms"), list) and len(payload.get("search_terms", [])) <= 5
+            normalized_payload.get("domain") in {"urban", "building", "combined", "satellite", "other"}
+            and normalized_payload.get("operation") in {"show", "count", "gap", "review_queue", "analyze"}
+            and normalized_payload.get("asset_type") in {"all", *QUERY_URBAN_ASSET_TYPES, "unknown"}
+            and normalized_payload.get("building_use") in {"all", "commercial", "residential", "mixed_use", "unknown"}
+            and isinstance(normalized_payload.get("minimum_visible_floors"), int)
+            and -1 <= normalized_payload.get("minimum_visible_floors", -2) <= 100
+            and isinstance(normalized_payload.get("maximum_floor_confidence"), (int, float))
+            and 0 <= normalized_payload.get("maximum_floor_confidence", -1) <= 1
+            and normalized_payload.get("property_match_status") in {"any", "matched", "unmatched"}
+            and isinstance(normalized_payload.get("interval_m"), int) and 0 <= normalized_payload.get("interval_m", -1) <= 1000
+            and isinstance(normalized_payload.get("search_terms"), list) and len(normalized_payload.get("search_terms", [])) <= 5
             and all(isinstance(term, str) and term.strip() and len(term.strip()) <= 60
-                    for term in payload.get("search_terms", []))
+                    for term in normalized_payload.get("search_terms", []))
+            and floor_operator in {"any", "eq", "gt", "gte", "lt", "lte", "between"}
+            and (floor_value is None or (isinstance(floor_value, int) and 0 <= floor_value <= 100))
+            and (floor_max is None or (isinstance(floor_max, int) and 0 <= floor_max <= 100))
+            and (floor_operator == "any" or floor_value is not None)
+            and (floor_operator != "between" or (floor_max is not None and floor_max >= floor_value))
         )
         if not valid:
             raise UrbanAssetInferenceError("Nova Lite returned an invalid query payload")
-        return {**payload, "search_terms": [term.strip() for term in payload["search_terms"]]}
+        if (
+            normalized_payload["domain"] == "urban"
+            and normalized_payload["asset_type"] == "all"
+            and (
+                normalized_payload["building_use"] not in {"all", "unknown"}
+                or normalized_payload["floor_operator"] != "any"
+            )
+        ):
+            normalized_payload["domain"] = "building"
+        return {
+            **normalized_payload,
+            "search_terms": [term.strip() for term in normalized_payload["search_terms"]],
+        }
 
     @staticmethod
     def _building_tool_config() -> dict[str, Any]:

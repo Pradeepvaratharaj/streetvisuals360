@@ -43,6 +43,7 @@ export type UrbanVisualFinding = {
 export type UrbanVisualView = {
   job_id: number
   road_id: number | null
+  street_name: string | null
   panorama_id: string
   heading: number
   pitch: number
@@ -90,6 +91,8 @@ export type PublicServiceFeature = {
     amenity: string | null
     government: string | null
     operator: string | null
+    operator_type: string | null
+    ownership: string | null
     address: string | null
     phone: string | null
     website: string | null
@@ -108,6 +111,11 @@ export type PublicServiceFeature = {
 export type PublicServiceCollection = {
   type: 'FeatureCollection'
   features: PublicServiceFeature[]
+  scope?: 'bbox' | 'coimbatore_city'
+  scope_name?: string
+  source?: 'OpenStreetMap contributors'
+  license?: 'ODbL'
+  coverage_notice?: string
 }
 
 /** Fetch OpenStreetMap public-service reference points within a bounding box. */
@@ -123,6 +131,18 @@ export async function fetchPublicServices(
     { signal },
   )
   if (!response.ok) throw new Error('Public services data could not be loaded.')
+  return response.json() as Promise<PublicServiceCollection>
+}
+
+/** Fetch community-mapped public-service references within the Coimbatore city extent. */
+export async function fetchCoimbatoreCityPublicServices(
+  signal?: AbortSignal,
+): Promise<PublicServiceCollection> {
+  const response = await fetch(
+    `${API_BASE_URL}/public-services?scope=coimbatore_city`,
+    { signal },
+  )
+  if (!response.ok) throw new Error('Coimbatore city public services data could not be loaded.')
   return response.json() as Promise<PublicServiceCollection>
 }
 
@@ -720,6 +740,7 @@ export type UrbanAssetInventoryItem = {
   asset_type: UrbanAssetType
   confidence: number
   street_id: string | null
+  street_name: string | null
   road_id: number | null
   observation_location: InventoryGeometry
   asset_location: InventoryGeometry | null
@@ -772,6 +793,11 @@ export type UrbanAssetQueryResponse = {
   truncated: boolean
   observations: UrbanAssetInventoryItem[]
   building_observations: BuildingObservation[]
+  building_footprints?: {
+    type: 'FeatureCollection'
+    features: NonNullable<AssistantSpatialAnalysis['geojson']>['features']
+  }
+  unique_building_count?: number
   review_queue: BuildingObservation[]
   gap_locations: Array<{
     road_id: number
@@ -1148,6 +1174,8 @@ export async function fetchBuildingFootprintComparison(
 }
 
 export type BuildingUseClass = 'residential' | 'commercial' | 'mixed_use' | 'other' | 'unclassified'
+export type AssistantBuildingUseClass = BuildingUseClass
+  | 'industrial' | 'educational' | 'government' | 'institutional' | 'religious'
 
 export type BuildingFootprintOverlay = {
   type: 'FeatureCollection'
@@ -1184,6 +1212,7 @@ export type BuildingUseFootprintOverlay = {
       source: 'open_buildings'
       footprint_id: string
       use_class: BuildingUseClass
+      building_subtype?: AssistantBuildingUseClass | null
       observations: number
       evidence_observation_id: number | null
       visible_floors: number | null
@@ -1882,6 +1911,143 @@ export async function querySavedFieldArea(
   return response.json() as Promise<UrbanAssetQueryResponse>
 }
 
+export type AssistantClientContext = {
+  selected_street_id?: string | null
+  selected_parcel_id?: string | null
+  selected_building_id?: string | null
+  current_location?: { lat: number; lng: number } | null
+  active_intelligence_category?: 'location' | 'urban_intelligence'
+    | 'building_property' | 'satellite_intelligence' | null
+  filters?: Record<string, unknown>
+  language: 'en' | 'ta'
+  voice_output: boolean
+}
+
+export type AssistantSpatialAnalysis = {
+  analysis_id: string
+  query_id: string
+  operation: string
+  data_sources: string[]
+  filters: Record<string, unknown>
+  counts: Record<string, number | null>
+  geojson?: {
+    type: 'FeatureCollection'
+    features: Array<{
+      type: 'Feature'
+      geometry: { type: string; coordinates: unknown }
+      properties: Record<string, unknown>
+    }>
+  }
+  charts?: Array<{
+    type: 'bar'
+    title: string
+    rows: Array<{ label: string; value: number; street_id?: string | null }>
+    click_action?: string
+  }>
+  tables?: Array<{ title: string; rows: Array<Record<string, unknown>> }>
+  review_queue?: {
+    task_type: string
+    count: number
+    tasks: Array<{
+      review_task_id: number
+      observation_id: number
+      status: 'pending' | 'approved' | 'rejected' | 'corrected'
+      predicted_value: { visible_floors?: number | null }
+      confidence?: number | null
+      evidence: Record<string, unknown>
+    }>
+  }
+  limitations?: string[]
+  followups?: string[]
+  evidence_status?: string
+}
+
+export async function submitFloorReviewDecision(
+  reviewTaskId: number,
+  status: 'approved' | 'rejected' | 'corrected',
+  correctedVisibleFloors?: number,
+): Promise<{ review_task_id: number; status: string }> {
+  const request = (csrfToken: string) => fetch(
+    `${API_BASE_URL}/assistant/floor-review-tasks/${reviewTaskId}/decision`,
+    {
+      method: 'POST', credentials: 'include',
+      headers: { 'Content-Type': 'application/json', 'X-SV360-CSRF-Token': csrfToken },
+      body: JSON.stringify({
+        status,
+        corrected_visible_floors: status === 'corrected' ? correctedVisibleFloors : null,
+        notes: 'Reviewed in Field Area Assistant',
+      }),
+    },
+  )
+  let response = await request(await ensureAnalysisSession())
+  if (response.status === 401 || response.status === 403) response = await request(await ensureAnalysisSession(true))
+  if (!response.ok) {
+    const payload = await response.json().catch(() => ({})) as { detail?: string }
+    throw new Error(payload.detail ?? 'The review decision could not be saved.')
+  }
+  return response.json() as Promise<{ review_task_id: number; status: string }>
+}
+
+export type AssistantChatResponse = {
+  conversation_id: string
+  message_id: number
+  message: string
+  spoken_message: string
+  query_id?: string | null
+  analysis_id?: string | null
+  ui: {
+    domain?: 'location' | 'urban_intelligence' | 'building_property' | 'satellite_intelligence' | null
+    asset_type?: UrbanAssetType | 'all' | null
+    urban_analysis?: 'road' | 'road-condition' | 'trees' | 'accessibility' | 'infrastructure-condition' | 'gap-analysis' | 'maintenance' | 'field-verification' | null
+    street?: ResolvedStreet | null
+    urban_observations?: UrbanAssetInventoryItem[] | null
+    building_observations?: BuildingObservation[] | null
+    building_use?: AssistantBuildingUseClass | null
+    gap_locations?: Array<{ lat: number; lng: number }> | null
+    satellite_building_ids?: string[] | null
+    satellite_analysis?: 'solar' | 'solar-detection' | 'rooftop' | 'open-space' | null
+    spatial_analysis?: AssistantSpatialAnalysis | null
+  }
+  tools: Array<{ name: string; status: 'success' | 'error'; duration_ms: number }>
+  model_id: string
+  usage: { input_tokens?: number; output_tokens?: number; total_tokens?: number }
+}
+
+export async function chatWithAssistant(
+  message: string,
+  conversationId: string | null,
+  context: AssistantClientContext,
+): Promise<AssistantChatResponse> {
+  const request = (csrfToken: string) => fetch(`${API_BASE_URL}/assistant/chat`, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-SV360-CSRF-Token': csrfToken,
+    },
+    body: JSON.stringify({
+      conversation_id: conversationId,
+      message,
+      context,
+    }),
+  })
+  let response = await request(await ensureAnalysisSession())
+  if (response.status === 401 || response.status === 403) {
+    response = await request(await ensureAnalysisSession(true))
+  }
+  if (!response.ok) {
+    let messageText = 'The conversational assistant is unavailable.'
+    try {
+      const payload = await response.json() as { detail?: string }
+      if (payload.detail) messageText = payload.detail
+    } catch {
+      // Preserve the safe generic message for non-JSON failures.
+    }
+    throw new Error(messageText)
+  }
+  return response.json() as Promise<AssistantChatResponse>
+}
+
 export async function fetchUrbanAssetObservation(
   observationId: number,
   signal?: AbortSignal,
@@ -1894,6 +2060,30 @@ export async function fetchUrbanAssetObservation(
   )
   if (!response.ok) throw new Error('Urban asset observation details request failed')
   return response.json() as Promise<UrbanAssetInventoryDetail>
+}
+
+export async function updateUrbanAssetObservationReview(
+  observationId: number,
+  reviewStatus: SavedObservationReviewStatus,
+  reviewerNotes?: string,
+): Promise<{ observation_id: number; review_status: SavedObservationReviewStatus }> {
+  const request = (csrfToken: string) => fetch(
+    `${API_BASE_URL}/intelligence/urban-assets/observations/${observationId}/review`,
+    {
+      method: 'PATCH',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', 'X-SV360-CSRF-Token': csrfToken },
+      body: JSON.stringify({
+        review_status: reviewStatus,
+        metadata: reviewerNotes?.trim() ? { reviewer_notes: reviewerNotes.trim() } : null,
+      }),
+    },
+  )
+  let response = await request(await ensureAnalysisSession())
+  if (response.status === 401 || response.status === 403) {
+    response = await request(await ensureAnalysisSession(true))
+  }
+  return batchResponse(response)
 }
 
 export async function startUrbanAssetStreetBatch(

@@ -421,6 +421,39 @@ _INVENTORY_FROM_SQL = """
     JOIN analysis_runs AS run ON run.run_id = observation.run_id
     LEFT JOIN canonical_objects AS canonical
       ON canonical.canonical_object_id = observation.canonical_object_id
+    LEFT JOIN resolved_streets AS resolved_street
+      ON resolved_street.street_id = observation.street_id
+     AND resolved_street.entity_type IN ('street', 'road')
+     AND LOWER(BTRIM(resolved_street.display_name)) <> 'coimbatore'
+    LEFT JOIN roads AS observation_road
+      ON observation_road.id = observation.road_id
+    LEFT JOIN LATERAL (
+        SELECT CASE
+          WHEN COUNT(DISTINCT NULLIF(BTRIM(peer.street_name), '')) = 1
+            THEN MAX(NULLIF(BTRIM(peer.street_name), ''))
+          ELSE NULL
+        END AS street_name
+        FROM roads AS peer
+        WHERE observation_road.logical_street_number IS NOT NULL
+          AND peer.logical_street_number = observation_road.logical_street_number
+          AND NULLIF(BTRIM(peer.street_name), '') IS NOT NULL
+    ) AS corridor_street ON TRUE
+    LEFT JOIN LATERAL (
+        SELECT street.display_name
+        FROM resolved_street_roads AS membership
+        JOIN resolved_streets AS street
+          ON street.street_id = membership.street_id
+        WHERE membership.road_id = observation.road_id
+          AND street.entity_type IN ('street', 'road')
+          AND LOWER(BTRIM(street.display_name)) <> 'coimbatore'
+        ORDER BY
+          ST_DistanceSphere(street.resolved_point, observation.geom) NULLS LAST,
+          membership.match_score DESC,
+          street.resolution_confidence DESC,
+          street.updated_at DESC,
+          street.street_id
+        LIMIT 1
+    ) AS mapped_street ON TRUE
 """
 
 
@@ -540,6 +573,12 @@ def list_urban_asset_observations(
                        urban.asset_type,
                        observation.confidence,
                        observation.street_id,
+                       COALESCE(
+                           NULLIF(BTRIM(resolved_street.display_name), ''),
+                           NULLIF(BTRIM(observation_road.street_name), ''),
+                           NULLIF(BTRIM(corridor_street.street_name), ''),
+                           NULLIF(BTRIM(mapped_street.display_name), '')
+                       ) AS street_name,
                        observation.road_id,
                        COALESCE(
                            panorama.camera_location,
@@ -667,6 +706,12 @@ def get_urban_asset_observation(
                        urban.asset_type,
                        observation.confidence,
                        observation.street_id,
+                       COALESCE(
+                           NULLIF(BTRIM(resolved_street.display_name), ''),
+                           NULLIF(BTRIM(observation_road.street_name), ''),
+                           NULLIF(BTRIM(corridor_street.street_name), ''),
+                           NULLIF(BTRIM(mapped_street.display_name), '')
+                       ) AS street_name,
                        observation.road_id,
                        COALESCE(
                            panorama.camera_location,

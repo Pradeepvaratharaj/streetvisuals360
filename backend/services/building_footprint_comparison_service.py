@@ -123,6 +123,7 @@ WITH sightings AS (
              WHEN s.building_use IS NOT NULL AND s.building_use <> 'unknown' THEN 'other'
              ELSE NULL
            END AS use_class,
+           s.building_use AS building_subtype,
            s.weight, s.visible_floors, s.floor_weight
     FROM sightings s
     CROSS JOIN LATERAL (
@@ -148,6 +149,8 @@ WITH sightings AS (
                FILTER (WHERE use_class = 'mixed_use'))[1] AS mixed_use_evidence_id,
            (ARRAY_AGG(observation_id ORDER BY weight DESC, observation_id)
                FILTER (WHERE use_class = 'other'))[1] AS other_evidence_id,
+           (ARRAY_AGG(building_subtype ORDER BY weight DESC, observation_id)
+               FILTER (WHERE use_class = 'other'))[1] AS other_subtype,
            (ARRAY_AGG(visible_floors ORDER BY floor_weight DESC, weight DESC, observation_id)
                FILTER (WHERE visible_floors IS NOT NULL AND visible_floors > 0))[1] AS visible_floors,
            (ARRAY_AGG(observation_id ORDER BY floor_weight DESC, weight DESC, observation_id)
@@ -158,9 +161,11 @@ SELECT f.id::text, f.area_in_meters, f.confidence, ST_AsGeoJSON(f.geom, 6),
        COALESCE(s.res, 0), COALESCE(s.com, 0), COALESCE(s.mix, 0), COALESCE(s.oth, 0),
        COALESCE(s.observations, 0), s.residential_evidence_id,
        s.commercial_evidence_id, s.mixed_use_evidence_id, s.other_evidence_id,
-       s.visible_floors, s.floor_evidence_id
+       s.visible_floors, s.floor_evidence_id, s.other_subtype
 FROM open_building_footprints f
 LEFT JOIN scored s ON s.id = f.id
+WHERE ST_IsValid(f.geom)
+  AND GeometryType(f.geom) IN ('POLYGON', 'MULTIPOLYGON')
 """
 
 # Max distance a sighting's view ray travels to find the building it looked at.
@@ -183,11 +188,42 @@ def classify_use(
 
 def compute_use_overlay() -> dict[str, Any]:
     ensure_schema()
+    evidence_by_id: dict[int, dict[str, Any]] = {}
     try:
         with get_database_connection() as connection:
             with connection.cursor() as cursor:
                 cursor.execute(_USE_OVERLAY_SQL, {"reach": USE_RAY_REACH_METERS})
                 rows = cursor.fetchall()
+                evidence_ids = sorted({
+                    int(value)
+                    for row in rows
+                    for value in (*row[9:13], row[14])
+                    if value is not None
+                })
+                if evidence_ids:
+                    cursor.execute(
+                        """
+                        SELECT a.observation_id, a.street_id, s.display_name,
+                               a.confidence, a.review_status,
+                               b.use_confidence, b.floor_confidence
+                        FROM ai_observations a
+                        JOIN building_observations b USING (observation_id)
+                        LEFT JOIN resolved_streets s ON s.street_id = a.street_id
+                        WHERE a.observation_id = ANY(%s)
+                        """, (evidence_ids,),
+                    )
+                    evidence_by_id = {
+                        int(row[0]): {
+                            "observation_id": int(row[0]),
+                            "street_id": row[1],
+                            "street_name": row[2],
+                            "building_detection_confidence": row[3],
+                            "verification_status": row[4],
+                            "use_confidence": row[5],
+                            "floor_confidence": row[6],
+                        }
+                        for row in cursor.fetchall()
+                    }
     except psycopg.Error as error:
         raise BuildingFootprintComparisonError(
             "Building use overlay is unavailable"
@@ -200,7 +236,7 @@ def compute_use_overlay() -> dict[str, Any]:
     for (
         fid, area, confidence, geometry, res, com, mix, oth, observations,
         residential_evidence_id, commercial_evidence_id, mixed_use_evidence_id,
-        other_evidence_id, visible_floors, floor_evidence_id,
+        other_evidence_id, visible_floors, floor_evidence_id, other_subtype,
     ) in rows:
         use_class = classify_use(float(res), float(com), float(oth), float(mix))
         evidence_observation_id = {
@@ -209,6 +245,8 @@ def compute_use_overlay() -> dict[str, Any]:
             "mixed_use": mixed_use_evidence_id,
             "other": other_evidence_id,
         }.get(use_class)
+        use_evidence = evidence_by_id.get(int(evidence_observation_id)) if evidence_observation_id else None
+        floor_evidence = evidence_by_id.get(int(floor_evidence_id)) if floor_evidence_id else None
         counts[use_class] += 1
         features.append({
             "type": "Feature",
@@ -216,13 +254,30 @@ def compute_use_overlay() -> dict[str, Any]:
             "properties": {
                 "source": "open_buildings",
                 "footprint_id": fid,
+                "building_id": f"open_buildings:{fid}",
                 "use_class": use_class,
+                "building_use": use_class,
+                "building_subtype": other_subtype if use_class == "other" else use_class,
                 "observations": int(observations),
                 "area_m2": round(float(area), 1) if area is not None else None,
                 "confidence": confidence,
                 "evidence_observation_id": evidence_observation_id,
+                "observation_id": evidence_observation_id,
                 "visible_floors": visible_floors,
                 "floor_evidence_observation_id": floor_evidence_id,
+                "street_id": (use_evidence or floor_evidence or {}).get("street_id"),
+                "street_name": (use_evidence or floor_evidence or {}).get("street_name"),
+                "building_detection_confidence": (use_evidence or {}).get(
+                    "building_detection_confidence"
+                ),
+                "use_confidence": (use_evidence or {}).get("use_confidence"),
+                "floor_confidence": (floor_evidence or {}).get("floor_confidence"),
+                "verification_status": (use_evidence or floor_evidence or {}).get(
+                    "verification_status"
+                ),
+                "parcel_id": None,
+                "property_matching_status": "not_available",
+                "geometry_source": "Open Buildings",
             },
         })
     return {"type": "FeatureCollection", "features": features, "counts": counts}

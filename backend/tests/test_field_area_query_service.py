@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from services.field_area_query_service import query_field_area_observations
+from services.field_area_query_service import _local_query_plan, query_field_area_observations
 from services.urban_asset_inference_service import InferenceConfigurationError
 
 
@@ -22,6 +22,18 @@ def structured(**overrides):
 
 
 class FieldAreaQueryServiceTest(unittest.TestCase):
+    def test_local_building_plan_understands_houses_and_floor_operators(self):
+        exact = _local_query_plan("Show houses with exactly 2 visible floors")
+        self.assertEqual(exact["building_use"], "residential")
+        self.assertEqual(exact["floor_operator"], "eq")
+        self.assertEqual(exact["floor_value"], 2)
+        fewer = _local_query_plan("Show buildings with fewer than 3 floors")
+        self.assertEqual(fewer["floor_operator"], "lt")
+        self.assertEqual(fewer["floor_value"], 3)
+        ranged = _local_query_plan("Show buildings between 2 and 4 floors")
+        self.assertEqual(ranged["floor_operator"], "between")
+        self.assertEqual(ranged["floor_max"], 4)
+
     @patch("services.field_area_query_service.list_urban_asset_observations")
     @patch("services.field_area_query_service.get_nova_lite_inference_service")
     def test_dynamic_query_returns_all_saved_asset_observations(self, get_nova, list_assets):

@@ -210,6 +210,7 @@ class UrbanAssetInventoryItem(ContractModel):
     asset_type: SupportedUrbanAssetType
     confidence: float = Field(ge=0, le=1)
     street_id: str | None = None
+    street_name: str | None = None
     road_id: int | None = None
     observation_location: dict[str, Any]
     asset_location: dict[str, Any] | None = None

@@ -49,11 +49,15 @@ class BuildingFootprintComparisonTests(unittest.TestCase):
 
     def test_use_overlay_exposes_matching_saved_evidence_observation(self):
         cursor = MagicMock()
-        cursor.fetchall.return_value = [(
+        cursor.fetchall.side_effect = [[(
             "footprint-1", 120.0, 0.8,
             '{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,0]]]}',
             2.0, 5.0, 0.0, 0.0, 3, 101, 202, None, None, 2, 202,
-        )]
+            None,
+        )], [
+            (101, "street-1", "Test Street", 0.88, "pending", 0.75, 0.7),
+            (202, "street-1", "Test Street", 0.92, "human_verified", 0.9, 0.82),
+        ]]
         connection = MagicMock()
         connection.__enter__.return_value = connection
         connection.cursor.return_value.__enter__.return_value = cursor
@@ -67,6 +71,31 @@ class BuildingFootprintComparisonTests(unittest.TestCase):
         self.assertEqual(feature["properties"]["evidence_observation_id"], 202)
         self.assertEqual(feature["properties"]["visible_floors"], 2)
         self.assertEqual(feature["properties"]["floor_evidence_observation_id"], 202)
+        self.assertEqual(feature["properties"]["street_id"], "street-1")
+        self.assertEqual(feature["properties"]["floor_confidence"], 0.82)
+        self.assertEqual(feature["properties"]["geometry_source"], "Open Buildings")
+
+    def test_use_overlay_preserves_exact_other_building_subtype(self):
+        cursor = MagicMock()
+        cursor.fetchall.side_effect = [[(
+            "footprint-religious", 180.0, 0.9,
+            '{"type":"Polygon","coordinates":[[[0,0],[1,0],[1,1],[0,0]]]}',
+            0.0, 0.0, 0.0, 4.0, 1, None, None, None, 303, None, None,
+            "religious",
+        )], [
+            (303, "street-1", "Test Street", 0.91, "pending", 0.88, None),
+        ]]
+        connection = MagicMock()
+        connection.__enter__.return_value = connection
+        connection.cursor.return_value.__enter__.return_value = cursor
+        with patch.object(service, "ensure_schema"), patch.object(
+            service, "get_database_connection", return_value=connection
+        ):
+            result = service.compute_use_overlay()
+
+        properties = result["features"][0]["properties"]
+        self.assertEqual(properties["use_class"], "other")
+        self.assertEqual(properties["building_subtype"], "religious")
 
     def test_use_overlay_requires_session(self):
         app = FastAPI()

@@ -1,4 +1,6 @@
-from typing import Any
+import asyncio
+import time
+from typing import Any, Literal
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query
@@ -11,24 +13,36 @@ OVERPASS_ENDPOINTS = (
     "https://overpass.kumi.systems/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
 )
-PUBLIC_AMENITIES = (
-    "bus_station|clinic|college|community_centre|courthouse|doctors|fire_station|hospital|"
-    "kindergarten|library|pharmacy|police|post_office|school|social_facility|townhall|university"
-)
+PUBLIC_AMENITIES = "bus_station|fire_station|hospital|police|post_office"
+DISPLAY_SERVICE_TYPES = {
+    "bus_stop",
+    "post_office",
+    "healthcare",
+    "fire_station",
+    "police_station",
+}
+COIMBATORE_CITY_BBOX = "10.8418115,76.8028425,11.1618115,77.1228425"
+CITY_CACHE_SECONDS = 30 * 60
+_city_cache: tuple[float, dict[str, Any]] | None = None
+_city_cache_lock = asyncio.Lock()
 
 
 def build_overpass_query(bbox: str) -> str:
     return f"""
 [out:json][timeout:35];
 (
-  nwr["office"="government"]({bbox});
-  nwr["building"="government"]({bbox});
   nwr["amenity"~"^({PUBLIC_AMENITIES})$"]({bbox});
+  nwr["healthcare"="hospital"]({bbox});
   node["highway"="bus_stop"]({bbox});
   nwr["public_transport"="platform"]["bus"="yes"]({bbox});
 );
 out center tags;
 """
+
+
+def build_city_overpass_query() -> str:
+    """Return requested services inside the OSM Coimbatore city extent."""
+    return build_overpass_query(COIMBATORE_CITY_BBOX)
 
 
 def service_type(tags: dict[str, Any]) -> str:
@@ -37,6 +51,8 @@ def service_type(tags: dict[str, Any]) -> str:
         return "bus_stop"
     if tags.get("public_transport") == "platform" and tags.get("bus") == "yes":
         return "bus_stop"
+    if tags.get("healthcare") == "hospital":
+        return "healthcare"
     specific_type = {
         "police": "police_station",
         "fire_station": "fire_station",
@@ -76,7 +92,7 @@ def element_coordinates(element: dict[str, Any]) -> tuple[float, float] | None:
 
 async def fetch_overpass(query: str) -> dict[str, Any]:
     last_error: Exception | None = None
-    timeout = httpx.Timeout(45.0, connect=10.0)
+    timeout = httpx.Timeout(105.0, connect=10.0)
     async with httpx.AsyncClient(
         timeout=timeout,
         headers={"User-Agent": "StreetVisuals360/1.0 public-service-map"},
@@ -97,23 +113,46 @@ async def fetch_overpass(query: str) -> dict[str, Any]:
     ) from last_error
 
 
+async def fetch_coimbatore_city() -> dict[str, Any]:
+    global _city_cache
+    now = time.monotonic()
+    if _city_cache and now - _city_cache[0] < CITY_CACHE_SECONDS:
+        return _city_cache[1]
+    async with _city_cache_lock:
+        now = time.monotonic()
+        if _city_cache and now - _city_cache[0] < CITY_CACHE_SECONDS:
+            return _city_cache[1]
+        payload = await fetch_overpass(build_city_overpass_query())
+        _city_cache = (time.monotonic(), payload)
+        return payload
+
+
 @router.get(
     "/public-services",
-    summary="OpenStreetMap public-service reference points within a bounding box",
+    summary="OpenStreetMap public-service reference points by map or Coimbatore city scope",
 )
 async def get_public_services(
-    min_lat: float = Query(..., ge=-90, le=90),
-    min_lon: float = Query(..., ge=-180, le=180),
-    max_lat: float = Query(..., ge=-90, le=90),
-    max_lon: float = Query(..., ge=-180, le=180),
+    scope: Literal["bbox", "coimbatore_city"] = Query("bbox"),
+    min_lat: float | None = Query(None, ge=-90, le=90),
+    min_lon: float | None = Query(None, ge=-180, le=180),
+    max_lat: float | None = Query(None, ge=-90, le=90),
+    max_lon: float | None = Query(None, ge=-180, le=180),
 ):
-    if min_lat >= max_lat or min_lon >= max_lon:
-        raise HTTPException(status_code=422, detail="Bounding box coordinates are invalid")
-    if max_lat - min_lat > 1 or max_lon - min_lon > 1:
-        raise HTTPException(status_code=422, detail="Bounding box is too large")
-
-    bbox = f"{min_lat},{min_lon},{max_lat},{max_lon}"
-    data = await fetch_overpass(build_overpass_query(bbox))
+    if scope == "coimbatore_city":
+        data = await fetch_coimbatore_city()
+        scope_name = "Coimbatore City"
+    else:
+        coordinates = (min_lat, min_lon, max_lat, max_lon)
+        if any(value is None for value in coordinates):
+            raise HTTPException(status_code=422, detail="Bounding box coordinates are required")
+        assert min_lat is not None and min_lon is not None and max_lat is not None and max_lon is not None
+        if min_lat >= max_lat or min_lon >= max_lon:
+            raise HTTPException(status_code=422, detail="Bounding box coordinates are invalid")
+        if max_lat - min_lat > 1 or max_lon - min_lon > 1:
+            raise HTTPException(status_code=422, detail="Bounding box is too large")
+        bbox = f"{min_lat},{min_lon},{max_lat},{max_lon}"
+        data = await fetch_overpass(build_overpass_query(bbox))
+        scope_name = "Requested map area"
     features: list[dict[str, Any]] = []
     seen: set[tuple[str, int]] = set()
     for element in data.get("elements", []):
@@ -127,6 +166,9 @@ async def get_public_services(
             continue
         seen.add(key)
         tags = element.get("tags") if isinstance(element.get("tags"), dict) else {}
+        display_type = service_type(tags)
+        if display_type not in DISPLAY_SERVICE_TYPES:
+            continue
         address = ", ".join(filter(None, (
             tags.get("addr:housenumber"), tags.get("addr:street"), tags.get("addr:suburb"),
         ))) or None
@@ -135,10 +177,12 @@ async def get_public_services(
             "id": f"{element_kind}/{element_id}",
             "properties": {
                 "name": tags.get("name") or tags.get("official_name"),
-                "service_type": service_type(tags),
+                "service_type": display_type,
                 "amenity": tags.get("amenity"),
                 "government": tags.get("government"),
                 "operator": tags.get("operator"),
+                "operator_type": tags.get("operator:type"),
+                "ownership": tags.get("ownership"),
                 "address": address,
                 "phone": tags.get("contact:phone") or tags.get("phone"),
                 "website": tags.get("contact:website") or tags.get("website"),
@@ -155,4 +199,14 @@ async def get_public_services(
             "geometry": {"type": "Point", "coordinates": list(coordinates)},
         })
 
-    return {"type": "FeatureCollection", "features": features}
+    return {
+        "type": "FeatureCollection",
+        "features": features,
+        "scope": scope,
+        "scope_name": scope_name,
+        "source": "OpenStreetMap contributors",
+        "license": "ODbL",
+        "coverage_notice": (
+            "Community-mapped reference locations; coverage and government ownership tags may be incomplete."
+        ),
+    }

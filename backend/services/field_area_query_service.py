@@ -10,6 +10,7 @@ from services.ai_observation_service import (
     list_urban_asset_observations,
 )
 from services.nova_lite_inference_service import get_nova_lite_inference_service
+from services.building_footprint_comparison_service import compute_use_overlay
 from services.urban_asset_inference_service import (
     InferenceConfigurationError,
     UrbanAssetInferenceError,
@@ -37,7 +38,10 @@ def _contains_alias(query: str, alias: str) -> bool:
 def _local_query_plan(query: str) -> dict | None:
     """Cover common saved-data requests when the configured NLU is unavailable."""
     normalized = " ".join(query.casefold().split())
-    building_requested = bool(re.search(r"\b(buildings?|properties|facades?)\b", normalized))
+    building_requested = bool(re.search(
+        r"\b(buildings?|properties|facades?|houses?|homes?|footprints?|polygons?)\b",
+        normalized,
+    ))
     asset_type = next(
         (
             canonical
@@ -57,8 +61,24 @@ def _local_query_plan(query: str) -> dict | None:
         else "building" if building_requested
         else "urban"
     )
-    floor_match = re.search(r"\b(?:more than|over|greater than)\s+(\d+)\s+(?:visible\s+)?floors?\b", normalized)
-    minimum_floors = int(floor_match.group(1)) + 1 if floor_match else -1
+    range_match = re.search(
+        r"\b(?:between|from)\s+(\d+)\s+(?:and|to)\s+(\d+)\s+(?:visible\s+)?floors?\b",
+        normalized,
+    )
+    greater_match = re.search(r"\b(?:more than|over|greater than)\s+(\d+)\s+(?:visible\s+)?floors?\b", normalized)
+    less_match = re.search(r"\b(?:fewer than|less than|under)\s+(\d+)\s+(?:visible\s+)?floors?\b", normalized)
+    exact_match = re.search(r"\b(?:exactly\s+)?(\d+)\s+(?:visible\s+)?(?:floors?|storeys?|stories?)\b", normalized)
+    if range_match:
+        floor_operator, floor_value, floor_max = "between", int(range_match.group(1)), int(range_match.group(2))
+    elif greater_match:
+        floor_operator, floor_value, floor_max = "gt", int(greater_match.group(1)), None
+    elif less_match:
+        floor_operator, floor_value, floor_max = "lt", int(less_match.group(1)), None
+    elif exact_match:
+        floor_operator, floor_value, floor_max = "eq", int(exact_match.group(1)), None
+    else:
+        floor_operator, floor_value, floor_max = "any", None, None
+    minimum_floors = floor_value + 1 if floor_operator == "gt" and floor_value is not None else -1
     return {
         "domain": domain,
         "operation": (
@@ -69,11 +89,17 @@ def _local_query_plan(query: str) -> dict | None:
         "asset_type": asset_type or ("all" if asset_requested or all_requested else "unknown"),
         "building_use": (
             "commercial" if "commercial" in normalized
-            else "residential" if "residential" in normalized
+            else "residential" if (
+                "residential" in normalized
+                or re.search(r"\b(houses?|homes?)\b", normalized)
+            )
             else "mixed_use" if re.search(r"\bmixed[ -]?use\b", normalized)
             else "all"
         ),
         "minimum_visible_floors": minimum_floors,
+        "floor_operator": floor_operator,
+        "floor_value": floor_value,
+        "floor_max": floor_max,
         "maximum_floor_confidence": 0.69 if "low confidence" in normalized else 1,
         "property_match_status": (
             "unmatched" if "unmatched" in normalized
@@ -97,6 +123,8 @@ def _result(structured: dict, status: str, message: str) -> dict:
         "truncated": False,
         "observations": [],
         "building_observations": [],
+        "building_footprints": {"type": "FeatureCollection", "features": []},
+        "unique_building_count": 0,
         "review_queue": [],
         "gap_locations": [],
         "property_records_available": False,
@@ -215,8 +243,22 @@ def query_field_area_observations(query: str) -> dict:
         use_filter = structured["building_use"]
         if use_filter not in {"all", "unknown"}:
             buildings = [item for item in buildings if item.get("building_use") == use_filter]
+        floor_operator = structured.get("floor_operator", "any")
+        floor_value = structured.get("floor_value")
+        floor_max = structured.get("floor_max")
         minimum_floors = structured["minimum_visible_floors"]
-        if minimum_floors >= 0:
+        if floor_operator != "any" and floor_value is not None:
+            def matches_floor(item: dict) -> bool:
+                value = item.get("visible_floors")
+                if not isinstance(value, int):
+                    return False
+                if floor_operator == "eq": return value == floor_value
+                if floor_operator == "gt": return value > floor_value
+                if floor_operator == "lt": return value < floor_value
+                if floor_operator == "between": return floor_max is not None and floor_value <= value <= floor_max
+                return True
+            buildings = [item for item in buildings if matches_floor(item)]
+        elif minimum_floors >= 0:
             buildings = [
                 item for item in buildings
                 if isinstance(item.get("visible_floors"), int)
@@ -231,10 +273,45 @@ def query_field_area_observations(query: str) -> dict:
             ]
             result["review_queue"] = buildings
         result["building_observations"] = buildings
+        overlay = compute_use_overlay()
+        footprint_features = list(overlay["features"])
+        if use_filter not in {"all", "unknown"}:
+            footprint_features = [
+                feature for feature in footprint_features
+                if feature.get("properties", {}).get("use_class") == use_filter
+            ]
+        if floor_operator != "any" and floor_value is not None:
+            footprint_features = [
+                feature for feature in footprint_features
+                if matches_floor(feature.get("properties", {}))
+            ]
+        elif minimum_floors >= 0:
+            footprint_features = [
+                feature for feature in footprint_features
+                if isinstance(feature.get("properties", {}).get("visible_floors"), int)
+                and feature["properties"]["visible_floors"] >= minimum_floors
+            ]
+        if structured["operation"] == "review_queue":
+            ceiling = float(structured["maximum_floor_confidence"])
+            footprint_features = [
+                feature for feature in footprint_features
+                if isinstance(feature.get("properties", {}).get("floor_confidence"), (int, float))
+                and feature["properties"]["floor_confidence"] <= ceiling
+            ]
+            for feature in footprint_features:
+                feature["properties"]["style_class"] = "low_confidence"
+        result["building_footprints"] = {
+            "type": "FeatureCollection", "features": footprint_features,
+        }
+        result["unique_building_count"] = len(footprint_features)
         source_total += total
         truncated = truncated or was_truncated
 
-    returned = len(result["observations"]) + len(result["building_observations"])
+    returned = len(result["observations"]) + (
+        result["unique_building_count"]
+        if structured["domain"] == "building"
+        else len(result["building_observations"])
+    )
     result["result_count"] = returned
     result["returned_count"] = returned
     result["truncated"] = truncated

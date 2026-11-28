@@ -19,11 +19,13 @@ from routers.solar_potential import router as solar_potential_router
 from routers.streetview import router as streetview_router
 from routers.study_area import router as study_area_router
 from routers.voice import router as voice_router
+from routers.assistant import router as assistant_router
 from database import close_database_pool, open_database_pool
 from services.ai_observation_service import ensure_ai_observation_schema
 from services.location_resolution_service import ensure_location_resolution_schema
 from services.solar_potential_storage import ensure_solar_potential_schema
 from services.streetview_service import ensure_streetview_schema
+from services.context_service import ensure_assistant_schema
 
 
 @asynccontextmanager
@@ -33,6 +35,7 @@ async def lifespan(_: FastAPI):
     ensure_streetview_schema()
     ensure_ai_observation_schema()
     ensure_solar_potential_schema()
+    ensure_assistant_schema()
     yield
     close_database_pool()
 
@@ -81,6 +84,7 @@ app.include_router(earth_engine_router)
 app.include_router(rooftop_solar_reviews_router)
 app.include_router(streetview_router)
 app.include_router(voice_router)
+app.include_router(assistant_router)
 
 
 @app.get("/")

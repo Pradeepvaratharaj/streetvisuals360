@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { assetSymbolDrawing } from '../services/assetSymbols'
 import { formatSquareMetresAndAcres } from '../utils/areaUnits'
 import AssetIdentityReview from './AssetIdentityReview'
@@ -6,8 +6,19 @@ import BuildingAreaBatch from './BuildingAreaBatch'
 import BuildingFootprintComparison from './BuildingFootprintComparison'
 import RooftopSolarReview from './RooftopSolarReview'
 import PreAiWorkspace from './PreAiWorkspace'
+import {
+  AIPerformancePanel,
+  BarChart,
+  DashboardFrame,
+  DashboardState,
+  DashboardTabs,
+  DonutChart,
+  MetricCard,
+  type IntelligenceDashboardTab,
+} from './intelligence/ProfessionalDashboard'
 import type {
   BuildingObservation as SavedBuildingObservation,
+  AssistantBuildingUseClass,
   BuildingAreaProgress,
   BuildingStreetBatchProgress,
   ClickedStreetViewResult,
@@ -30,6 +41,7 @@ import type {
   UrbanAssetModelView,
   UrbanAssetType,
   UrbanGapAsset,
+  UrbanVisualResults,
   UrbanVisualCategory,
   StreetRangeAnalysisResult,
   StreetRangeDomain,
@@ -38,8 +50,10 @@ import type {
   IntelligenceMapCallbacks,
 } from '../types/intelligence'
 import type { IntelligenceMapModule, SatelliteAnalysis } from '../utils/mapObservationVisibility'
+import type { UrbanVisualEntry } from '../utils/urbanVisualAnalysis'
 import {
   buildingAirConditionerDetections,
+  buildingFloorMarkerColor,
   buildingUseForDisplay,
   buildingPanoramaKey,
   buildingSightingIdentifier,
@@ -47,8 +61,10 @@ import {
   buildingUseColor,
   buildingUseLabel,
   matchesBuildingCharacteristic,
+  type BuildingFloorFilter,
 } from '../utils/buildingSightings'
 import type { LogicalStreetContext, RoadClickLocation } from './GoogleStudyAreaMap'
+import UrbanCategoryDashboard from './intelligence/UrbanCategoryDashboard'
 
 type PrimaryModule = IntelligenceMapModule
 type AssetBatchLoadState = 'not_analyzed' | 'starting' | 'tracking' | 'ready' | 'error'
@@ -62,6 +78,9 @@ type UrbanAnalysis =
   | 'gap-analysis'
   | 'maintenance'
   | 'field-verification'
+
+type DashboardUrbanAnalysis = Exclude<UrbanAnalysis, 'utility'>
+type UrbanAnalysisRequest = { analysis: DashboardUrbanAnalysis; requestId: number }
 
 function isUrbanVisualCategory(value: UrbanAnalysis | null): value is UrbanVisualCategory {
   return value === 'road' || value === 'road-condition' || value === 'accessibility'
@@ -140,6 +159,7 @@ type IntelligenceWorkspaceProps = {
   selectedBuildingAirConditionerIndex: number | null
   selectedBuildingPanoramaKey: string | null
   selectedBuildingCharacteristic: string
+  selectedBuildingFloorFilter: BuildingFloorFilter | null
   currentLocation: CurrentLocationContext | null
   selectedRoad: RoadFeature | null
   location: RoadClickLocation | null
@@ -162,12 +182,14 @@ type IntelligenceWorkspaceProps = {
     airConditionerIndex?: number,
   ) => void
   onBuildingCharacteristicChange: (characteristic: string) => void
+  onBuildingFloorFilterChange: (floor: BuildingFloorFilter | null) => void
   onClearBuildingPanoramaSelection: () => void
   onBuildingAreaRunChange: (
     runId: number | null,
     status: BuildingAreaProgress['status'] | null,
   ) => void
   onReviewEvidence: (id: number) => void
+  onUrbanVisualEvidenceOpen: (entry: UrbanVisualEntry) => void
   onIdentityReviewed: () => void
   onAreaInventoryScope: (scope: { streetId: string | null; label: string } | null) => void
   inventoryScopeLabel?: string
@@ -178,7 +200,9 @@ type IntelligenceWorkspaceProps = {
   onObservationsChange: (observations: PreAiObservation[]) => void
   onUrbanQueryResults: (observations: UrbanAssetInventoryItem[] | null) => void
   onBuildingQueryResults: (observations: SavedBuildingObservation[] | null) => void
+  onBuildingUseFilterChange: (useClass: AssistantBuildingUseClass | null) => void
   onQueryGapResults: (locations: Array<{ lat: number; lng: number }> | null) => void
+  onSpatialAnalysisChange: (analysis: import('../services/api').AssistantSpatialAnalysis | null) => void
   onSatelliteQueryResults: (buildingIds: string[]) => void
   onPrimaryModuleChange: (module: PrimaryModule) => void
   streetRangeDrawing: boolean
@@ -198,7 +222,9 @@ type IntelligenceWorkspaceProps = {
   inventoryError: string
   inventoryEvidenceNotice: string
   inventoryObservationTotal: number
+  inventoryObservations: UrbanAssetInventoryItem[]
   inventoryState: 'idle' | 'loading' | 'ready' | 'error'
+  urbanVisualResults: UrbanVisualResults | null
   onInventoryCategoryChange: (category: UrbanAssetType | null) => void
   onInventoryModelProviderChange: (provider: UrbanAssetModelView) => void
   onInventoryIncludeArchivedYoloChange: (includeArchivedYolo: boolean) => void
@@ -320,7 +346,7 @@ const characteristicCategories: Array<{ id: VisualKind; label: string }> = [
   { id: 'floors', label: 'Visible Floors' },
   { id: 'air-conditioner', label: 'AC Condensing Unit' },
   { id: 'education', label: 'Educational' },
-  { id: 'government-building', label: 'Government Building' },
+  { id: 'government-building', label: 'Public Services' },
   { id: 'religious-place', label: 'Religious' },
   { id: 'industry', label: 'Industrial' },
   { id: 'ocr', label: 'Visible Signage / OCR' },
@@ -456,6 +482,26 @@ function VisualIcon({ kind }: { kind: VisualKind }) {
   }
 
   return <svg aria-hidden="true" viewBox="0 0 48 48" {...common}>{drawing}</svg>
+}
+
+function BuildingUseBadge({ buildingUse }: { buildingUse: string }) {
+  const visualKind: VisualKind | null = buildingUse === 'residential'
+    ? 'building-usage'
+    : buildingUse === 'commercial'
+      ? 'commercial'
+      : buildingUse === 'mixed_use'
+        ? 'mixed-use'
+        : null
+  return (
+    <b
+      className={visualKind ? 'has-visual-icon' : undefined}
+      style={{ backgroundColor: buildingUseColor(buildingUse) }}
+    >
+      {visualKind
+        ? <VisualIcon kind={visualKind} />
+        : buildingUseCode(buildingUse)}
+    </b>
+  )
 }
 
 function EmptyState({ title, text }: { title: string; text: string }) {
@@ -641,28 +687,45 @@ function UrbanObservationDashboard({
   analysisStreet,
   batch,
   category,
+  detail,
   countsByModel,
   includeArchivedYolo,
   inventoryState,
+  observations,
+  selectedAnalysis,
   modelFilter,
   onModelFilterChange,
   onIncludeArchivedYoloChange,
   onCategoryChange,
+  onAnalysisClear,
+  onFocusFinding,
+  onOpenObservation,
+  onReviewSaved,
   scopeLabel,
+  visualResults,
 }: {
   address: LocationAddress | null
   analysisStreet: ResolvedStreet | null
   batch: UrbanAssetBatchProgress | null
   category: UrbanAssetType | null
+  detail: UrbanAssetInventoryDetail | null
   countsByModel: Record<UrbanAssetModelProvider, UrbanAssetCategoryCounts>
   includeArchivedYolo: boolean
   inventoryState: IntelligenceWorkspaceProps['inventoryState']
+  observations: UrbanAssetInventoryItem[]
+  selectedAnalysis: UrbanAnalysis | null
   modelFilter: DashboardModelFilter
   onModelFilterChange: (provider: UrbanAssetModelView) => void
   onIncludeArchivedYoloChange: (includeArchivedYolo: boolean) => void
   onCategoryChange: (category: UrbanAssetType | null) => void
+  onAnalysisClear: () => void
+  onFocusFinding: (record: { finding: import('../services/api').UrbanVisualFinding; view: import('../services/api').UrbanVisualView }) => void
+  onOpenObservation: (observationId: number) => void
+  onReviewSaved: () => void
   scopeLabel?: string
+  visualResults: UrbanVisualResults | null
 }) {
+  const [dashboardTab, setDashboardTab] = useState<IntelligenceDashboardTab>('overview')
   const yoloTotal = sumUrbanAssetCounts(countsByModel.ultralytics)
   const novaTotal = sumUrbanAssetCounts(countsByModel['amazon-bedrock'])
   const total = modelFilter === 'ultralytics'
@@ -703,18 +766,86 @@ function UrbanObservationDashboard({
     onCategoryChange(category === assetType ? null : assetType)
   }
 
+  const dashboardStatus = inventoryState === 'loading'
+    ? 'loading'
+    : inventoryState === 'error'
+      ? 'error'
+      : total === 0
+        ? 'empty'
+        : 'ready'
+  const selectedAssetLabel = category
+    ? assetCategories.find((item) => item.assetType === category)?.label
+    : null
+
+  if (category || selectedAnalysis) {
+    return (
+      <UrbanCategoryDashboard
+        analysis={selectedAnalysis === 'utility' ? null : selectedAnalysis}
+        assetCategory={category}
+        batch={batch}
+        detail={detail}
+        inventoryState={inventoryState}
+        observations={observations}
+        onClear={() => {
+          onCategoryChange(null)
+          onAnalysisClear()
+        }}
+        onFocusFinding={onFocusFinding}
+        onOpenObservation={onOpenObservation}
+        onReviewSaved={onReviewSaved}
+        scope={scopeLabel ?? 'Official study area'}
+        total={category ? chartRows.find((row) => row.assetType === category)?.value ?? observations.length : observations.length}
+        visualResults={visualResults}
+      />
+    )
+  }
+
   return (
-    <section className="embedded-dashboard urban-observation-dashboard" aria-busy={inventoryState === 'loading'}>
-      <header className="urban-dashboard-heading">
-        <div>
-          <small>Municipal operations · observation register</small>
-          <span>Urban Asset Oversight</span>
-          <p>{scopeLabel ?? 'Official study area'}</p>
-        </div>
-        <span className={`dashboard-data-status dashboard-data-status--${inventoryState}`}>
-          {inventoryState === 'loading' ? 'Refreshing' : inventoryState === 'error' ? 'Data unavailable' : 'Saved records'}
-        </span>
-      </header>
+    <DashboardFrame
+      eyebrow="Municipal operations · observation register"
+      filters={[modelFilter === 'all' ? 'Combined models' : modelFilter === 'ultralytics' ? 'YOLO' : 'Nova Lite', ...(selectedAssetLabel ? [selectedAssetLabel] : [])]}
+      onReset={category || modelFilter !== 'all' ? () => { onCategoryChange(null); onModelFilterChange('all') } : undefined}
+      scope={scopeLabel ?? 'Official study area'}
+      status={dashboardStatus}
+      title={selectedAssetLabel ? `${selectedAssetLabel} Intelligence` : 'Urban Intelligence Overview'}
+    >
+      <DashboardTabs
+        active={dashboardTab}
+        counts={{ records: total, review: categoriesNeedingComparison }}
+        onChange={setDashboardTab}
+      />
+
+      {dashboardTab === 'records' && (
+        <section className="pro-dashboard-records">
+          <header><strong>Saved observation register</strong><span>Select a category to update the map</span></header>
+          {chartRows.map((row) => (
+            <button className={category === row.assetType ? 'is-active' : ''} key={row.assetType} onClick={() => selectCategory(row.assetType)} type="button">
+              <span><strong>{row.label}</strong><small>{modelFilter === 'all' ? `YOLO ${row.yolo} · Nova Lite ${row.nova}` : `${row.value} saved observations`}</small></span>
+              <b>{row.value.toLocaleString()}</b>
+            </button>
+          ))}
+        </section>
+      )}
+
+      {dashboardTab === 'evidence' && (
+        selectedAssetLabel
+          ? <DashboardState kind="empty" title={`${selectedAssetLabel} evidence is selected`} text="Touch a matching map marker or an item in the observation inventory above to open its saved panorama and evidence details." />
+          : <DashboardState kind="empty" title="Select an asset category" text="Choose a category in Records or Overview, then touch a matching map marker to inspect its saved evidence." />
+      )}
+
+      {dashboardTab === 'review' && (
+        <section className="pro-dashboard-review-list">
+          <header><strong>Model comparison review queue</strong><span>Count variance is not proof of an error</span></header>
+          {varianceRows.map((row) => (
+            <button className={category === row.assetType ? 'is-active' : ''} key={row.assetType} onClick={() => selectCategory(row.assetType)} type="button">
+              <span><strong>{row.label}</strong><small>YOLO {row.yolo} · Nova Lite {row.nova}</small></span>
+              <b>{row.difference === 0 ? 'Aligned' : `Δ ${row.difference}`}</b>
+            </button>
+          ))}
+        </section>
+      )}
+
+      {dashboardTab === 'overview' && <>
 
       <div className="officer-briefing-banner">
         <div><span>Purpose</span><strong>Review inventory coverage and decide where field verification is required.</strong></div>
@@ -930,12 +1061,20 @@ function UrbanObservationDashboard({
         </div>
       </section>
 
+      <AIPerformancePanel
+        failed={batch ? batch.failed_viewpoints + batch.skipped_viewpoints : null}
+        modelLabel={modelFilter === 'all' ? 'Combined' : modelFilter === 'ultralytics' ? 'YOLO' : 'Nova Lite'}
+        processed={batch?.processed_viewpoints ?? null}
+        total={batch?.total_viewpoints ?? null}
+      />
+      </>}
+
       {category && (
         <button className="urban-dashboard-clear" onClick={() => onCategoryChange(null)} type="button">
           Clear map filter · showing saved {assetCategories.find((item) => item.assetType === category)?.label} observations
         </button>
       )}
-    </section>
+    </DashboardFrame>
   )
 }
 
@@ -999,7 +1138,6 @@ function SelectedRoadCard({
 }
 
 function UrbanModule({
-  accessibilityFindingCount,
   onRefreshUrbanVisualResults,
   analysisAddress,
   analysisStreet,
@@ -1014,7 +1152,9 @@ function UrbanModule({
   inventoryError,
   inventoryEvidenceNotice,
   inventoryObservationTotal,
+  inventoryObservations,
   inventoryState,
+  urbanVisualResults,
   mapCallbacks,
   selectedRoad,
   location,
@@ -1028,12 +1168,15 @@ function UrbanModule({
   onInventoryModelProviderChange,
   onInventoryIncludeArchivedYoloChange,
   onReviewEvidence,
+  onUrbanVisualEvidenceOpen,
   onIdentityReviewed,
   inventoryScopeLabel,
   onToggleRoadSelection,
+  requestedAnalysis,
 }: Omit<
   IntelligenceWorkspaceProps,
   | 'analysisPreparation'
+  | 'accessibilityFindingCount'
   | 'analysisStreetViewLocation'
   | 'currentLocation'
   | 'onAnalyzeCurrentLocation'
@@ -1042,7 +1185,9 @@ function UrbanModule({
   | 'onObservationsChange'
   | 'onUrbanQueryResults'
   | 'onBuildingQueryResults'
+  | 'onBuildingUseFilterChange'
   | 'onQueryGapResults'
+  | 'onSpatialAnalysisChange'
   | 'onSatelliteQueryResults'
   | 'onPrimaryModuleChange'
   | 'streetRangeDrawing'
@@ -1081,14 +1226,29 @@ function UrbanModule({
   | 'selectedBuildingObservationId'
   | 'selectedBuildingPanoramaKey'
   | 'selectedBuildingCharacteristic'
+  | 'selectedBuildingFloorFilter'
   | 'onRetryBuildingBatch'
   | 'onBuildingObservationSelect'
   | 'onBuildingCharacteristicChange'
+  | 'onBuildingFloorFilterChange'
   | 'onClearBuildingPanoramaSelection'
   | 'onBuildingAreaRunChange'
->) {
+> & { requestedAnalysis: UrbanAnalysisRequest | null }) {
   const [selectedAnalysis, setSelectedAnalysis] = useState<UrbanAnalysis | null>(null)
   const [gapAsset, setGapAsset] = useState<UrbanGapAsset>('street_light')
+  const handledAnalysisRequest = useRef<number | null>(null)
+
+  useEffect(() => {
+    if (!requestedAnalysis || handledAnalysisRequest.current === requestedAnalysis.requestId) return
+    handledAnalysisRequest.current = requestedAnalysis.requestId
+    setSelectedAnalysis(requestedAnalysis.analysis)
+    mapCallbacks.onUrbanVisualSelection(
+      isUrbanVisualCategory(requestedAnalysis.analysis) ? requestedAnalysis.analysis : null,
+      gapAsset,
+    )
+    onInventoryCategoryChange(requestedAnalysis.analysis === 'trees' ? 'tree' : null)
+    mapCallbacks.onClearMapResults('urban')
+  }, [gapAsset, mapCallbacks, onInventoryCategoryChange, requestedAnalysis])
 
   const selectAsset = (assetType: UrbanAssetType) => {
     onInventoryCategoryChange(inventoryCategory === assetType ? null : assetType)
@@ -1205,26 +1365,8 @@ function UrbanModule({
               </select>
             </label>
           )}
-          {selectedAnalysis === 'trees' ? (
-            <p className="urban-analysis-detail__notice">
-              Showing saved tree sightings. Markers without verified asset locations indicate camera locations, not exact tree positions. Sightings may include duplicates and require field review.
-            </p>
-          ) : isUrbanVisualCategory(selectedAnalysis) ? (
-            <>
-              {selectedAnalysis === 'accessibility' && accessibilityFindingCount !== null && (
-                <p>{accessibilityFindingCount} displayed image-scoped accessibility findings after hiding likely duplicates. Distinct features may be hidden, and remaining duplicates are possible.</p>
-              )}
-              {selectedAnalysis === 'accessibility' && (
-                <button type="button" onClick={onRefreshUrbanVisualResults}>Refresh accessibility results</button>
-              )}
-              <p className="urban-analysis-detail__notice">
-                Street View coverage keeps its normal color. Red sections mark up to five metres near a camera with a possible issue or suggestion, not its measured extent. In Accessibility, green sections show visible features, not confirmed accessibility or compliance. An asset not visible in an image is not confirmed absent. Unmarked coverage may be unexamined; results require field review.
-              </p>
-            </>
-          ) : (
-            <p className="urban-analysis-detail__notice">
-              This capability describes visible evidence only. It does not confirm asset condition, absence, ownership, or a municipal record mismatch without officer review.
-            </p>
+          {selectedAnalysis === 'accessibility' && isUrbanVisualCategory(selectedAnalysis) && (
+            <button type="button" onClick={onRefreshUrbanVisualResults}>Refresh accessibility results</button>
           )}
         </section>
       )}
@@ -1249,14 +1391,34 @@ function UrbanModule({
         analysisStreet={analysisStreet}
         batch={assetBatch}
         category={inventoryCategory}
+        detail={inventoryDetail}
         countsByModel={inventoryCountsByModel}
         includeArchivedYolo={inventoryIncludeArchivedYolo}
         inventoryState={inventoryState}
+        observations={inventoryObservations}
         modelFilter={inventoryModelProvider}
+        selectedAnalysis={selectedAnalysis}
         onModelFilterChange={onInventoryModelProviderChange}
         onIncludeArchivedYoloChange={onInventoryIncludeArchivedYoloChange}
         onCategoryChange={onInventoryCategoryChange}
+        onAnalysisClear={() => {
+          setSelectedAnalysis(null)
+          mapCallbacks.onUrbanVisualSelection(null, gapAsset)
+        }}
+        onFocusFinding={(entry) => {
+          mapCallbacks.onFocusRecord({
+            domain: 'urban',
+            recordId: `urban-visual-${entry.finding.observation_id}`,
+            latitude: entry.view.latitude,
+            longitude: entry.view.longitude,
+            zoom: 19,
+          })
+          onUrbanVisualEvidenceOpen(entry)
+        }}
+        onOpenObservation={onReviewEvidence}
+        onReviewSaved={onIdentityReviewed}
         scopeLabel={inventoryScopeLabel ?? (analysisStreet ? `Analysis Street: ${analysisStreet.display_name}` : undefined)}
+        visualResults={urbanVisualResults}
       />
 
       <section className="selected-map-context simplified-map-context">
@@ -1282,7 +1444,6 @@ function PropertyModule({
   batchState,
   observations,
   observationState,
-  areaRunId,
   areaObservationState,
   streetRangeFiltered,
   streetRangeBusy,
@@ -1290,7 +1451,10 @@ function PropertyModule({
   selectedAirConditionerIndex,
   selectedPanoramaKey,
   selectedCharacteristic,
+  selectedFloorFilter,
+  scopeLabel,
   onCharacteristicChange,
+  onFloorFilterChange,
   onAreaRunChange,
   onClearPanoramaSelection,
   onRetryBatch,
@@ -1301,7 +1465,6 @@ function PropertyModule({
   batchState: AssetBatchLoadState
   observations: SavedBuildingObservation[]
   observationState: IntelligenceWorkspaceProps['buildingObservationState']
-  areaRunId: number | null
   areaObservationState: IntelligenceWorkspaceProps['buildingAreaObservationState']
   streetRangeFiltered: boolean
   streetRangeBusy: boolean
@@ -1309,23 +1472,32 @@ function PropertyModule({
   selectedAirConditionerIndex: number | null
   selectedPanoramaKey: string | null
   selectedCharacteristic: string
+  selectedFloorFilter: BuildingFloorFilter | null
+  scopeLabel?: string
   onCharacteristicChange: IntelligenceWorkspaceProps['onBuildingCharacteristicChange']
+  onFloorFilterChange: IntelligenceWorkspaceProps['onBuildingFloorFilterChange']
   onAreaRunChange: IntelligenceWorkspaceProps['onBuildingAreaRunChange']
   onClearPanoramaSelection: IntelligenceWorkspaceProps['onClearBuildingPanoramaSelection']
   onRetryBatch: () => void
   onSelectObservation: IntelligenceWorkspaceProps['onBuildingObservationSelect']
 }) {
+  const [dashboardTab, setDashboardTab] = useState<IntelligenceDashboardTab>('overview')
   const [observationPageState, setObservationPageState] = useState<{
     panoramaKey: string | null
     page: number
   }>({ panoramaKey: null, page: 0 })
-  const [showOnlyDetectedCategories, setShowOnlyDetectedCategories] = useState(false)
   const observationsPerPage = 50
   const activePanoramaKey = streetRangeFiltered ? null : selectedPanoramaKey
   const streetRangeRecalculating = streetRangeFiltered && streetRangeBusy
 
   const selectCharacteristic = (id: string) => {
     onCharacteristicChange(selectedCharacteristic === id ? '' : id)
+    setObservationPageState({ panoramaKey: activePanoramaKey, page: 0 })
+  }
+
+  const selectFloor = (id: string) => {
+    const floor: BuildingFloorFilter = id === '5+' ? '5+' : Number(id) as BuildingFloorFilter
+    onFloorFilterChange(selectedFloorFilter === floor ? null : floor)
     setObservationPageState({ panoramaKey: activePanoramaKey, page: 0 })
   }
 
@@ -1350,14 +1522,11 @@ function PropertyModule({
           matchesBuildingCharacteristic(observation, category.id)
         )).length,
   }))
-  const categoriesWithObservations = propertyCounts.filter(({ count }) => count > 0).length
-  const visiblePropertyCounts = showOnlyDetectedCategories
-    ? propertyCounts.filter(({ count }) => count > 0)
-    : propertyCounts
+  const visiblePropertyCounts = propertyCounts.filter(({ id }) => id !== 'floors')
+  const categoriesWithObservations = visiblePropertyCounts.filter(({ count }) => count > 0).length
   const selectedCategory = characteristicCategories.find(
     (category) => category.id === selectedCharacteristic,
   )
-  const largestPropertyCount = Math.max(1, ...propertyCounts.map(({ count }) => count))
   const airConditionerRows = selectedCharacteristic === 'air-conditioner'
     ? filteredObservations.flatMap((observation) => (
         buildingAirConditionerDetections(observation).map((detection) => ({
@@ -1385,6 +1554,46 @@ function PropertyModule({
   const batchProgress = batch?.total_viewpoints
     ? Math.round((batch.processed_viewpoints / batch.total_viewpoints) * 100)
     : 0
+  const streetCount = new Set(observations.map((observation) => observation.street_id).filter(Boolean)).size
+  const averageConfidence = observations.length
+    ? Math.round(observations.reduce((sum, observation) => sum + observation.confidence, 0) / observations.length * 100)
+    : null
+  const reviewObservations = observations.filter((observation) => (
+    observation.confidence < 0.6
+    || !['auto_verified', 'human_verified'].includes(observation.review_status)
+  ))
+  const selectedObservation = selectedObservationId == null
+    ? null
+    : observations.find((observation) => observation.observation_id === selectedObservationId) ?? null
+  const useSegments = [
+    { id: 'building-usage', label: 'Residential', value: observations.filter((item) => buildingUseForDisplay(item) === 'residential').length, color: '#2563eb' },
+    { id: 'commercial', label: 'Commercial', value: observations.filter((item) => buildingUseForDisplay(item) === 'commercial').length, color: '#dc2626' },
+    { id: 'mixed-use', label: 'Mixed use', value: observations.filter((item) => buildingUseForDisplay(item) === 'mixed_use').length, color: '#eab308' },
+    { id: 'unclassified', label: 'Unclassified', value: observations.filter((item) => !['residential', 'commercial', 'mixed_use'].includes(buildingUseForDisplay(item))).length, color: '#64748b' },
+  ]
+  const floorRows = [1, 2, 3, 4].map((floor) => ({
+    id: String(floor),
+    label: `${floor} floor${floor === 1 ? '' : 's'}`,
+    value: observations.filter((item) => item.visible_floors === floor).length,
+    color: buildingFloorMarkerColor(floor) ?? '#94a3b8',
+  })).concat({
+    id: '5+',
+    label: '5+ floors',
+    value: observations.filter((item) => (item.visible_floors ?? 0) >= 5).length,
+    color: buildingFloorMarkerColor(5) ?? '#94a3b8',
+  })
+  const confidenceRows = [
+    { id: 'high', label: 'High (80%+)', value: observations.filter((item) => item.confidence >= 0.8).length, color: '#059669' },
+    { id: 'medium', label: 'Medium (60–79%)', value: observations.filter((item) => item.confidence >= 0.6 && item.confidence < 0.8).length, color: '#d97706' },
+    { id: 'low', label: 'Low (<60%)', value: observations.filter((item) => item.confidence < 0.6).length, color: '#dc2626' },
+  ]
+  const dashboardStatus = observationState === 'loading' || areaObservationState === 'loading'
+    ? 'loading'
+    : observationState === 'error' || areaObservationState === 'error'
+      ? 'error'
+      : observations.length === 0
+        ? 'empty'
+        : 'ready'
 
   const selectObservation = (
     observation: SavedBuildingObservation,
@@ -1414,117 +1623,102 @@ function PropertyModule({
         </div>
         {selectedCharacteristic === 'government-building' && (
           <p className="public-service-reference-note">
-            The map is showing OpenStreetMap reference locations for government offices, public transport, emergency services, post offices, healthcare, education, libraries, and community services inside the official field area. Verify these independent records with the responsible authority before operational use.
+            The map is showing only OpenStreetMap bus stops and stations, post offices, hospitals, fire stations, and police stations within the Coimbatore city extent. Touch a marker for its available details and source record. Community-mapped coverage may be incomplete; verify with the responsible authority before operational use.
           </p>
         )}
-        <section className="building-review-dashboard" aria-label="Building review dashboard">
-        <div className="building-review-panel">
-        <div className="building-review-heading">
-          <div>
-            <h2>Building property analysis</h2>
-            <p>Likely duplicate sightings are hidden heuristically. Distinct buildings may be hidden, and remaining duplicates are possible.</p>
-          </div>
-          {selectedCharacteristic && (
-            <button onClick={() => selectCharacteristic(selectedCharacteristic)} type="button">
-              Clear filter
-            </button>
-          )}
-        </div>
-        <div className="building-property-summary" aria-label="Building observation summary">
-          <div>
-            <strong>{observations.length.toLocaleString()}</strong>
-            <span>Displayed building sightings</span>
-          </div>
-          <div>
-            <strong>{categoriesWithObservations} <small>of {propertyCounts.length}</small></strong>
-            <span>Categories with observations</span>
-          </div>
-        </div>
-        <BuildingAreaBatch onRunChange={onAreaRunChange} />
-        {batchError && <p className="building-analysis-error" role="alert">{batchError}</p>}
-        {batch && (
-          <div className="building-batch-summary" aria-live="polite">
-            <div><span>Batch status</span><strong>{batch.status.replaceAll('_', ' ')}</strong></div>
-            <div><span>Viewpoints processed</span><strong>{batch.processed_viewpoints} / {batch.total_viewpoints}</strong></div>
-            <div><span>Building observations</span><strong>{batch.building_observation_count.toLocaleString()}</strong></div>
-            <div className="building-batch-progress">
-              <i style={{ width: `${batchProgress}%` }} />
+        <DashboardFrame
+          eyebrow="Building intelligence · saved observation register"
+          filters={[
+            ...(selectedCategory ? [selectedCategory.label] : []),
+            ...(selectedFloorFilter ? [selectedFloorFilter === '5+'
+              ? '5+ floors'
+              : `${selectedFloorFilter} floor${selectedFloorFilter === 1 ? '' : 's'}`] : []),
+            ...(activePanoramaKey ? ['Selected panorama'] : []),
+            ...(streetRangeFiltered ? ['Edited A–B route'] : []),
+          ]}
+          onReset={selectedCharacteristic ? () => selectCharacteristic(selectedCharacteristic) : undefined}
+          scope={scopeLabel ?? 'Official study area'}
+          status={dashboardStatus}
+          title={selectedCategory ? `${selectedCategory.label} Intelligence` : 'Building Intelligence Overview'}
+        >
+          <DashboardTabs
+            active={dashboardTab}
+            counts={{ records: displayedResultCount, evidence: selectedObservation ? 1 : 0, review: reviewObservations.length }}
+            onChange={setDashboardTab}
+          />
+
+          {dashboardTab === 'overview' && <>
+            {dashboardStatus === 'loading' && <DashboardState kind="loading" title="Loading building intelligence" text="Saved observations and study-area results are being assembled." />}
+            {dashboardStatus === 'error' && <DashboardState kind="error" title="Building intelligence is unavailable" text="The saved observation register could not be loaded. Existing map data has not been changed." />}
+            {dashboardStatus === 'empty' && <DashboardState kind="empty" title="No saved building sightings" text="Run analysis for the selected scope to populate the dashboard with measured observations." />}
+
+            <div className="pro-kpi-grid" aria-label="Building intelligence summary">
+              <MetricCard context="Saved camera sightings" icon="buildings" label="Buildings observed" tone="emerald" value={observations.length.toLocaleString()} />
+              <MetricCard context={streetCount ? 'Streets represented in saved records' : 'Street identifiers not available'} icon="streets" label="Streets covered" tone="blue" value={streetCount || 'Not available'} />
+              <MetricCard context={averageConfidence == null ? 'No observations' : 'Mean model confidence'} icon="confidence" label="Average confidence" progress={averageConfidence} tone="violet" value={averageConfidence == null ? 'Not available' : `${averageConfidence}%`} />
+              <MetricCard context="Low-confidence or unverified sightings" icon="review" label="Needs review" onClick={() => setDashboardTab('review')} tone="amber" value={reviewObservations.length.toLocaleString()} />
             </div>
-            {batch.status === 'pending' && (
-              <div className="building-worker-command">
-                <span>Run this from the backend folder to execute the queued, billable analysis:</span>
-                <code>
-                  python run_asset_worker.py --run-id {batch.run_id} --intelligence-type building --max-jobs {batch.total_viewpoints} --execute
-                </code>
+
+            <div className="pro-dashboard__chart-grid">
+              <DonutChart
+                onSelect={(id) => id !== 'unclassified' && selectCharacteristic(id)}
+                segments={useSegments}
+                selected={selectedCharacteristic}
+                subtitle="Saved sightings, not verified unique buildings"
+                title="Building use distribution"
+              />
+              <BarChart
+                onSelect={selectFloor}
+                rows={floorRows}
+                selected={selectedFloorFilter === null ? null : String(selectedFloorFilter)}
+                subtitle="Select a floor count to show its matched polygons"
+                title="Floor distribution"
+              />
+              <BarChart rows={confidenceRows} subtitle="Model confidence bands" title="Confidence distribution" />
+              <BarChart
+                onSelect={selectCharacteristic}
+                rows={visiblePropertyCounts.slice(0, 7).map((property, index) => ({ id: property.id, label: property.label, value: property.count, color: ['#0d9488', '#2563eb', '#7c3aed', '#ea580c', '#0891b2', '#dc2626', '#64748b'][index] }))}
+                selected={selectedCharacteristic}
+                subtitle={`${categoriesWithObservations} of ${visiblePropertyCounts.length} categories contain observations`}
+                title="Visible property features"
+              />
+            </div>
+
+            <BuildingAreaBatch onRunChange={onAreaRunChange} />
+            {batchError && <p className="building-analysis-error" role="alert">{batchError}</p>}
+            {batch && (
+              <div className="building-batch-summary" aria-live="polite">
+                <div><span>Batch status</span><strong>{batch.status.replaceAll('_', ' ')}</strong></div>
+                <div><span>Viewpoints processed</span><strong>{batch.processed_viewpoints} / {batch.total_viewpoints}</strong></div>
+                <div><span>Building observations</span><strong>{batch.building_observation_count.toLocaleString()}</strong></div>
+                <div className="building-batch-progress"><i style={{ width: `${batchProgress}%` }} /></div>
+                {batch.status === 'pending' && <div className="building-worker-command"><span>Run the queued, billable analysis from the backend folder:</span><code>python run_asset_worker.py --run-id {batch.run_id} --intelligence-type building --max-jobs {batch.total_viewpoints} --execute</code></div>}
+                {batch.failed_viewpoints > 0 && batchState !== 'starting' && <button className="building-batch-retry" onClick={onRetryBatch} type="button">Retry failed viewpoints</button>}
               </div>
             )}
-            {batch.failed_viewpoints > 0 && batchState !== 'starting' && (
-              <button className="building-batch-retry" onClick={onRetryBatch} type="button">
-                Retry failed viewpoints
-              </button>
-            )}
-            <small>Stored counts are raw camera detections; the result list groups likely duplicate facade boxes from the same panorama.</small>
-          </div>
-        )}
-        <section className="building-review-groups" aria-label="Building results by property">
-          <header>
-            <div>
-              <h3>Building use &amp; visible features</h3>
-              <p>
-                {selectedCategory
-                  ? `${selectedCategory.label} selected · ${(
-                    selectedCharacteristic === 'air-conditioner'
-                      ? propertyCounts.find((item) => item.id === 'air-conditioner')?.count ?? 0
-                      : characteristicObservations.length
-                  ).toLocaleString()} ${selectedCharacteristic === 'air-conditioner' ? 'detected units' : 'matching sightings'}`
-                  : 'Select a category to filter sightings and highlight matching map results.'}
-              </p>
-            </div>
-            <button
-              aria-pressed={showOnlyDetectedCategories}
-              onClick={() => setShowOnlyDetectedCategories((current) => !current)}
-              type="button"
-            >
-              {showOnlyDetectedCategories ? 'Show all categories' : 'Show detected only'}
-            </button>
-          </header>
-          {observationState === 'ready'
-            && (areaRunId == null || areaObservationState === 'ready')
-            && observations.length === 0 && (
-            <p className="building-property-chart-empty" role="status">
-              {batch && ['pending', 'running'].includes(batch.status)
-                ? 'Do Analysis is running. Property counts will appear as sightings are saved.'
-                : batch && batch.failed_viewpoints > 0
-                  ? `No property sightings were saved. ${batch.failed_viewpoints.toLocaleString()} viewpoints failed; retry them to populate this chart.`
-                  : 'No property sightings yet. Start Do Analysis for the selected scope to populate this chart.'}
-            </p>
+            <AIPerformancePanel
+              failed={batch ? batch.failed_viewpoints + batch.skipped_viewpoints : null}
+              modelLabel="Saved building model output"
+              processed={batch?.processed_viewpoints ?? null}
+              total={batch?.total_viewpoints ?? null}
+            />
+          </>}
+
+          {dashboardTab === 'evidence' && (
+            selectedObservation
+              ? <section className="pro-evidence-card"><header><BuildingUseBadge buildingUse={buildingUseForDisplay(selectedObservation)} /><div><small>{buildingSightingIdentifier(selectedObservation.observation_id)}</small><strong>{buildingUseLabel(buildingUseForDisplay(selectedObservation))}</strong></div><b>{Math.round(selectedObservation.confidence * 100)}%</b></header><dl><div><dt>Visible floors</dt><dd>{selectedObservation.visible_floors ?? 'Not available'}</dd></div><div><dt>Commercial activity</dt><dd>{selectedObservation.commercial_activity?.replaceAll('_', ' ') ?? 'Not available'}</dd></div><div><dt>Panorama</dt><dd>{selectedObservation.panorama?.panorama_id ?? 'Not available'}</dd></div><div><dt>Review status</dt><dd>{selectedObservation.review_status.replaceAll('_', ' ')}</dd></div></dl><button onClick={() => selectObservation(selectedObservation)} type="button">Open saved evidence in Street View</button></section>
+              : <DashboardState kind="empty" title="No building evidence selected" text="Open Records and touch a building sighting or map polygon to view its linked Street View evidence." />
           )}
-          <div className="building-property-chart">
-            {visiblePropertyCounts.map((property) => {
-              const { count } = property
-              return (
-                <button
-                  aria-pressed={selectedCharacteristic === property.id}
-                  className={selectedCharacteristic === property.id ? 'is-active' : ''}
-                  key={property.id}
-                  onClick={() => selectCharacteristic(property.id)}
-                  type="button"
-                  aria-label={`${property.label}: ${count} sightings`}
-                >
-                  <span><VisualIcon kind={property.id} /></span>
-                  <strong>{property.label}</strong>
-                  <i className="building-property-chart__track" aria-hidden="true">
-                    <i style={{ width: `${count / largestPropertyCount * 100}%` }} />
-                  </i>
-                  <b>{count.toLocaleString()}</b>
-                </button>
-              )
-            })}
-          </div>
-        </section>
-        </div>
-        </section>
-        <section
+
+          {dashboardTab === 'review' && (
+            <section className="pro-dashboard-review-list">
+              <header><strong>Evidence review queue</strong><span>Low confidence and non-verified sightings</span></header>
+              {reviewObservations.length === 0 && <DashboardState kind="empty" title="No review candidates in this scope" text="The current rule found no low-confidence or non-verified sightings." />}
+              {reviewObservations.slice(0, 100).map((observation) => <button key={observation.observation_id} onClick={() => { selectObservation(observation); setDashboardTab('evidence') }} type="button"><span><strong>{buildingSightingIdentifier(observation.observation_id)} · {buildingUseLabel(buildingUseForDisplay(observation))}</strong><small>{observation.review_status.replaceAll('_', ' ')}</small></span><b>{Math.round(observation.confidence * 100)}%</b></button>)}
+            </section>
+          )}
+        </DashboardFrame>
+        {dashboardTab === 'records' && <section
           className="building-observation-list"
           aria-busy={streetRangeRecalculating || observationState === 'loading' || areaObservationState === 'loading'}
         >
@@ -1659,9 +1853,7 @@ function PropertyModule({
             >
               <span className="building-observation-card__heading">
                 <span className="building-observation-card__identity">
-                  <b style={{ backgroundColor: buildingUseColor(observation.building_use) }}>
-                    {buildingUseCode(buildingUseForDisplay(observation))}
-                  </b>
+                  <BuildingUseBadge buildingUse={buildingUseForDisplay(observation)} />
                   <span>
                     <small>{buildingSightingIdentifier(observation.observation_id)}</small>
                     <strong>{buildingUseLabel(buildingUseForDisplay(observation))}</strong>
@@ -1702,7 +1894,7 @@ function PropertyModule({
           ))}
           </>
           )}
-        </section>
+        </section>}
         <p className="building-property-data-note">
           Official property records are not connected. No ownership, parcel, or matched-property
           conclusions are displayed.
@@ -1918,7 +2110,6 @@ function IntelligenceWorkspace({
   mapChatMode = false,
   onOpenMapChat,
   onCloseMapChat,
-  accessibilityFindingCount,
   onRefreshUrbanVisualResults,
   analysisAddress,
   analysisPreparation,
@@ -1932,12 +2123,12 @@ function IntelligenceWorkspace({
   buildingBatchError,
   buildingObservations,
   buildingObservationState,
-  buildingAreaRunId,
   buildingAreaObservationState,
   selectedBuildingObservationId,
   selectedBuildingAirConditionerIndex,
   selectedBuildingPanoramaKey,
   selectedBuildingCharacteristic,
+  selectedBuildingFloorFilter,
   currentLocation,
   selectedRoad,
   location,
@@ -1956,9 +2147,11 @@ function IntelligenceWorkspace({
   onRetryBuildingBatch,
   onBuildingObservationSelect,
   onBuildingCharacteristicChange,
+  onBuildingFloorFilterChange,
   onClearBuildingPanoramaSelection,
   onBuildingAreaRunChange,
   onReviewEvidence,
+  onUrbanVisualEvidenceOpen,
   onIdentityReviewed,
   onAreaInventoryScope,
   inventoryScopeLabel,
@@ -1966,7 +2159,9 @@ function IntelligenceWorkspace({
   onObservationsChange,
   onUrbanQueryResults,
   onBuildingQueryResults,
+  onBuildingUseFilterChange,
   onQueryGapResults,
+  onSpatialAnalysisChange,
   onSatelliteQueryResults,
   onPrimaryModuleChange,
   streetRangeDrawing,
@@ -2001,12 +2196,15 @@ function IntelligenceWorkspace({
   inventoryError,
   inventoryEvidenceNotice,
   inventoryObservationTotal,
+  inventoryObservations,
   inventoryState,
+  urbanVisualResults,
   onInventoryCategoryChange,
   onInventoryModelProviderChange,
   onInventoryIncludeArchivedYoloChange,
 }: IntelligenceWorkspaceProps) {
   const [primaryModule, setPrimaryModule] = useState<PrimaryModule>('urban')
+  const [requestedUrbanAnalysis, setRequestedUrbanAnalysis] = useState<UrbanAnalysisRequest | null>(null)
   const currentRangeDomain: StreetRangeDomain | null = primaryModule === 'property'
     ? 'building'
     : primaryModule === 'urban'
@@ -2057,8 +2255,16 @@ function IntelligenceWorkspace({
         onObservationsChange={onObservationsChange}
         onUrbanQueryResults={onUrbanQueryResults}
         onBuildingQueryResults={onBuildingQueryResults}
+        onBuildingUseFilterChange={onBuildingUseFilterChange}
         onQueryGapResults={onQueryGapResults}
+        onSpatialAnalysisChange={onSpatialAnalysisChange}
+        onUrbanAnalysisChange={(analysis) => {
+          setRequestedUrbanAnalysis({ analysis, requestId: Date.now() })
+          setPrimaryModule('urban')
+          onPrimaryModuleChange('urban')
+        }}
         onSatelliteQueryResults={onSatelliteQueryResults}
+        onSatelliteAnalysisChange={onSatelliteAnalysisChange}
         onReviewEvidence={onReviewEvidence}
         inventoryModelProvider={inventoryModelProvider}
         onInventoryCategoryChange={onInventoryCategoryChange}
@@ -2194,7 +2400,7 @@ function IntelligenceWorkspace({
         )}
         {primaryModule === 'urban' ? (
           <UrbanModule
-            accessibilityFindingCount={accessibilityFindingCount}
+            requestedAnalysis={requestedUrbanAnalysis}
             onRefreshUrbanVisualResults={onRefreshUrbanVisualResults}
             analysisAddress={analysisAddress}
             analysisStreet={analysisStreet}
@@ -2210,7 +2416,9 @@ function IntelligenceWorkspace({
             inventoryError={inventoryError}
             inventoryEvidenceNotice={inventoryEvidenceNotice}
             inventoryObservationTotal={inventoryObservationTotal}
+            inventoryObservations={inventoryObservations}
             inventoryState={inventoryState}
+            urbanVisualResults={urbanVisualResults}
             inventoryIncludeArchivedYolo={inventoryIncludeArchivedYolo}
             onInventoryModelProviderChange={onInventoryModelProviderChange}
             onInventoryIncludeArchivedYoloChange={onInventoryIncludeArchivedYoloChange}
@@ -2222,6 +2430,7 @@ function IntelligenceWorkspace({
             onRetryAssetBatch={onRetryAssetBatch}
             onStartAssetBatch={onStartAssetBatch}
             onReviewEvidence={onReviewEvidence}
+            onUrbanVisualEvidenceOpen={onUrbanVisualEvidenceOpen}
             onIdentityReviewed={onIdentityReviewed}
             onAreaInventoryScope={onAreaInventoryScope}
             inventoryScopeLabel={inventoryScopeLabel}
@@ -2240,7 +2449,6 @@ function IntelligenceWorkspace({
               batchState={buildingBatchState}
               observations={buildingObservations}
               observationState={buildingObservationState}
-              areaRunId={buildingAreaRunId}
               areaObservationState={buildingAreaObservationState}
               streetRangeFiltered={streetRangeResult?.domain === 'building'}
               streetRangeBusy={streetRangeBusy && streetRangeDomain === 'building'}
@@ -2248,7 +2456,10 @@ function IntelligenceWorkspace({
               selectedAirConditionerIndex={selectedBuildingAirConditionerIndex}
               selectedPanoramaKey={selectedBuildingPanoramaKey}
               selectedCharacteristic={selectedBuildingCharacteristic}
+              selectedFloorFilter={selectedBuildingFloorFilter}
+              scopeLabel={inventoryScopeLabel ?? (analysisStreet ? `Analysis Street: ${analysisStreet.display_name}` : undefined)}
               onCharacteristicChange={onBuildingCharacteristicChange}
+              onFloorFilterChange={onBuildingFloorFilterChange}
               onAreaRunChange={onBuildingAreaRunChange}
               onClearPanoramaSelection={onClearBuildingPanoramaSelection}
               onRetryBatch={onRetryBuildingBatch}

@@ -23,6 +23,7 @@ from schemas.street_batch_analysis import (
 )
 from schemas.streetview_static_preparation import StaticViewConfiguration
 from schemas.ai_observations import (
+    ReviewStatusUpdate,
     ReviewStatus,
     SupportedUrbanAssetType,
     UrbanAssetInventoryCountsResponse,
@@ -34,6 +35,7 @@ from services.ai_observation_service import (
     get_urban_asset_observation,
     list_building_observations,
     list_urban_asset_observations,
+    update_observation_review_status,
 )
 from services.observation_service import (
     get_mock_observations,
@@ -796,6 +798,36 @@ def urban_asset_observation_details(
     if observation is None:
         raise HTTPException(status_code=404, detail="Urban asset observation not found")
     return observation
+
+
+@router.patch(
+    "/urban-assets/observations/{observation_id}/review",
+    tags=["urban-asset-inventory"],
+)
+def review_urban_asset_observation(
+    payload: ReviewStatusUpdate,
+    request: Request,
+    observation_id: int = Path(ge=1),
+):
+    session = require_analysis_session(request)
+    require_csrf(request, session)
+    settings = AnalysisSessionSettings.from_environment()
+    try:
+        with MUTATION_LIMITER.acquire(session, settings):
+            result = update_observation_review_status(observation_id, payload)
+        if result is None:
+            raise HTTPException(status_code=404, detail="Urban asset observation not found")
+        audit_analysis_event(
+            "urban_asset_observation_reviewed",
+            session,
+            observation_id=observation_id,
+            review_status=payload.review_status,
+        )
+        return result
+    except HTTPException:
+        raise
+    except (psycopg.Error, OSError) as error:
+        raise HTTPException(status_code=503, detail="Observation review could not be saved") from error
 
 
 @router.post("/queries/parse")

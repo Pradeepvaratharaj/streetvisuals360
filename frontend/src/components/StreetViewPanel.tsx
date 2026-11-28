@@ -4,6 +4,7 @@ import type {
   ClickedStreetViewResult,
   RoadFeature,
   UrbanAssetInventoryItem,
+  UrbanVisualMaintenanceStatus,
 } from '../services/api'
 import StreetViewDetectionOverlay from './StreetViewDetectionOverlay'
 import {
@@ -20,6 +21,10 @@ import {
   buildingUseCode,
   buildingUseLabel,
 } from '../utils/buildingSightings'
+import type {
+  UrbanVisualEntry,
+  UrbanVisualMaintenanceUpdate,
+} from '../utils/urbanVisualAnalysis'
 
 type ViewerState = 'idle' | 'loading' | 'available' | 'unavailable' | 'error'
 
@@ -55,6 +60,8 @@ type StreetViewPanelProps = {
   initialPitch?: number | null
   detection?: UrbanAssetInventoryItem | null
   visualDetection?: DetectionView | null
+  visualEvidence?: UrbanVisualEntry | null
+  onVisualMaintenanceUpdate?: UrbanVisualMaintenanceUpdate
   buildingObservations?: BuildingObservation[]
   selectedBuildingObservationId?: number | null
   selectedBuildingAirConditionerIndex?: number | null
@@ -66,6 +73,69 @@ type StreetViewPanelProps = {
   onPanoramaLoadFailure?: (panoramaId: string) => void
 }
 
+function UrbanVisualEvidenceHeader({
+  entry,
+  onMaintenanceUpdate,
+}: {
+  entry: UrbanVisualEntry
+  onMaintenanceUpdate?: UrbanVisualMaintenanceUpdate
+}) {
+  const [maintenanceStatus, setMaintenanceStatus] = useState<UrbanVisualMaintenanceStatus>(
+    entry.finding?.maintenance_status ?? 'open',
+  )
+  const [maintenanceNotes, setMaintenanceNotes] = useState(entry.finding?.maintenance_notes ?? '')
+  const [maintenanceSaving, setMaintenanceSaving] = useState(false)
+  const [maintenanceMessage, setMaintenanceMessage] = useState('')
+
+  const saveMaintenance = async () => {
+    if (!onMaintenanceUpdate || maintenanceSaving) return
+    setMaintenanceSaving(true)
+    setMaintenanceMessage('')
+    try {
+      await onMaintenanceUpdate(entry, maintenanceStatus, maintenanceNotes)
+      setMaintenanceMessage('Maintenance update saved.')
+    } catch (error) {
+      setMaintenanceMessage(error instanceof Error ? error.message : 'Maintenance update could not be saved.')
+    } finally {
+      setMaintenanceSaving(false)
+    }
+  }
+
+  return (
+    <section className="streetview-visual-evidence" aria-label="Selected urban analysis evidence">
+      <header>
+        <div>
+          <small>Urban analysis evidence</small>
+          <strong>{entry.finding ? entry.finding.feature.replaceAll('_', ' ') : 'Road surface'}</strong>
+        </div>
+        <span>{entry.finding
+          ? entry.finding.status.replaceAll('_', ' ')
+          : entry.view.road.status.replaceAll('_', ' ')}</span>
+      </header>
+      <p>{entry.finding?.description || entry.view.road.evidence || 'No additional evidence description is available.'}</p>
+      <div className="streetview-visual-evidence__facts">
+        <span>Panorama <b>{entry.view.panorama_id}</b></span>
+        <span>Heading <b>{Math.round(entry.view.heading)}°</b></span>
+        {entry.finding && <span>Confidence <b>{Math.round(entry.finding.confidence * 100)}%</b></span>}
+      </div>
+      {entry.finding?.recommendation && <p><b>Suggested follow-up:</b> {entry.finding.recommendation}</p>}
+      <small>Camera location and visible model evidence only. This is not a surveyed defect extent or confirmed absence.</small>
+      {entry.finding?.category === 'infrastructure_condition' && onMaintenanceUpdate && (
+        <div className="streetview-visual-evidence__maintenance">
+          <select aria-label="Maintenance status" onChange={(event) => setMaintenanceStatus(event.currentTarget.value as UrbanVisualMaintenanceStatus)} value={maintenanceStatus}>
+            <option value="open">Open</option>
+            <option value="in_progress">In progress</option>
+            <option value="rectified">Rectified</option>
+          </select>
+          <input aria-label="Maintenance notes" maxLength={1000} onChange={(event) => setMaintenanceNotes(event.currentTarget.value)} placeholder="Maintenance notes" value={maintenanceNotes} />
+          <button disabled={maintenanceSaving} onClick={() => void saveMaintenance()} type="button">Save</button>
+          {maintenanceMessage && <span role="status">{maintenanceMessage}</span>}
+        </div>
+      )}
+    </section>
+  )
+}
+
 function StreetViewPanel({
   road,
   location,
@@ -75,6 +145,8 @@ function StreetViewPanel({
   initialPitch,
   detection,
   visualDetection,
+  visualEvidence,
+  onVisualMaintenanceUpdate,
   buildingObservations = [],
   selectedBuildingObservationId,
   selectedBuildingAirConditionerIndex,
@@ -119,6 +191,7 @@ function StreetViewPanel({
       }] : []
     })
   ))
+
 
   useEffect(() => {
     if (!location || !panoramaContainer.current) {
@@ -352,6 +425,13 @@ function StreetViewPanel({
           )}
         </div>
       </div>
+      {visualEvidence && (
+        <UrbanVisualEvidenceHeader
+          entry={visualEvidence}
+          key={`${visualEvidence.view.panorama_id}:${visualEvidence.finding?.observation_id ?? 'road'}`}
+          onMaintenanceUpdate={onVisualMaintenanceUpdate}
+        />
+      )}
       {(overlayDetail || visualDetection || selectedAirConditionerView) && (
         <div className="streetview-detection-toolbar">
           <span>{visualDetection ? `${visualDetection.label} · camera sighting` : detection
