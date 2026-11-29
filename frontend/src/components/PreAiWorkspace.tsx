@@ -234,6 +234,29 @@ function PreAiWorkspace({
               ? ui.domain
               : null,
           )
+          // Assistant navigation replaces the previous domain's map result.
+          // Without these explicit resets, a valid asset response can leave an
+          // earlier building polygon layer visible (and vice versa).
+          if (ui.domain === 'urban_intelligence') {
+            onBuildingQueryResults(null)
+            onBuildingUseFilterChange(null)
+            onSpatialAnalysisChange(null)
+            onSatelliteQueryResults([])
+            onSatelliteAnalysisChange('')
+          } else if (ui.domain === 'building_property') {
+            onUrbanQueryResults(null)
+            onInventoryCategoryChange(null)
+            onQueryGapResults(null)
+            onSatelliteQueryResults([])
+            onSatelliteAnalysisChange('')
+          } else if (ui.domain === 'satellite_intelligence') {
+            onUrbanQueryResults(null)
+            onInventoryCategoryChange(null)
+            onBuildingQueryResults(null)
+            onBuildingUseFilterChange(null)
+            onSpatialAnalysisChange(null)
+            onQueryGapResults(null)
+          }
         }
         if (ui.street) onResolvedStreetChange(ui.street)
         if (ui.asset_type !== undefined) {
@@ -245,10 +268,10 @@ function PreAiWorkspace({
           onUrbanAnalysisChange(ui.urban_analysis)
           onInventoryCategoryChange(ui.urban_analysis === 'trees' ? 'tree' : null)
         }
-        if (ui.urban_observations !== undefined && ui.urban_observations !== null) {
+        if (ui.urban_observations !== undefined) {
           onUrbanQueryResults(ui.urban_observations)
         }
-        if (ui.building_observations !== undefined && ui.building_observations !== null) {
+        if (ui.building_observations !== undefined) {
           onBuildingQueryResults(ui.building_observations)
         }
         if (ui.building_use !== undefined) {

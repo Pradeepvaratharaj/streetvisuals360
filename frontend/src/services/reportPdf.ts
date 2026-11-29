@@ -1,13 +1,17 @@
 import logoUrl from '../assets/street-visuals-360-logo.png'
 import type {
   BuildingObservation,
-  RoadReportData,
   SolarPotentialScan,
   UrbanAssetInventoryItem,
   UrbanAssetType,
 } from './api'
+import {
+  buildingAirConditionerDetections,
+  buildingUseForDisplay,
+  matchesBuildingCharacteristic,
+} from '../utils/buildingSightings'
 
-export type ReportSection = 'urban' | 'building' | 'satellite' | 'street'
+export type ReportSection = 'urban' | 'building' | 'satellite'
 
 export type ReportSnapshot = {
   studyAreaName: string
@@ -16,8 +20,6 @@ export type ReportSnapshot = {
   currentCoordinates: { latitude: number; longitude: number } | null
   urbanAssetObservations: UrbanAssetInventoryItem[]
   buildingObservations: BuildingObservation[]
-  streetRoadIds: number[]
-  roadReportData: RoadReportData
   solarScan: SolarPotentialScan | null
 }
 
@@ -35,7 +37,6 @@ const SECTION_TITLES: Record<ReportSection, string> = {
   urban: 'Urban Asset Intelligence',
   building: 'Building and Property Intelligence',
   satellite: 'Satellite Intelligence',
-  street: 'Street-wise Analysis',
 }
 
 const URBAN_ASSET_TYPES: Array<{ type: UrbanAssetType; label: string }> = [
@@ -69,29 +70,87 @@ function loadImageDataUrl(source: string): Promise<string> {
   })
 }
 
-function buildingMetrics(observations: BuildingObservation[]): Array<[string, number]> {
-  const uses = new Map<string, number>()
-  observations.forEach((observation) => {
-    const use = observation.building_use || 'unknown'
-    uses.set(use, (uses.get(use) ?? 0) + 1)
-  })
+function buildingKpis(observations: BuildingObservation[]): Array<[string, number | string]> {
+  const streetCount = new Set(observations.map((item) => item.street_id).filter(Boolean)).size
+  const averageConfidence = observations.length
+    ? Math.round(observations.reduce((sum, item) => sum + item.confidence, 0) / observations.length * 100)
+    : null
+  const needsReview = observations.filter((item) => (
+    item.confidence < 0.6
+    || !['auto_verified', 'human_verified'].includes(item.review_status)
+  )).length
   return [
-    ['Building Sightings', observations.length],
-    ['AC Condensing Unit Sightings', observations.reduce((total, observation) => {
-      const detections = observation.attributes.air_conditioners
-      return total + (Array.isArray(detections) ? detections.length : 0)
-    }, 0)],
-    ...[...uses.entries()]
-      .sort(([first], [second]) => first.localeCompare(second))
-      .map(([use, count]) => [
-        use.replaceAll('_', ' ').replace(/\b\w/g, (letter) => letter.toUpperCase()),
-        count,
-      ] as [string, number]),
-    ['Review Needed', observations.filter((item) => item.review_status === 'needs_review').length],
+    ['Buildings observed', observations.length],
+    ['Streets covered', streetCount || 'Not available'],
+    ['Average confidence', averageConfidence == null ? 'Not available' : `${averageConfidence}%`],
+    ['Needs review', needsReview],
   ]
 }
 
-function urbanMetrics(snapshot: ReportSnapshot): Array<[string, number]> {
+function buildingUseMetrics(observations: BuildingObservation[]): Array<[string, number]> {
+  const counts = new Map<string, number>()
+  observations.forEach((observation) => {
+    const use = buildingUseForDisplay(observation) || 'unknown'
+    counts.set(use, (counts.get(use) ?? 0) + 1)
+  })
+  const orderedUses = [
+    ['residential', 'Residential'],
+    ['commercial', 'Commercial'],
+    ['mixed_use', 'Mixed use'],
+    ['educational', 'Educational'],
+    ['government', 'Public services'],
+    ['religious', 'Religious'],
+    ['industrial', 'Industrial'],
+  ] as const
+  const known = new Set(orderedUses.map(([use]) => use))
+  const unclassified = [...counts.entries()]
+    .filter(([use]) => !known.has(use as typeof orderedUses[number][0]))
+    .reduce((total, [, count]) => total + count, 0)
+  return [
+    ...orderedUses.map(([use, label]) => [label, counts.get(use) ?? 0] as [string, number]),
+    ['Unclassified', unclassified],
+  ]
+}
+
+function buildingFloorMetrics(observations: BuildingObservation[]): Array<[string, number]> {
+  return [1, 2, 3, 4].map((floor) => [
+    `${floor} floor${floor === 1 ? '' : 's'}`,
+    observations.filter((item) => item.visible_floors === floor).length,
+  ] as [string, number]).concat([[
+    '5+ floors',
+    observations.filter((item) => (item.visible_floors ?? 0) >= 5).length,
+  ]])
+}
+
+function confidenceMetrics<T extends { confidence: number }>(items: T[]): Array<[string, number]> {
+  return [
+    ['High (80%+)', items.filter((item) => item.confidence >= 0.8).length],
+    ['Medium (60-79%)', items.filter((item) => item.confidence >= 0.6 && item.confidence < 0.8).length],
+    ['Low (<60%)', items.filter((item) => item.confidence < 0.6).length],
+  ]
+}
+
+function buildingPropertyMetrics(observations: BuildingObservation[]): Array<[string, number]> {
+  const categories = [
+    ['Residential', 'building-usage'],
+    ['Commercial', 'commercial'],
+    ['Residential + Commercial', 'mixed-use'],
+    ['AC Condensing Unit', 'air-conditioner'],
+    ['Educational', 'education'],
+    ['Public Services', 'government-building'],
+    ['Religious', 'religious-place'],
+    ['Industrial', 'industry'],
+    ['Visible Signage / OCR', 'ocr'],
+  ] as const
+  return categories.map(([label, characteristic]) => [
+    label,
+    characteristic === 'air-conditioner'
+      ? observations.reduce((total, item) => total + buildingAirConditionerDetections(item).length, 0)
+      : observations.filter((item) => matchesBuildingCharacteristic(item, characteristic)).length,
+  ])
+}
+
+function urbanAssetMetrics(snapshot: ReportSnapshot): Array<[string, number]> {
   const counts = new Map<UrbanAssetType, number>(
     URBAN_ASSET_TYPES.map(({ type }) => [type, 0]),
   )
@@ -99,115 +158,25 @@ function urbanMetrics(snapshot: ReportSnapshot): Array<[string, number]> {
     counts.set(observation.asset_type, (counts.get(observation.asset_type) ?? 0) + 1)
   })
   return [
-    ['Detected Assets', snapshot.urbanAssetObservations.length],
     ...URBAN_ASSET_TYPES.map(({ type, label }) => [label, counts.get(type) ?? 0] as [string, number]),
   ]
 }
 
-type StreetSummary = {
-  street: string
-  urbanAssets: number
-  counts: number[]
-  buildings: number
-  commercialBuildings: number
-  solarPotentialBuildings: number | null
-}
-
-function normalizeStreetName(value: string): string {
-  return value
-    .toLocaleLowerCase()
-    .replace(/\bcrs\b/g, 'cross')
-    .replace(/\bst\.?$/g, 'street')
-    .replace(/\brd\.?$/g, 'road')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-function streetSummaries(snapshot: ReportSnapshot): StreetSummary[] {
-  const roads = new Map<number, {
-    counts: Map<UrbanAssetType, number>
-    buildings: number
-    commercialBuildings: number
-  }>()
-  const ensureRoad = (roadId: number) => {
-    let summary = roads.get(roadId)
-    if (!summary) {
-      summary = {
-        counts: new Map(URBAN_ASSET_TYPES.map(({ type }) => [type, 0])),
-        buildings: 0,
-        commercialBuildings: 0,
-      }
-      roads.set(roadId, summary)
-    }
-    return summary
-  }
-
-  snapshot.streetRoadIds.forEach(ensureRoad)
-  snapshot.urbanAssetObservations.forEach((observation) => {
-    if (observation.road_id == null) return
-    const summary = ensureRoad(observation.road_id)
-    summary.counts.set(
-      observation.asset_type,
-      (summary.counts.get(observation.asset_type) ?? 0) + 1,
-    )
-  })
-  snapshot.buildingObservations.forEach((observation) => {
-    if (observation.road_id == null) return
-    const summary = ensureRoad(observation.road_id)
-    summary.buildings += 1
-    if (observation.building_use === 'commercial' || observation.building_use === 'mixed_use') {
-      summary.commercialBuildings += 1
-    }
-  })
-  const roadLabels = new Map(
-    snapshot.roadReportData.labels.map((label) => [label.road_id, label]),
-  )
-  const solarCounts = new Map(
-    snapshot.roadReportData.solar_counts.map((count) => [
-      count.road_id,
-      count.solar_potential_buildings,
-    ]),
-  )
-  const streets = new Map<string, StreetSummary>()
-  roads.forEach((summary, roadId) => {
-    const label = roadLabels.get(roadId)
-    const streetName = label?.street_name?.trim() || ''
-    const locality = label?.locality?.trim() || ''
-    const displayName = streetName
-      ? locality ? `${streetName}-${locality}` : streetName
-      : `Road ${roadId} (street name unavailable)`
-    const key = streetName
-      ? `${normalizeStreetName(streetName)}|${normalizeStreetName(locality)}`
-      : `road:${roadId}`
-    const row: StreetSummary = {
-      street: displayName,
-      urbanAssets: URBAN_ASSET_TYPES.reduce(
-        (total, { type }) => total + (summary.counts.get(type) ?? 0),
-        0,
-      ),
-      counts: URBAN_ASSET_TYPES.map(({ type }) => summary.counts.get(type) ?? 0),
-      buildings: summary.buildings,
-      commercialBuildings: summary.commercialBuildings,
-      solarPotentialBuildings: snapshot.solarScan?.status === 'completed'
-        ? solarCounts.get(roadId) ?? 0
-        : null,
-    }
-    const current = streets.get(key)
-    if (!current) {
-      streets.set(key, row)
-      return
-    }
-    if (row.street.length > current.street.length) current.street = row.street
-    current.urbanAssets += row.urbanAssets
-    current.counts = current.counts.map((count, index) => count + row.counts[index])
-    current.buildings += row.buildings
-    current.commercialBuildings += row.commercialBuildings
-    if (current.solarPotentialBuildings != null && row.solarPotentialBuildings != null) {
-      current.solarPotentialBuildings += row.solarPotentialBuildings
-    }
-  })
-  return [...streets.values()]
-    .sort((first, second) => first.street.localeCompare(second.street))
+function urbanKpis(observations: UrbanAssetInventoryItem[]): Array<[string, number | string]> {
+  const streets = new Set(observations.map((item) => item.street_name?.trim()).filter(Boolean)).size
+  const averageConfidence = observations.length
+    ? Math.round(observations.reduce((sum, item) => sum + item.confidence, 0) / observations.length * 100)
+    : null
+  return [
+    ['Saved observations', observations.length],
+    ['Streets represented', streets || 'Not available'],
+    ['Average confidence', averageConfidence == null ? 'Not available' : `${averageConfidence}%`],
+    ['Needs review', observations.filter((item) => (
+      item.confidence < 0.6 || !['auto_verified', 'human_verified'].includes(item.review_status)
+    )).length],
+    ['Human verified', observations.filter((item) => item.review_status === 'human_verified').length],
+    ['Evidence available', observations.filter((item) => item.panorama?.panorama_id).length],
+  ]
 }
 
 export async function downloadStreetVisualsReport(
@@ -251,24 +220,38 @@ export async function downloadStreetVisualsReport(
     const gap = 4
     const cardWidth = (contentWidth - gap * (columns - 1)) / columns
     const cardHeight = 22
-    metrics.forEach(([label, value], index) => {
-      if (index > 0 && index % columns === 0) y += cardHeight + gap
+    for (let index = 0; index < metrics.length; index += columns) {
       ensureSpace(cardHeight)
-      const column = index % columns
-      const x = margin + column * (cardWidth + gap)
-      pdf.setFillColor(...COLORS.mint)
-      pdf.setDrawColor(...COLORS.line)
-      pdf.roundedRect(x, y, cardWidth, cardHeight, 2.5, 2.5, 'FD')
-      pdf.setTextColor(...COLORS.muted)
-      pdf.setFont('helvetica', 'normal')
-      pdf.setFontSize(7.5)
-      pdf.text(label, x + 4, y + 7)
-      pdf.setTextColor(...COLORS.navy)
-      pdf.setFont('helvetica', 'bold')
-      pdf.setFontSize(15)
-      pdf.text(String(value), x + 4, y + 17)
-    })
-    y += cardHeight + 8
+      metrics.slice(index, index + columns).forEach(([label, value], column) => {
+        const x = margin + column * (cardWidth + gap)
+        pdf.setFillColor(...COLORS.mint)
+        pdf.setDrawColor(...COLORS.line)
+        pdf.roundedRect(x, y, cardWidth, cardHeight, 2.5, 2.5, 'FD')
+        pdf.setTextColor(...COLORS.muted)
+        pdf.setFont('helvetica', 'normal')
+        pdf.setFontSize(7.5)
+        pdf.text(label, x + 4, y + 7)
+        pdf.setTextColor(...COLORS.navy)
+        pdf.setFont('helvetica', 'bold')
+        pdf.setFontSize(15)
+        pdf.text(String(value), x + 4, y + 17)
+      })
+      y += cardHeight + gap
+    }
+    y += 4
+  }
+
+  const addDashboardHeading = (title: string, subtitle: string) => {
+    ensureSpace(15)
+    pdf.setTextColor(...COLORS.navy)
+    pdf.setFont('helvetica', 'bold')
+    pdf.setFontSize(11)
+    pdf.text(title, margin, y)
+    pdf.setTextColor(...COLORS.muted)
+    pdf.setFont('helvetica', 'normal')
+    pdf.setFontSize(7.5)
+    pdf.text(subtitle, margin, y + 5)
+    y += 12
   }
 
   const addBarSummary = (title: string, metrics: Array<[string, number]>) => {
@@ -308,93 +291,6 @@ export async function downloadStreetVisualsReport(
     pdf.setFontSize(9)
     pdf.text(message, margin + 5, y + 12)
     y += 27
-  }
-
-  const addStreetWiseSummary = () => {
-    const summaries = streetSummaries(snapshot)
-    addSectionHeading(
-      SECTION_TITLES.street,
-      'Street names aggregate their covered road segments. Solar buildings match the nearest covered road within 50 m; - means no completed scan.',
-    )
-    if (summaries.length === 0) {
-      addEmptyNotice('No roads with Street View coverage are available for this report.')
-      return
-    }
-
-    const columns = [
-      { label: 'Road and locality', width: 47 },
-      { label: 'Urban', width: 12 },
-      { label: 'Signs', width: 11 },
-      { label: 'Poles', width: 11 },
-      { label: 'Lights', width: 11 },
-      { label: 'Bins', width: 10 },
-      { label: 'Boards', width: 12 },
-      { label: 'Buildings', width: 14 },
-      { label: 'Comm.', width: 14 },
-      { label: 'Solar potential', width: contentWidth - 142 },
-    ]
-    const drawTableHeader = () => {
-      pdf.setFillColor(...COLORS.navy)
-      pdf.roundedRect(margin, y, contentWidth, 8, 1.5, 1.5, 'F')
-      pdf.setFont('helvetica', 'bold')
-      pdf.setFontSize(6.5)
-      pdf.setTextColor(...COLORS.white)
-      let x = margin
-      columns.forEach((column, index) => {
-        const align = index === 0 ? 'left' : 'center'
-        pdf.text(
-          column.label,
-          align === 'left' ? x + 2 : x + column.width / 2,
-          y + 5.2,
-          { align },
-        )
-        x += column.width
-      })
-      y += 8
-    }
-
-    drawTableHeader()
-    summaries.forEach((summary, index) => {
-    const streetLines = pdf.splitTextToSize(summary.street, columns[0].width - 4)
-    const rowHeight = Math.max(8, streetLines.length * 3 + 2)
-    if (y + rowHeight > pageHeight - 18) {
-        addPage()
-        addSectionHeading(
-          `${SECTION_TITLES.street} (continued)`,
-          'Street names aggregate their covered road segments. Solar buildings match the nearest covered road within 50 m; - means no completed scan.',
-        )
-        drawTableHeader()
-      }
-      if (index % 2 === 0) pdf.setFillColor(...COLORS.mint)
-      else pdf.setFillColor(...COLORS.white)
-      pdf.roundedRect(margin, y, contentWidth, rowHeight, 1, 1, 'F')
-      pdf.setFont('helvetica', 'normal')
-      pdf.setFontSize(5.8)
-      pdf.setTextColor(...COLORS.text)
-      let x = margin
-      const cells = [
-        streetLines,
-        String(summary.urbanAssets),
-        ...summary.counts.map(String),
-        String(summary.buildings),
-        String(summary.commercialBuildings),
-        summary.solarPotentialBuildings == null
-          ? '-'
-          : String(summary.solarPotentialBuildings),
-      ]
-      cells.forEach((value, cellIndex) => {
-        const align = cellIndex === 0 ? 'left' : 'center'
-        pdf.text(
-          value,
-          align === 'left' ? x + 2 : x + columns[cellIndex].width / 2,
-          y + (cellIndex === 0 ? 3.5 : 5.2),
-          { align },
-        )
-        x += columns[cellIndex].width
-      })
-      y += rowHeight + 1
-    })
-    y += 5
   }
 
   pdf.addImage(logo, 'PNG', margin, y, 23, 23)
@@ -437,25 +333,31 @@ export async function downloadStreetVisualsReport(
 
   for (const section of sections) {
     if (section === 'urban') {
-      const metrics = urbanMetrics(snapshot)
+      const assetMetrics = urbanAssetMetrics(snapshot)
       addSectionHeading(SECTION_TITLES[section], 'Likely duplicate sightings are hidden heuristically; counts are not verified unique assets.')
-      addMetricGrid(metrics)
-      addBarSummary('Assets by type', metrics.slice(1))
+      addDashboardHeading('Dashboard overview', 'KPIs and charts use the same saved-observation scope as the Urban Intelligence dashboard.')
+      addMetricGrid(urbanKpis(snapshot.urbanAssetObservations))
+      addBarSummary('Asset distribution', assetMetrics)
+      addBarSummary('Confidence distribution', confidenceMetrics(snapshot.urbanAssetObservations))
       if (snapshot.urbanAssetObservations.length === 0) {
         addEmptyNotice('No saved urban asset observations are available for the current scope.')
       }
     }
     if (section === 'building') {
-      const metrics = buildingMetrics(snapshot.buildingObservations)
       addSectionHeading(SECTION_TITLES[section], 'Likely duplicate building sightings are hidden heuristically; counts are not verified unique buildings.')
-      addMetricGrid(metrics)
-      addBarSummary('Buildings by detected use', metrics.slice(1, -1))
-      if (metrics[0][1] === 0) {
+      addDashboardHeading('Dashboard overview', 'KPIs and charts mirror the Building Intelligence overview for the selected report scope.')
+      addMetricGrid(buildingKpis(snapshot.buildingObservations))
+      addBarSummary('Building use distribution', buildingUseMetrics(snapshot.buildingObservations))
+      addBarSummary('Floor distribution', buildingFloorMetrics(snapshot.buildingObservations))
+      addBarSummary('Confidence distribution', confidenceMetrics(snapshot.buildingObservations))
+      addBarSummary('Visible property features', buildingPropertyMetrics(snapshot.buildingObservations))
+      if (snapshot.buildingObservations.length === 0) {
         addEmptyNotice('No building or property analysis data is available in the current dashboard.')
       }
     }
     if (section === 'satellite') {
       addSectionHeading(SECTION_TITLES[section], 'Satellite-based land and infrastructure dashboard.')
+      addDashboardHeading('Dashboard overview', 'Solar Potential KPIs and distribution charts reflect the latest saved scan.')
       const scan = snapshot.solarScan
       if (scan?.status === 'completed') {
         const totalCapacity = scan.buildings.reduce(
@@ -479,6 +381,12 @@ export async function downloadStreetVisualsReport(
           ['Commercial', scan.buildings.filter((building) => building.building_type === 'commercial').length],
           ['Unknown', scan.buildings.filter((building) => building.building_type === 'unknown').length],
         ])
+        addBarSummary('Roof segment distribution', [
+          ['1 segment', scan.buildings.filter((building) => building.roof_segment_count === 1).length],
+          ['2 segments', scan.buildings.filter((building) => building.roof_segment_count === 2).length],
+          ['3 segments', scan.buildings.filter((building) => building.roof_segment_count === 3).length],
+          ['4+ segments', scan.buildings.filter((building) => building.roof_segment_count >= 4).length],
+        ])
       } else {
         addMetricGrid([
           ['Scan Status', scan?.status.replaceAll('_', ' ') ?? 'Not started'],
@@ -489,9 +397,6 @@ export async function downloadStreetVisualsReport(
           scan?.error ?? 'No completed Solar Potential scan is available for this report scope.',
         )
       }
-    }
-    if (section === 'street') {
-      addStreetWiseSummary()
     }
   }
 

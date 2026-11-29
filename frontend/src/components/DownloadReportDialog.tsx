@@ -29,11 +29,6 @@ const REPORT_OPTIONS: Array<{
     label: 'Satellite',
     description: 'Solar-potential findings and estimated generation from the latest scan.',
   },
-  {
-    id: 'street',
-    label: 'Street-wise Analysis',
-    description: 'Urban assets and building sightings grouped by street.',
-  },
 ]
 
 function DownloadReportDialog({
@@ -47,7 +42,6 @@ function DownloadReportDialog({
     'urban',
     'building',
     'satellite',
-    'street',
   ])
   const [step, setStep] = useState<'select' | 'review'>('select')
 

@@ -1,0 +1,1807 @@
+STREET VISUALS 360
+COMPLETE PROJECT FLOW, TECHNOLOGY, PIPELINE, VIVA AND PRESENTATION GUIDE
+Prepared from the current E:\FAIPROJECT codebase on 29 November 2026
+
+===============================================================================
+1. ONE-MINUTE PROJECT INTRODUCTION
+===============================================================================
+
+Street Visuals 360 is a GeoAI-based urban intelligence platform developed for
+the FarmwiseAI Campus Product Challenge, Task 5. It combines an official study
+area, OpenStreetMap road geometry, Google Maps and Street View, PostgreSQL with
+PostGIS, computer vision, Amazon Bedrock, satellite and rooftop evidence, and a
+conversational assistant.
+
+The platform helps an officer inspect a field area from the office. The officer
+can view roads, buildings, public services and saved observations; filter
+building polygons; inspect Street View evidence; review urban assets and road
+conditions; examine rooftop or solar records; ask questions in English or
+Tamil; and receive synchronized map and dashboard results.
+
+The most important design rule is evidence honesty. A camera observation is not
+automatically a unique physical asset. A visible facade classification is not a
+legal property record. A satellite screening is not proof that a solar system
+is installed. Every result retains its evidence, confidence, location, model,
+review state and provenance.
+
+Short viva answer:
+"Street Visuals 360 is a full-stack GeoAI decision-support platform that turns
+geospatial, Street View, building, urban-asset and satellite evidence into
+interactive maps, dashboards, saved observations and review workflows."
+
+
+===============================================================================
+2. PROBLEM STATEMENT
+===============================================================================
+
+Municipal and field officers normally need multiple disconnected sources to
+understand an area:
+
+1. A boundary map to know the authorized study area.
+2. Road geometry and names.
+3. Street-level imagery to inspect what is visible.
+4. Building footprints and facade observations.
+5. Urban-asset observations such as poles, lights, signs and dustbins.
+6. Rooftop, solar and open-space information.
+7. A way to search, filter, compare and review the evidence.
+
+Manual inspection is slow, difficult to repeat and hard to audit. Raw AI output
+is also unsafe if it is shown without evidence and provenance. This project
+solves both problems by connecting spatial data, imagery, analysis, persistence,
+maps, dashboards, human review and conversational control in one system.
+
+
+===============================================================================
+3. PRIMARY USERS AND USE CASES
+===============================================================================
+
+Primary users:
+
+- Municipal or urban-planning officers.
+- Field-verification teams.
+- Infrastructure and maintenance teams.
+- Property/building survey teams.
+- Project reviewers and administrators.
+
+Main use cases:
+
+- Display the official study area and roads.
+- Resolve a real street and focus the map on its geometry.
+- Check verified Street View availability.
+- Show saved road signs, electric poles, streetlights, transformers, dustbins,
+  street/name boards and tree observations.
+- Review road features, road condition, accessibility, infrastructure
+  condition, gaps, maintenance and field-verification findings.
+- Filter residential, commercial, mixed-use, educational, religious,
+  industrial and other building footprints.
+- Filter building footprints by visible floors or confidence.
+- Touch a polygon or record to open its linked Street View evidence.
+- Review rooftop shape, solar visibility and open-space records.
+- Show bus stops, post offices, hospitals, fire stations and police stations in
+  Coimbatore from OpenStreetMap reference data.
+- Ask conversational questions in English or Tamil.
+- Use voice input and text-to-speech output.
+- Persist human-review decisions and auditable spatial-analysis results.
+
+
+===============================================================================
+4. HIGH-LEVEL SYSTEM ARCHITECTURE
+===============================================================================
+
+                         USER / MUNICIPAL OFFICER
+                                  |
+                                  v
+                  React + TypeScript web interface
+                  - Map, dashboards, assistant, voice
+                                  |
+                         HTTPS / JSON API
+                                  |
+                                  v
+                         FastAPI application
+              - validation, routing, tools, services, auth
+                 /          |          |           \
+                /           |          |            \
+               v            v          v             v
+       PostgreSQL/      Google Maps/  Amazon       OpenStreetMap/
+       PostGIS          Street View   Bedrock      Overpass
+          |                 |          |             |
+          |                 |          |             |
+          +---------- structured evidence -----------+
+                                  |
+                                  v
+                Saved observations + provenance + review
+                                  |
+                                  v
+                  Map overlays, Street View, reports,
+                  charts, conversational replies
+
+Core responsibility boundaries:
+
+- FarmwiseAI boundary says WHERE analysis is authorized.
+- OSM/PostGIS says WHICH road/building geometry represents the place.
+- Google Maps and Street View provide interactive map and street-level evidence.
+- AI models say WHAT MAY BE VISIBLE in an authorized image.
+- PostgreSQL/PostGIS stores WHAT WAS OBSERVED and WHERE.
+- Human review says WHAT AN OFFICER accepted, rejected or corrected.
+- The assistant converts natural language into safe project-data tool calls.
+
+
+===============================================================================
+5. TECHNOLOGY STACK: WHAT IS USED, WHAT FOR, AND WHY
+===============================================================================
+
+5.1 FRONTEND
+
+React 19
+Purpose:
+- Builds the component-based single-page user interface.
+- Manages map, dashboard, assistant, voice, review and selection state.
+Why:
+- Reusable components, predictable state-driven rendering and a strong web
+  ecosystem.
+
+TypeScript 6
+Purpose:
+- Adds static types to API responses, map records, assistant state, evidence,
+  voice state and component properties.
+Why:
+- Catches contract mismatches during development and makes complex data flows
+  safer than untyped JavaScript.
+
+Vite 8
+Purpose:
+- Runs the development server and creates the optimized production bundle.
+Why:
+- Fast startup, fast hot reload and simple React/TypeScript builds.
+
+Google Maps JavaScript API loader
+Purpose:
+- Loads Google Maps safely and initializes the map and Street View panorama.
+Why:
+- Avoids unmanaged script loading and supports typed initialization.
+
+Google Maps JavaScript API
+Purpose:
+- Roadmap basemap, study boundary display, markers, building polygons, controls,
+  map camera actions and interactive Street View.
+Why:
+- Strong map and Street View integration in the same interface.
+
+MapLibre GL
+Purpose:
+- Provides an alternate/fallback map renderer for GeoJSON layers.
+Why:
+- Open map-rendering path and separation from a single map provider.
+
+jsPDF
+Purpose:
+- Generates downloadable reports from selected map/dashboard information.
+Why:
+- Client-side PDF report creation without requiring a separate report server.
+
+Web Speech Recognition / browser speech APIs
+Purpose:
+- Captures voice questions when the browser supports recognition.
+Why:
+- Enables hands-free English/Tamil assistant interaction.
+
+ESLint
+Purpose:
+- Checks frontend code quality and React hook rules.
+Why:
+- Prevents common runtime bugs and keeps code consistent.
+
+
+5.2 BACKEND
+
+Python
+Purpose:
+- Implements APIs, spatial services, image/model pipelines, database services
+  and workers.
+Why:
+- Excellent GIS, AI, data-processing and web-service ecosystem.
+
+FastAPI 0.143
+Purpose:
+- Exposes REST APIs for maps, streets, observations, assistant, satellite,
+  solar, review, voice and health checks.
+Why:
+- Typed Pydantic validation, high performance, clear router/service structure
+  and automatic OpenAPI documentation.
+
+Uvicorn
+Purpose:
+- ASGI server that runs FastAPI.
+Why:
+- Lightweight, asynchronous and suitable for development and deployment.
+
+Pydantic
+Purpose:
+- Validates request and response contracts.
+Why:
+- Rejects invalid coordinates, unsupported states, oversized messages and
+  malformed AI/tool payloads before they reach the database or UI.
+
+Psycopg 3 with connection pooling
+Purpose:
+- Connects FastAPI and workers to PostgreSQL.
+Why:
+- Modern PostgreSQL driver, safe parameterized queries and reusable pooled
+  connections.
+
+HTTPX
+Purpose:
+- Makes asynchronous HTTP requests, including Overpass requests.
+Why:
+- Async support, timeouts and structured error handling.
+
+python-dotenv
+Purpose:
+- Loads local environment configuration from backend/.env.
+Why:
+- Keeps configuration outside source code.
+
+Shapely
+Purpose:
+- Validates, clips, measures and transforms geometry in Python services.
+Why:
+- Mature geospatial geometry library.
+
+Pillow
+Purpose:
+- Reads and validates imagery used by analysis pipelines.
+Why:
+- Reliable image metadata and pixel handling.
+
+
+5.3 DATABASE AND GIS
+
+PostgreSQL
+Purpose:
+- Stores study areas, roads, resolved streets, jobs, observations, evidence,
+  conversations, reviews and satellite records.
+Why:
+- Transactional consistency, powerful querying and production reliability.
+
+PostGIS
+Purpose:
+- Adds Point, LineString, MultiLineString, Polygon and MultiPolygon operations.
+- Performs containment, intersection, distance, buffer, clipping, nearest-road
+  and spatial aggregation queries.
+Why:
+- Spatial calculations happen close to the data and can use spatial indexes.
+
+SRID 4326
+Purpose:
+- Standard latitude/longitude storage for most project geometry.
+Why:
+- Compatible with GeoJSON, Google Maps and global geospatial sources.
+
+GiST spatial indexes
+Purpose:
+- Accelerate geometry filtering and nearest/intersection operations.
+Why:
+- Full table scans would be too slow for repeated map queries.
+
+QGIS
+Purpose:
+- Development-time preparation and validation of spatial data.
+Why:
+- Visual GIS inspection and geometry verification.
+Note:
+- QGIS is a development tool, not the runtime web application.
+
+
+5.4 MAP, STREET AND OPEN-DATA SERVICES
+
+FarmwiseAI study-area GeoJSON
+Purpose:
+- Official analysis boundary for Coimbatore Ward 29.
+Why:
+- Defines the authorized geographic scope.
+
+OpenStreetMap
+Purpose:
+- Road geometry, available road names and public-service reference locations.
+Why:
+- Open geospatial data with ODbL attribution.
+
+Overpass API
+Purpose:
+- Downloads OSM roads and selected public-service features.
+Why:
+- Queryable interface for specific OSM tags and bounding areas.
+
+Google Maps JavaScript API
+Purpose:
+- Interactive map and Street View UI.
+
+Google Street View metadata/static services
+Purpose:
+- Check panorama availability, prepare authorized views and associate imagery
+  with intended roads.
+Why:
+- Metadata can be cached and validated before controlled imagery retrieval.
+
+Google Geocoding
+Purpose:
+- Controlled fallback for resolving real street/place names when local OSM data
+  is insufficient.
+Why:
+- Many local OSM road segments are unnamed.
+
+Google Solar API data path
+Purpose:
+- Returns roof segment and solar-potential information where configured.
+Why:
+- Supplies operational rooftop capacity and energy estimates.
+
+Google Earth Engine Python API
+Purpose:
+- Optional authenticated access to Open Buildings and Sentinel-2 imagery.
+- Builds a cloud-filtered median mosaic clipped to authorized footprints.
+Why:
+- Scalable satellite data access without manually downloading large imagery.
+
+Sentinel-2 Surface Reflectance Harmonized
+Purpose:
+- Coarse satellite evidence, typically at approximately 10 m nominal pixels.
+Why:
+- Useful for broad screening, but not proof of small rooftop objects.
+
+
+5.5 AI AND COMPUTER VISION
+
+Amazon Bedrock Converse API
+Purpose:
+- Runs the Field Area conversational model with bounded project-data tools.
+Why:
+- Supports tool calling, controlled model configuration and AWS IAM security.
+
+Amazon Nova Lite inference profile
+Purpose:
+- Multimodal building/urban visual analysis and conversational reasoning in
+  configured pipelines.
+Why:
+- Accepts image and text context with structured output at lower cost than a
+  larger model for the project's bounded tasks.
+
+YOLO / Ultralytics
+Purpose:
+- Object detection for configured urban-asset classes.
+Why:
+- Fast detector with bounding boxes, confidence scores and local worker support.
+
+PyTorch and TorchVision
+Purpose:
+- Runtime foundation for YOLO inference and tensor/image operations.
+
+OpenCV and NumPy
+Purpose:
+- Image arrays, preprocessing and computer-vision utilities.
+
+Important viva distinction:
+- YOLO detects configured objects using a trained detection model.
+- Nova Lite performs constrained multimodal interpretation and structured
+  visual reasoning.
+- Neither output is automatically an official municipal fact.
+
+
+5.6 VOICE
+
+Amazon Polly
+Purpose:
+- Primary backend text-to-speech provider where configured.
+
+gTTS fallback
+Purpose:
+- Alternate text-to-speech provider.
+
+Browser audio hooks
+Purpose:
+- Decode, play, pause, stop and report speech playback state.
+
+Why voice exists:
+- Makes the assistant more accessible and useful during field or presentation
+  operation.
+
+
+5.7 AWS INFRASTRUCTURE AND DEPLOYMENT
+
+AWS CDK with TypeScript
+Purpose:
+- Defines deployment infrastructure as code.
+Why:
+- Repeatable, reviewable and environment-specific deployments.
+
+Amazon VPC
+Purpose:
+- Separates public, private application and isolated database subnets.
+
+Amazon RDS for PostgreSQL
+Purpose:
+- Managed PostgreSQL database with encryption, backups and private access.
+
+Amazon ECS Fargate
+Purpose:
+- Runs API containers and separate worker tasks without managing EC2 hosts.
+
+Application Load Balancer
+Purpose:
+- Routes API requests to the Fargate service and performs health checks.
+
+Amazon S3
+Purpose:
+- Hosts frontend files, database backups and model artifacts.
+
+Amazon CloudFront
+Purpose:
+- HTTPS frontend delivery and /api routing to the backend origin.
+
+AWS Secrets Manager
+Purpose:
+- Stores database credentials, Google API key, session secret and inference
+  token outside the source code.
+
+Amazon CloudWatch Logs
+Purpose:
+- Collects API, worker and restore-task logs.
+
+AWS IAM
+Purpose:
+- Gives tasks least-privilege access to S3 model objects and Bedrock invocation.
+
+
+===============================================================================
+6. IMPORTANT DATA SOURCES AND THEIR MEANING
+===============================================================================
+
+1. Official FarmwiseAI boundary
+   - Authoritative project scope.
+   - Stored in study_areas and displayed with an orange outline.
+
+2. OpenStreetMap roads
+   - Independent reference geometry.
+   - Imported, clipped to the official boundary and stored in roads.
+
+3. Resolved street entities
+   - Stable street_id plus display name and member road IDs.
+   - Built from local names and controlled geocoding evidence.
+
+4. Street View metadata and panoramas
+   - Evidence source for what is visible at camera locations.
+
+5. AI observations
+   - Derived records containing model, confidence, geometry and evidence.
+   - They are not automatically human-verified objects.
+
+6. Open Buildings / OSM building footprints
+   - Polygon geometry for map visualization and spatial matching.
+
+7. Rooftop, solar and satellite review records
+   - Saved screening or human-review data with provenance.
+
+8. OSM public services
+   - Independent community-mapped reference points.
+   - Coverage or ownership tags may be incomplete.
+
+9. Parcel scaffolding
+   - Mock/non-authoritative development records only.
+   - Must never be presented as official property records.
+
+
+===============================================================================
+7. DEVELOPMENT STARTUP FLOW
+===============================================================================
+
+Command:
+  .\start-dev.ps1
+
+Flow:
+
+1. PowerShell locates the project root.
+2. It checks backend and frontend directories.
+3. It prefers backend-ai-venv when available; otherwise backend/venv.
+4. It starts Uvicorn with reload at 127.0.0.1:8000.
+5. It starts Vite at localhost:5173.
+6. FastAPI lifespan opens the PostgreSQL connection pool.
+7. Backend startup ensures street, Street View, AI-observation, solar and
+   assistant schemas exist.
+8. FastAPI registers all routers.
+9. React loads the application and requests boundary, roads and saved data.
+10. The browser initializes Google Maps and the workspace.
+
+Startup flowchart:
+
+start-dev.ps1
+   |
+   +--> Uvicorn --> FastAPI lifespan --> DB pool --> schema checks --> routers
+   |
+   +--> Vite --> React bundle --> API requests --> map/dashboard ready
+
+
+===============================================================================
+8. INITIAL PAGE AND WORKSPACE FLOW
+===============================================================================
+
+1. main.tsx mounts the React application.
+2. App.tsx selects the active application surface.
+3. LandingPage introduces the product and routes into the platform.
+4. PlatformWorkspace coordinates the main operational state.
+5. IntelligenceWorkspace renders Building, Urban and Satellite modules.
+6. GoogleStudyAreaMap renders the active Google map path.
+7. MapLibreStudyAreaMap supplies an alternate GeoJSON map path.
+8. API calls load the official study area, secondary boundary, roads, coverage,
+   observation counts and selected intelligence data.
+9. User selection changes React state.
+10. State is passed to the map, dashboard, assistant and Street View panel.
+
+Why PlatformWorkspace is important:
+- It is the coordinator between user selections, API data, map overlays,
+  Street View evidence, assistant UI instructions and intelligence panels.
+
+
+===============================================================================
+9. OFFICIAL STUDY-AREA PIPELINE
+===============================================================================
+
+Input:
+  backend/data/Study_area.geojson
+
+Process:
+
+1. study_area_service loads the official GeoJSON feature.
+2. Geometry and provenance are validated.
+3. The geometry is imported into study_areas with SRID 4326.
+4. GET /study-area returns a GeoJSON FeatureCollection.
+5. React requests the feature collection.
+6. The map draws orange boundary stroke and transparent blue fill.
+7. Fit Boundary computes bounds and adjusts the camera.
+8. Backend spatial services reuse the same geometry to restrict analysis.
+
+Why it matters:
+- It prevents the project from analyzing or presenting data outside the
+  authorized scope as if it belonged to the challenge area.
+
+
+===============================================================================
+10. OSM ROAD IMPORT AND STREET-NAME PIPELINE
+===============================================================================
+
+Road import flow:
+
+Official boundary
+   -> calculate bounding box
+   -> send Overpass query for eligible highway ways
+   -> receive OSM ways and tags
+   -> convert to line geometry
+   -> clip geometry to official boundary
+   -> convert/store as MultiLineString SRID 4326
+   -> calculate geography length
+   -> store OSM source ID, name, type and provenance
+   -> expose road GeoJSON through FastAPI
+   -> render on the map
+
+Real street resolution flow:
+
+User street text
+   -> normalize text
+   -> search existing resolved streets and OSM names
+   -> if needed, controlled geocoding fallback
+   -> validate candidate inside official boundary
+   -> find matching PostGIS road segments
+   -> handle ambiguous or outside-boundary results
+   -> create/update resolved_streets
+   -> create resolved_street_roads memberships
+   -> cache resolution and provenance
+   -> return stable street_id, display name, geometry and road IDs
+
+Why both street_id and road_id are needed:
+- A human street can contain several road segments.
+- road_id identifies one stored OSM segment.
+- street_id identifies the complete user-facing resolved street entity.
+
+Street-name display priority:
+
+1. Direct resolved street name when reliably linked.
+2. Named road record.
+3. Unique named logical corridor.
+4. Nearest valid resolved road/street membership.
+5. "Street name unavailable" when no reliable evidence exists.
+
+Internal hashes such as street-xxxx are identifiers, not user-facing names.
+
+
+===============================================================================
+11. STREET VIEW COVERAGE AND CLICK PIPELINE
+===============================================================================
+
+Street View coverage and analytical roads are separate concepts.
+
+Coverage preparation:
+
+1. Generate checkpoints along stored road geometry.
+2. Include endpoints, intervals, bends and junction locations.
+3. Check cached Street View metadata first.
+4. If explicitly authorized and required, request metadata.
+5. Validate panorama-to-road distance.
+6. Reject a panorama if another unrelated road is a better spatial match.
+7. Store available, unavailable or error state with status detail.
+8. Build verified available geometry for interaction/support.
+9. Return summary and coverage GeoJSON.
+
+Map click flow:
+
+User clicks a road location
+   -> frontend sends road ID + latitude + longitude
+   -> POST /streetview/locations/check
+   -> validate coordinates and intended road
+   -> reuse cached result within tolerance when available
+   -> optionally perform one metadata request in that path
+   -> check panorama distance to click and intended road
+   -> return approved panorama ID or safe error state
+   -> StreetViewPanel opens interactive panorama
+   -> red current-location marker is updated
+
+Important rules:
+- Network failure is an error, not proof of no Street View.
+- Coverage lines are a visual aid, not extracted analytical geometry.
+- Imagery is not silently redirected to an unrelated road.
+
+
+===============================================================================
+12. URBAN-ASSET ANALYSIS PIPELINE
+===============================================================================
+
+Supported saved asset categories include:
+- Road sign
+- Electric pole
+- Street light
+- Transformer
+- Dustbin
+- Street/name board
+- Tree
+- Government-building observation where supported by saved data
+
+Complete controlled pipeline:
+
+1. Officer chooses a resolved street, area or category.
+2. Backend obtains member road IDs and verified panorama candidates.
+3. Dry-run preparation deduplicates panoramas and validates headings.
+4. The system calculates how many imagery requests are already cached and how
+   many new requests would be required.
+5. An authorized batch request creates deterministic analysis jobs.
+6. Idempotency prevents the same view/job from being created twice.
+7. Quota services enforce bounded imagery use.
+8. A worker claims a pending job using a lease.
+9. The worker validates the authorization scope before image retrieval.
+10. It retrieves the authorized Street View image in memory.
+11. YOLO and/or configured Nova visual analysis runs on the image.
+12. Output schema, class, bounding box and confidence are validated.
+13. Invalid or unsupported detections are rejected.
+14. Model identity and run metadata are registered.
+15. ai_observations stores the common observation record.
+16. urban_observations stores asset-specific fields.
+17. observation_evidence links panorama, heading, pitch and bounding region.
+18. Job becomes completed, failed or skipped with sanitized diagnostics.
+19. Inventory APIs return saved results only.
+20. Frontend deduplicates likely repeated sightings for display without claiming
+    that the remaining records are verified unique objects.
+21. The map renders category-specific markers.
+22. Selecting a record opens its saved panorama and bounding-box overlay.
+23. Human review can approve, reject or request field inspection.
+
+Worker-state flow:
+
+PENDING -> CLAIMED/RUNNING -> COMPLETED
+                         \-> FAILED
+                         \-> SKIPPED
+
+Lease/generation fencing prevents two workers from safely finishing the same
+job after ownership has changed.
+
+
+===============================================================================
+13. URBAN VISUAL ANALYSIS PIPELINE
+===============================================================================
+
+Urban Analysis categories:
+- Road Features
+- Road Condition
+- Trees
+- Accessibility
+- Infrastructure Condition
+- Infrastructure Gap Analysis
+- Maintenance
+- Field Verification
+
+Flow:
+
+Saved authorized image
+   -> Nova Lite constrained visual prompt/tool schema
+   -> parse structured road assessment and findings
+   -> reject invalid findings or unsupported claims
+   -> associate finding with job, road, panorama and camera position
+   -> persist finding as an AI observation
+   -> GET /intelligence/urban-analysis/observations
+   -> group records by mapped street name
+   -> display colored map sections and professional dashboard
+   -> selecting map result/record opens Street View immediately
+   -> show finding information above panorama
+   -> optionally update maintenance status and notes
+
+Why the map uses short highlighted sections:
+- The camera records visible evidence near a viewpoint.
+- It does not measure the full physical length of a defect.
+
+Why direct Street View opening is used:
+- It removes an unnecessary popup step.
+- The user immediately sees the visual evidence and the information header.
+
+
+===============================================================================
+14. BUILDING INTELLIGENCE PIPELINE
+===============================================================================
+
+Building observations can contain:
+- Apparent building use.
+- Visible floor count.
+- Facade condition/characteristics.
+- Signage or OCR evidence where available.
+- Air-conditioner evidence where validated.
+- Panorama, heading, bounding region, confidence and model metadata.
+
+Building analysis flow:
+
+1. Select street or authorized study area.
+2. Prepare validated Street View panorama views.
+3. Preview cached/new imagery requirement.
+4. Create a bounded building batch.
+5. Worker retrieves only authorized imagery.
+6. Nova Lite analyzes visible facade evidence using a structured contract.
+7. Parser validates building use, floors, boxes and supporting evidence.
+8. Unsupported values become unavailable instead of being inferred.
+9. Save master observation and building-specific attributes.
+10. Link panorama evidence and model/run provenance.
+11. Query active saved observations.
+12. Hide archived observation sets from active counts and maps.
+13. Group likely duplicate camera sightings conservatively for display.
+14. Match facade sightings to candidate building footprints spatially.
+15. Render actual Polygon/MultiPolygon footprints rather than dot-only UI.
+16. Apply Building Properties colors:
+    - residential: blue
+    - commercial: red
+    - residential + commercial/mixed use: yellow
+    - floors: configured floor-distribution colors
+17. On polygon touch, open linked observation and Street View panorama.
+18. Show the observation marker only when evidence interaction requires it.
+
+Important viva distinction:
+- A building observation is a camera/facade sighting.
+- A building footprint is map geometry.
+- Spatial matching connects them, but does not create legal ownership or parcel
+  identity.
+
+
+===============================================================================
+15. BUILDING FOOTPRINT AND SPATIAL-ANALYSIS PIPELINE
+===============================================================================
+
+Flow:
+
+Natural-language or dashboard filter
+   -> validate building-use/floor/confidence conditions
+   -> query saved building observations
+   -> spatially reconcile with Open Buildings/OSM footprint polygons
+   -> deduplicate candidate geometry
+   -> return GeoJSON Polygon/MultiPolygon features
+   -> store bounded spatial-analysis result and query ID
+   -> frontend replaces previous building overlay
+   -> map applies Building Properties colors
+   -> polygon click opens linked evidence
+
+Supported spatial operations include:
+- Filter classified building footprints.
+- Aggregate building observations by street.
+- Apply visible-floor comparison operators.
+- Apply confidence filters.
+- Limit results to selected street or road buffer.
+- Create low-confidence floor-review tasks.
+- Measure street centerline length.
+- Analyze intervals between human-verified canonical assets.
+
+Property-record boundary:
+- Authoritative property/cadastral records are not connected.
+- The system must not claim a building is legally matched or unmatched.
+- "Potentially unmatched" is a bounded analytical state, not an official fact.
+
+
+===============================================================================
+16. CONVERSATIONAL FIELD AREA ASSISTANT PIPELINE
+===============================================================================
+
+Frontend input:
+- Typed text.
+- English or Tamil selection.
+- Optional browser speech recognition.
+- Current selected street/building/parcel/location and active module context.
+
+Request flow:
+
+User question
+   -> React stores the user turn
+   -> POST /assistant/chat with conversation_id and client context
+   -> require authenticated analysis session
+   -> require CSRF token
+   -> rate/mutation limiter
+   -> get/create user-scoped conversation
+   -> load saved conversation context and recent history
+   -> save user message
+   -> detect English/Tamil response language
+   -> check deterministic direct routes
+   -> otherwise call Bedrock Converse with system prompt and tool definitions
+   -> model requests one or more bounded tools
+   -> backend validates tool name and arguments
+   -> safe tools run against stored project data/PostGIS
+   -> tool calls may run in parallel, maximum four workers
+   -> tool results return to Bedrock
+   -> Bedrock creates final grounded answer
+   -> backend saves assistant message, usage, UI state and tool audit
+   -> response returns text + spoken text + map/dashboard UI instructions
+   -> frontend updates map, polygons, markers and intelligence module
+   -> optional TTS plays the answer
+
+Why deterministic direct routes exist:
+- Common commands such as "show residential buildings", "show streetlights" or
+  "show solar panels" should update the map even if the model omits a tool.
+- It improves reliability and reduces model dependence for known operations.
+
+Available assistant tools:
+
+1. resolve_location
+   Resolves a previously available study-area street without external lookup.
+
+2. search_streets
+   Searches saved resolved streets by name.
+
+3. get_urban_assets
+   Retrieves saved urban-asset observations.
+
+4. get_building_information
+   Retrieves saved facade observations without pretending they are polygons.
+
+5. get_building_footprints
+   Retrieves actual matched footprint geometry for map display.
+
+6. get_parcel_details
+   Reads repository parcel scaffolding with a non-authoritative warning.
+
+7. get_street_view_coverage
+   Returns saved coverage summary.
+
+8. get_satellite_reviews
+   Returns saved rooftop/solar human reviews without launching inference.
+
+9. perform_calculation
+   Evaluates bounded arithmetic using an AST, not arbitrary code execution.
+
+10. search_project_knowledge
+    Returns curated project/evidence-boundary facts.
+
+11. update_map_view
+    Selects domain, street, asset category or Urban Analysis module.
+
+12. analyze_building_observations
+    Filters and aggregates saved building observations.
+
+13. analyze_asset_intervals
+    Measures intervals between verified canonical assets along stored roads.
+
+14. create_floor_review_queue
+    Persists low-confidence visible-floor review tasks.
+
+15. measure_street
+    Calculates deterministic centerline length using PostGIS geometry.
+
+Assistant failure behavior:
+- If Bedrock is unavailable, the backend returns a controlled local fallback.
+- Known direct saved-data commands can still be handled locally.
+- An AWS error must never be shown as if it were the user's query result.
+
+
+===============================================================================
+17. CONVERSATION MEMORY AND REVIEW PIPELINE
+===============================================================================
+
+Migration 014 creates:
+- User-scoped conversations.
+- Conversation messages.
+- Stored client context.
+- Tool audit summaries.
+- Model usage metadata.
+
+Migration 015 creates:
+- Persistent bounded spatial-analysis responses.
+- Deduplicated visible-floor review tasks.
+- Review decisions and audit information.
+
+Flow:
+
+conversation_id + user_id
+   -> load context/history
+   -> append user message
+   -> execute assistant/tools
+   -> append assistant message and UI/tool metadata
+   -> reuse conversation on next turn
+
+This is why each question retains its own answer and follow-up questions can use
+earlier selected context.
+
+
+===============================================================================
+18. ENGLISH, TAMIL AND VOICE FLOW
+===============================================================================
+
+Language flow:
+
+1. User selects English or Tamil, or types Tamil Unicode.
+2. Client context sends language to the assistant.
+3. Backend detects response language from context/message.
+4. Direct routes return language-appropriate text.
+5. Bedrock system prompt receives language and project-grounding rules.
+6. Response includes message and spoken_message.
+7. UI displays the text.
+
+Voice-input flow:
+
+Microphone button
+   -> browser speech recognition
+   -> interim/final transcript
+   -> transcript inserted into assistant input
+   -> normal chat pipeline runs
+
+Voice-output flow:
+
+Assistant reply
+   -> POST /api/v1/voice/synthesize
+   -> session + CSRF + limiter
+   -> sanitize speech text
+   -> Amazon Polly or configured fallback provider
+   -> return base64 audio data URL
+   -> useAudioPlayback decodes and plays audio
+   -> UI shows loading/playing/paused/stopped/error state
+
+Why speech errors do not remove the text response:
+- Speech is an optional presentation layer; the grounded text remains usable.
+
+
+===============================================================================
+19. SATELLITE INTELLIGENCE PIPELINES
+===============================================================================
+
+Satellite module includes saved rooftop, solar, solar-detection, open-space and
+coarse-screening workflows.
+
+19.1 Rooftop review
+
+Footprint inventory
+   -> select building polygon
+   -> inspect saved imagery/evidence
+   -> reviewer assigns flat/sloped/complex/unknown
+   -> record confidence, date, notes and provenance
+   -> save superseding human-review record
+   -> update statistics and map
+
+19.2 Solar visibility review
+
+Building footprint
+   -> inspect permitted evidence
+   -> reviewer selects visible/not visible/uncertain/not analyzed
+   -> save review and provenance
+   -> query saved solar state
+   -> display corresponding map overlay
+
+19.3 Coarse satellite screening
+
+Authorized candidate list
+   -> use coarse imagery such as Sentinel-2
+   -> classify broad evidence conservatively
+   -> store large-array candidate / no-large-array-evidence / indeterminate
+   -> never convert a coarse result into confirmed installation
+
+19.4 Earth Engine flow
+
+Configuration check
+   -> verify earthengine-api dependency
+   -> verify GEE_PROJECT_ID
+   -> verify credentials
+   -> optional explicit connection probe
+   -> initialize Earth Engine
+   -> load official study-area geometry
+   -> filter Sentinel-2 collection by area and date
+   -> require cloud percentage below threshold
+   -> calculate median RGB mosaic
+   -> mask imagery to authorized building footprints
+   -> return imagery/audit metadata to controlled analysis path
+
+Earth Engine status is explicit:
+- not_configured
+- authentication_required
+- ready_to_probe
+- connected
+- api_disabled
+- permission_denied
+- quota_limited
+- connection_failed
+
+
+===============================================================================
+20. SOLAR POTENTIAL PIPELINE
+===============================================================================
+
+1. User starts a solar-potential scan.
+2. Backend validates session and scan conflict conditions.
+3. Official study-area geometry is loaded.
+4. Candidate OSM/Open Buildings footprints are loaded and spatially distributed.
+5. Configured solar source is queried for building roof information.
+6. Roof segment statistics are validated.
+7. Capacity and monthly energy estimates are calculated from valid roof data.
+8. Completed scan is persisted for reuse.
+9. Frontend displays building count, capacity and energy summary.
+10. Selecting Solar Detection uses teal markers and persistent popup behavior.
+11. Rooftop review markers remain a separate visual mode.
+12. If a user changes the capacity input, visible energy estimates scale
+    immediately; clearing the input restores the calculated maximum.
+
+Important evidence rule:
+- Ground footprint area is not silently substituted for missing roof-segment
+  data.
+
+
+===============================================================================
+21. OPEN-SPACE PIPELINE
+===============================================================================
+
+1. Backend loads saved candidate open-space polygons.
+2. Geometry remains separate from building or rooftop proof.
+3. User selects Open Space in Satellite Intelligence.
+4. Map renders the candidate polygons.
+5. Selection opens the associated data panel/popup.
+6. Clearance or screening labels remain evidence states, not legal land-use
+   conclusions.
+
+
+===============================================================================
+22. PUBLIC-SERVICE MAP PIPELINE
+===============================================================================
+
+Displayed categories are deliberately limited to:
+- Bus stop/bus station
+- Post office
+- Hospital/healthcare hospital
+- Fire station
+- Police station
+
+Flow:
+
+1. Frontend requests /public-services for map bbox or Coimbatore city scope.
+2. Backend validates bbox size and coordinate order.
+3. Backend sends an Overpass query to one of several endpoints.
+4. Endpoint failover is attempted on network/response failure.
+5. Nodes, ways and relations are converted to Point features.
+6. Duplicate OSM elements are removed.
+7. Only the five approved display types are retained.
+8. Properties such as name, operator, address, phone, website, opening hours,
+   wheelchair access, source URL and OSM provenance are returned.
+9. City results are cached for 30 minutes.
+10. Frontend shows category markers.
+11. Touching a marker shows the available information.
+
+Why the UI says reference data:
+- OSM is community mapped; coverage and government ownership tags may be
+  incomplete.
+
+
+===============================================================================
+23. DATABASE DESIGN AND MIGRATION FLOW
+===============================================================================
+
+Major schema groups:
+
+001 - Resolved street architecture
+- resolved_streets
+- resolved_street_roads
+- location_resolution_cache
+
+002 - Unified AI observation architecture
+- ai_models
+- analysis_runs
+- analysis_run_models
+- ai_observations
+- urban_observations
+- building_observations
+- satellite_observations
+- ocr_observations
+- observation_evidence
+- canonical objects/review foundation
+
+003 - Urban asset analysis jobs
+- deterministic identity
+- job status
+- lease ownership and generation fencing
+- camera point and panorama/view parameters
+- retry/failure metadata
+
+004 - Imagery retrieval quota
+- immutable/controlled request accounting
+
+005 - Solar potential observations
+
+006 - Building footprint comparison
+
+007 - Rooftop satellite detections
+
+008 - Rooftop and solar human reviews
+
+009 - Coarse screening batches
+
+010 - Open-space areas and clearance candidates
+
+011 - Large solar candidate screening
+
+012 - Open-space clearance candidates
+
+013 - OSM transport corridor snapshot
+
+014 - Assistant conversations and messages
+
+015 - Assistant spatial analyses and floor-review queue
+
+Why migrations are idempotent:
+- Startup or deployment can ensure required structures exist without creating
+  model output or rerunning inference.
+
+Unified observation relationship:
+
+analysis_runs
+     |
+     +--> analysis_run_models --> ai_models
+     |
+     +--> ai_observations
+              |
+              +--> urban_observations
+              +--> building_observations
+              +--> satellite_observations
+              +--> ocr_observations
+              +--> observation_evidence
+              +--> review/canonical identity
+
+
+===============================================================================
+24. API LAYER FLOW
+===============================================================================
+
+Frontend service function
+   -> builds URL and validated JSON/query parameters
+   -> sends credentials/session cookie
+   -> FastAPI router validates Pydantic input
+   -> authentication/CSRF checks when required
+   -> router calls one service function
+   -> service performs database/spatial/external operation
+   -> service returns dictionaries/typed models
+   -> response model validates output where configured
+   -> JSON returns to frontend
+   -> React state updates
+   -> map/dashboard rerenders
+
+Important route families:
+
+- /health: liveness, readiness and database/PostGIS status.
+- /study-area: primary and secondary boundaries.
+- /roads: roads, summaries, selection and corridor/report data.
+- /locations: resolution, preview and Street View preparation.
+- /streetview: summary, coverage, click check and road checks.
+- /intelligence: observations, jobs, counts, analysis and queries.
+- /assistant: chat and floor-review decisions.
+- /public-services: selected OSM public services.
+- /intelligence/satellite: rooftop, solar, open space and screening.
+- /intelligence/solar-potential: asynchronous solar scans.
+- /api/v1/voice: speech synthesis.
+
+
+===============================================================================
+25. FRONTEND MAP AND STATE FLOW
+===============================================================================
+
+1. User clicks a category, chart, record, marker or polygon.
+2. Event handler changes PlatformWorkspace/IntelligenceWorkspace state.
+3. If needed, an API request loads the selected records.
+4. A memoized utility converts records into markers, lines or polygons.
+5. GoogleStudyAreaMap or MapLibreStudyAreaMap updates its overlays.
+6. Old category overlays are cleared or replaced to avoid stale results.
+7. Selected item is highlighted.
+8. Map camera focuses the item or boundary.
+9. Evidence selection sets saved panorama, heading, pitch and detection box.
+10. StreetViewPanel opens and renders the evidence header above panorama.
+11. A persistent InfoWindow is used where overlay refreshes would otherwise
+    close the popup.
+
+Building overlay rule:
+- Only polygons are shown for Building Properties categories.
+- Observation dots are not loaded as the primary building view.
+- Touching a polygon opens its linked observation/panorama evidence.
+
+
+===============================================================================
+26. HUMAN REVIEW AND AUDIT FLOW
+===============================================================================
+
+1. Model saves observation with confidence and review status.
+2. Dashboard identifies low-confidence or non-verified records.
+3. Reviewer opens the record and panorama evidence.
+4. Reviewer chooses approve, reject, needs review, corrected or maintenance
+   state depending on workflow.
+5. Backend requires session and CSRF for mutation.
+6. Decision and notes are validated.
+7. New review state is saved without deleting source evidence.
+8. Audit event records user/action/context.
+9. Inventory and dashboard refresh.
+
+Why source evidence is preserved:
+- An audit system must show what the model originally reported and how a human
+  later evaluated it.
+
+
+===============================================================================
+27. AUTHENTICATION, SECURITY AND SAFETY
+===============================================================================
+
+Security controls:
+
+- Analysis session cookie identifies the authorized user session.
+- CSRF token is required for state-changing requests.
+- CORS only allows configured origins; wildcard origins are rejected when
+  credentials are enabled.
+- Mutation limiter bounds expensive or state-changing operations.
+- Database queries use parameters rather than string-concatenated user values.
+- Secrets are loaded from environment variables locally and Secrets Manager in
+  AWS.
+- Bedrock access is controlled by IAM.
+- Model files are read from a configured S3 bucket with checksum/size metadata.
+- Inference is disabled by default in deployment configuration.
+- Imagery quota and authorization scope prevent uncontrolled retrieval.
+- Error messages are sanitized before persistence or display.
+- Street View and OSM attribution are preserved.
+- API/network errors never become negative observations.
+
+Never commit:
+- AWS keys
+- Database passwords
+- Google API keys
+- Session secrets
+- Inference tokens
+- Private credentials files
+
+
+===============================================================================
+28. AWS DEPLOYMENT FLOW
+===============================================================================
+
+Developer
+   -> npm build frontend
+   -> CDK synth/diff
+   -> CDK deploy
+   -> create VPC and subnets
+   -> create private RDS PostgreSQL
+   -> create Secrets Manager secrets
+   -> build API Docker image
+   -> deploy API to private Fargate service
+   -> create separate worker task definition
+   -> create ALB in public subnet
+   -> require CloudFront origin-verification header
+   -> upload frontend/dist to private S3 bucket
+   -> create CloudFront distribution
+   -> / serves S3 frontend
+   -> /api/* rewrites and routes to ALB/Fargate
+   -> logs go to CloudWatch
+
+Network separation:
+
+Internet
+   -> CloudFront
+      -> private S3 origin for frontend
+      -> ALB for /api
+          -> private application subnet / Fargate API
+              -> isolated database subnet / RDS
+
+The worker is separate because computer-vision dependencies and memory needs are
+different from normal API requests.
+
+
+===============================================================================
+29. END-TO-END MASTER PIPELINE
+===============================================================================
+
+START
+  |
+  v
+Load official boundary, roads and saved project context
+  |
+  v
+User selects map item/module OR asks assistant question
+  |
+  +------------------------------------------------------+
+  |                                                      |
+  v                                                      v
+Direct UI selection                              Natural-language input
+  |                                                      |
+  |                                            session + conversation memory
+  |                                                      |
+  |                                            direct deterministic route?
+  |                                             /                  \
+  |                                           yes                  no
+  |                                            |                    |
+  |                                      project tool         Bedrock Converse
+  |                                                                 |
+  |                                                         validated tool calls
+  |                                                                 |
+  +------------------------------+----------------------------------+
+                                 |
+                                 v
+                     Resolve requested data domain
+       /-------------------------+---------------------------\
+      v                          v                            v
+ Urban intelligence      Building intelligence       Satellite intelligence
+      |                          |                            |
+ saved assets/visuals    observations + footprints   saved reviews/scans
+      |                          |                            |
+      +--------------------------+----------------------------+
+                                 |
+                                 v
+                 PostgreSQL/PostGIS spatial query
+                                 |
+                                 v
+           validate provenance, confidence and evidence state
+                                 |
+                                 v
+               JSON + GeoJSON + UI synchronization state
+                                 |
+                                 v
+           map overlay + dashboard + Street View + response
+                                 |
+                                 v
+                  optional voice synthesis/playback
+                                 |
+                                 v
+                  human review / audit / persistence
+                                 |
+                                 v
+                                END
+
+
+===============================================================================
+30. EXAMPLE FLOW 1: "SHOW RESIDENTIAL BUILDINGS"
+===============================================================================
+
+1. User enters the question in English or Tamil.
+2. Frontend sends message, language and current map context.
+3. Assistant direct-building parser recognizes residential building request.
+4. get_building_footprints is executed.
+5. PostGIS filters saved facade classifications and matched footprint geometry.
+6. Spatial-analysis result is persisted with query/analysis ID.
+7. Response contains count, GeoJSON polygons and building use.
+8. Frontend selects Building & Property Intelligence.
+9. Existing building overlay is replaced.
+10. Residential polygons are displayed in blue.
+11. User touches a polygon.
+12. Linked observation and saved Street View panorama open.
+13. Building details appear with confidence and evidence.
+
+
+===============================================================================
+31. EXAMPLE FLOW 2: "SHOW STREETLIGHTS"
+===============================================================================
+
+1. Assistant identifies asset_type=street_light.
+2. get_urban_assets loads saved observations.
+3. No new model inference is started.
+4. Backend returns camera/asset location, model, confidence, street name,
+   panorama and review status.
+5. Frontend selects Street Light category.
+6. Map draws streetlight symbols.
+7. Dashboard groups records by exact mapped street name where available.
+8. User selects a record.
+9. Interactive Street View opens at saved panorama and heading.
+10. Detection overlay shows the supporting image region.
+
+
+===============================================================================
+32. EXAMPLE FLOW 3: ROAD CONDITION / MAINTENANCE
+===============================================================================
+
+1. User selects Road Condition or asks the assistant.
+2. Saved urban visual results are loaded.
+3. Findings are filtered by category.
+4. Map shows evidence-linked road sections.
+5. Dashboard shows street-wise distribution, confidence and review state.
+6. User selects a map section or record.
+7. Street View opens directly without an intermediate button.
+8. Evidence information appears above the panorama.
+9. For infrastructure condition, reviewer can update maintenance status/notes.
+10. Backend saves and audits the update.
+
+
+===============================================================================
+33. EXAMPLE FLOW 4: SOLAR / ROOFTOP QUESTION
+===============================================================================
+
+1. User asks "show flat rooftops" or "show buildings with solar panels".
+2. Direct satellite parser identifies rooftop shape or solar status.
+3. get_satellite_reviews reads saved reviews only.
+4. Response selects rooftop or solar-detection mode.
+5. Frontend highlights matching saved buildings.
+6. Clicking a building opens review/evidence information.
+7. No new Bedrock, Earth Engine or imagery job is launched by a simple show
+   request.
+
+
+===============================================================================
+34. WHAT IS COMPLETE, EVIDENCE-LIMITED, OR NOT AUTHORITATIVE
+===============================================================================
+
+Implemented/connected in the current repository:
+
+- React/Vite platform UI.
+- FastAPI router/service backend.
+- PostgreSQL/PostGIS integration and migrations.
+- Official study-area map.
+- OSM road import and GeoJSON APIs.
+- Real street resolution and street-road memberships.
+- Street View metadata checking, caching and interactive panorama.
+- Saved urban/building observation inventory.
+- Controlled job/worker architecture.
+- Building footprint overlays and evidence interaction.
+- Urban Analysis dashboards and direct Street View evidence.
+- Conversational assistant with persistent history and tools.
+- English/Tamil request handling.
+- Voice synthesis and browser playback.
+- Public-service reference markers.
+- Rooftop/solar/open-space review surfaces.
+- Solar-potential scan services.
+- Earth Engine configuration/probe and controlled mosaic path.
+- AWS CDK production architecture.
+
+Evidence-limited:
+
+- Camera observations may repeat the same object.
+- Apparent building use is not legal property use.
+- Visible floors are image observations and can be occluded.
+- Coarse satellite screening cannot prove a small solar installation.
+- OSM public-service data can be incomplete.
+- Some legacy road observations have no reliable mapped street name.
+
+Not authoritative/not connected:
+
+- Official property/cadastral ownership and parcel matching.
+- Complete municipal complaint register.
+- Any claim that every model sighting is a verified unique asset.
+
+
+===============================================================================
+35. TESTING AND VALIDATION STRATEGY
+===============================================================================
+
+Frontend:
+- npm run lint
+- npm run build
+- TypeScript contract checking
+- Browser interaction checks for map, dashboard and Street View
+
+Backend:
+- pytest unit tests
+- PostGIS integration tests
+- API response/validation tests
+- Job state, lease, idempotency and quota tests
+- Assistant routing/tool tests
+- Evidence and observation persistence tests
+
+Data validation:
+- Geometry validity and SRID checks
+- Boundary containment checks
+- Panorama-road distance checks
+- Provenance and model metadata checks
+- No fabricated names/results
+
+Deployment validation:
+- CDK build, synth and diff
+- /health/live for container liveness
+- /health/ready for database/PostGIS readiness
+- ALB health check and CloudWatch logs
+
+
+===============================================================================
+36. KEY DESIGN DECISIONS FOR VIVA
+===============================================================================
+
+Q: Why PostGIS instead of normal database columns?
+A: The project needs containment, intersections, buffers, distances, road
+   membership and polygon/line queries. PostGIS performs these operations with
+   spatial indexes and preserves geometry provenance.
+
+Q: Why store observations instead of calling AI every time?
+A: Stored observations reduce cost and latency, enable audits and reviews, and
+   make results repeatable. New inference is controlled and explicit.
+
+Q: Why separate observation from canonical asset?
+A: Several images may show the same object. A sighting is evidence; a canonical
+   object needs deduplication or human verification.
+
+Q: Why use both YOLO and Nova Lite?
+A: YOLO is efficient for trained object detection. Nova Lite supports
+   constrained multimodal interpretation and structured visual reasoning.
+
+Q: Why use tool calling in the assistant?
+A: It grounds answers in validated project data. The model cannot directly
+   invent database results; it requests bounded backend tools.
+
+Q: Why deterministic direct routes?
+A: Common map commands must work consistently even when the conversational
+   model is offline or does not request the required map tool.
+
+Q: Why keep Street View coverage separate from roads?
+A: Coverage is provider-rendered availability information. Roads are analytical
+   OSM/PostGIS geometry. Mixing them would create incorrect spatial logic.
+
+Q: Why does clicking a finding open Street View directly?
+A: The visual evidence is the basis of the finding, so direct opening reduces
+   interaction steps and makes verification immediate.
+
+Q: Why use actual building polygons rather than dots?
+A: The use case concerns buildings. Polygon geometry shows footprint extent and
+   supports consistent classification colors and selection.
+
+Q: Why are some values "Not available"?
+A: The project does not infer missing facts from unrelated geometry or
+   confidence. Honest absence of evidence is safer than fabricated precision.
+
+Q: Why is human review still required?
+A: Imagery can be occluded, stale or ambiguous, and models can make mistakes.
+   Operational decisions need traceable officer confirmation.
+
+
+===============================================================================
+37. COMMON VIVA QUESTIONS AND MODEL ANSWERS
+===============================================================================
+
+1. What is GeoAI?
+GeoAI combines geospatial data and spatial analysis with artificial
+intelligence. Here, AI observations are linked to coordinates, roads,
+panoramas, polygons and the official boundary.
+
+2. What is GeoJSON?
+GeoJSON is a JSON format for geographic features. The project uses Feature,
+FeatureCollection, Point, LineString, MultiLineString, Polygon and MultiPolygon.
+
+3. What is SRID 4326?
+It is the WGS84 latitude/longitude coordinate reference system used by GPS,
+GeoJSON and web maps.
+
+4. What is an API router/service architecture?
+Routers handle HTTP validation and status codes. Services contain business,
+database, spatial and external-provider logic. This keeps code testable.
+
+5. What is provenance?
+Provenance records where data came from: FarmwiseAI, OSM, Google, AI-derived or
+human review, including model and evidence metadata.
+
+6. What is idempotency?
+Repeating the same job-creation request does not create duplicate work. A stable
+job identity returns the existing job.
+
+7. What is a worker lease?
+A lease temporarily gives one worker ownership of a job. Renewal and generation
+fencing prevent stale workers from writing final results.
+
+8. What is CSRF protection?
+It prevents another website from submitting state-changing requests using the
+user's authenticated browser session.
+
+9. What is CORS?
+It controls which browser origins may call the backend. The project uses an
+explicit allow-list.
+
+10. What is a spatial index?
+A GiST index allows the database to quickly find geometries near or intersecting
+another geometry.
+
+11. Why cache Street View metadata?
+To reduce repeated provider requests, cost and latency while retaining evidence
+of prior checks.
+
+12. What happens when an external API fails?
+The system returns an error/unresolved state. It does not claim that an asset,
+street view or satellite feature is absent.
+
+13. How does bilingual support work?
+The UI sends language context; Unicode detection also recognizes Tamil input;
+direct responses and the Bedrock prompt follow the selected language.
+
+14. How is conversation context preserved?
+Conversation and message rows are stored per user. Each turn reloads recent
+history and saved client context before generating the next response.
+
+15. How is the map updated from chat?
+The assistant response contains validated UI state such as domain, asset type,
+street, building footprints or satellite mode. React consumes it and updates
+the appropriate overlay and panel.
+
+16. What is the role of confidence?
+Confidence is model certainty, not validated accuracy. It helps prioritize
+review but cannot replace evidence or human confirmation.
+
+17. Why use Fargate?
+It runs containers without managing servers and allows the API and heavy worker
+to have different CPU/memory configurations.
+
+18. Why use CloudFront and S3?
+S3 privately stores the built frontend; CloudFront provides HTTPS, caching and
+a single public entry point that also routes /api requests.
+
+19. Why is the database private?
+Only application services should reach it. An isolated subnet reduces exposure.
+
+20. What is the biggest project limitation?
+Official cadastral/property records are not connected, so legal property
+matching and ownership conclusions cannot be made.
+
+
+===============================================================================
+38. PRESENTATION DEMONSTRATION ORDER
+===============================================================================
+
+Recommended live demo:
+
+1. Introduce the problem and evidence-first objective.
+2. Open the official Coimbatore Ward 29 study area.
+3. Explain boundary, road and Street View coverage separation.
+4. Select Urban Intelligence and show streetlights or electric poles.
+5. Open a saved asset record and its Street View evidence.
+6. Select Road Features/Condition and show direct Street View opening.
+7. Select Building & Property and show residential/commercial polygons.
+8. Touch a polygon and show linked evidence.
+9. Ask the assistant the same operation in English.
+10. Ask a supported question in Tamil.
+11. Demonstrate voice playback.
+12. Open Satellite Intelligence and show saved rooftop/solar results.
+13. Show selected Coimbatore public-service markers.
+14. Explain human review, provenance and limitations.
+15. Close with AWS deployment architecture and future official property data.
+
+
+===============================================================================
+39. 10-SLIDE PRESENTATION STRUCTURE
+===============================================================================
+
+Slide 1 - Title
+Street Visuals 360: GeoAI Urban Asset and Property Intelligence
+
+Slide 2 - Problem
+Disconnected spatial data, slow field inspection and unaudited AI output.
+
+Slide 3 - Solution
+Unified map, Street View, AI observations, dashboards, assistant and review.
+
+Slide 4 - Architecture
+React -> FastAPI -> PostGIS -> external map/AI/satellite services.
+
+Slide 5 - Street and Street View pipeline
+Resolution, road matching, panorama validation and caching.
+
+Slide 6 - Urban and Building Intelligence
+Controlled image jobs, YOLO/Nova, persistence, polygons and evidence.
+
+Slide 7 - Conversational and voice assistant
+English/Tamil, Bedrock tools, memory and UI synchronization.
+
+Slide 8 - Satellite, solar and public services
+Rooftop reviews, Earth Engine path, solar potential and OSM services.
+
+Slide 9 - Security and deployment
+Sessions, CSRF, quotas, IAM, Fargate, RDS, S3 and CloudFront.
+
+Slide 10 - Outcomes, limitations and future work
+Evidence-backed office review; future authoritative property integration.
+
+
+===============================================================================
+40. IMPORTANT SOURCE FILE MAP
+===============================================================================
+
+Frontend entry and coordination:
+- frontend/src/main.tsx
+- frontend/src/App.tsx
+- frontend/src/components/PlatformWorkspace.tsx
+- frontend/src/components/IntelligenceWorkspace.tsx
+
+Maps and Street View:
+- frontend/src/components/GoogleStudyAreaMap.tsx
+- frontend/src/components/MapLibreStudyAreaMap.tsx
+- frontend/src/components/StreetViewPanel.tsx
+- frontend/src/components/StreetViewDetectionOverlay.tsx
+
+Dashboards:
+- frontend/src/components/intelligence/ProfessionalDashboard.tsx
+- frontend/src/components/intelligence/UrbanCategoryDashboard.tsx
+
+Voice:
+- frontend/src/hooks/useVoiceAssistant.ts
+- frontend/src/hooks/useAudioPlayback.ts
+- frontend/src/hooks/useSpeechRecognition.ts
+- frontend/src/components/voice/
+
+Frontend API and utilities:
+- frontend/src/services/api.ts
+- frontend/src/services/googleMaps.ts
+- frontend/src/utils/urbanVisualAnalysis.ts
+- frontend/src/utils/buildingFootprintOverlay.ts
+
+Backend entry:
+- backend/main.py
+- backend/database.py
+
+Core routers:
+- backend/routers/intelligence.py
+- backend/routers/assistant.py
+- backend/routers/locations.py
+- backend/routers/streetview.py
+- backend/routers/rooftop_solar_reviews.py
+- backend/routers/public_services.py
+- backend/routers/voice.py
+
+Core services:
+- backend/services/location_resolution_service.py
+- backend/services/street_preparation_service.py
+- backend/services/streetview_service.py
+- backend/services/urban_asset_analysis_service.py
+- backend/services/urban_asset_inference_service.py
+- backend/services/nova_lite_inference_service.py
+- backend/services/urban_visual_analysis_service.py
+- backend/services/ai_observation_service.py
+- backend/services/building_footprint_comparison_service.py
+- backend/services/assistant_query_service.py
+- backend/services/context_service.py
+- backend/services/spatial_analysis_service.py
+- backend/services/solar_potential_service.py
+- backend/services/earth_engine_service.py
+- backend/services/rooftop_solar_review_service.py
+
+Database migrations:
+- backend/migrations/001_pre_ai_street_resolution.sql through
+  backend/migrations/015_assistant_spatial_analysis.sql
+
+AWS deployment:
+- infra/lib/street-visuals-stack.ts
+
+
+===============================================================================
+41. FINAL CONCLUSION FOR VIVA
+===============================================================================
+
+Street Visuals 360 is not only an AI detection demo. It is an end-to-end urban
+intelligence system with geographic scope control, location resolution, road
+and building geometry, Street View validation, controlled AI pipelines,
+structured persistence, interactive maps, professional dashboards,
+conversation memory, bilingual voice interaction, human review, auditability,
+security and deployable AWS infrastructure.
+
+The central engineering contribution is the connection of every analytical
+result to a real place, stored geometry, evidence source, model, confidence and
+review state. This makes the output useful for decision support while clearly
+separating observation from confirmed municipal fact.
+
+Best final viva sentence:
+"The project converts authorized geospatial and visual evidence into traceable
+urban intelligence, but it deliberately keeps AI observation, spatial geometry
+and official fact as separate layers until a human or authoritative record
+confirms them."
+

@@ -1116,7 +1116,11 @@ def _direct_urban_asset_arguments(message: str) -> dict[str, Any] | None:
         normalized,
     ) or re.search(r"(காட்டு|காண்பி|வரைபட|தேடு|பட்டியல்|எத்தனை|எங்கே)", normalized)
     aliases = (
-        ("dustbin", r"\b(dustbins?|garbage bins?|waste bins?)\b|குப்பைத்தொட்டி|குப்பை தொட்டி"),
+        (
+            "dustbin",
+            r"\b(dust[\s-]*bins?|garbage bins?|waste bins?)\b"
+            r"|குப்பைத்தொட்டி|குப்பை தொட்டி|டஸ்ட்பின்",
+        ),
         ("street_light", r"\bstreet ?lights?\b|தெருவிளக்கு|தெரு விளக்கு"),
         ("electric_pole", r"\b(electric|electricity|power) poles?\b|மின்கம்பம்|மின் கம்பம்"),
         ("transformer", r"\btransformers?\b|மின்மாற்றி"),

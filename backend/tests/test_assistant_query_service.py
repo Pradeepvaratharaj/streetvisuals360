@@ -141,7 +141,15 @@ class AssistantQueryServiceTest(unittest.TestCase):
             {"asset_type": "dustbin", "limit": 500},
         )
         self.assertEqual(
+            _direct_urban_asset_arguments("Show the dust bins."),
+            {"asset_type": "dustbin", "limit": 500},
+        )
+        self.assertEqual(
             _direct_urban_asset_arguments("குப்பைத்தொட்டிகளைக் காட்டு"),
+            {"asset_type": "dustbin", "limit": 500},
+        )
+        self.assertEqual(
+            _direct_urban_asset_arguments("டஸ்ட்பின்ஸை காட்டு."),
             {"asset_type": "dustbin", "limit": 500},
         )
         self.assertIsNone(_direct_urban_asset_arguments("What is a dustbin?"))

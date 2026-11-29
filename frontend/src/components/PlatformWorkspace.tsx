@@ -19,9 +19,7 @@ import {
   analyzeStreetRange,
   checkClickedStreetView,
   fetchRoad,
-  fetchRoadReportData,
   fetchSolarPotentialScan,
-  fetchStreetViewCoverage,
   fetchUrbanAssetCounts,
   fetchUrbanVisualResults,
   fetchUrbanAssetObservation,
@@ -1871,48 +1869,24 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
       const selectedStreetId = areaInventoryScope
         ? areaInventoryScope.streetId
         : resolvedStreet?.street_id ?? null
-      const reportStreetId = sections.includes('street') ? null : selectedStreetId
-      const [rawUrbanAssetObservations, rawBuildingObservations, streetViewCoverage] = await Promise.all([
-        sections.includes('urban') || sections.includes('street')
-          ? fetchAllUrbanObservations(reportStreetId)
+      const [rawUrbanAssetObservations, rawBuildingObservations] = await Promise.all([
+        sections.includes('urban')
+          ? fetchAllUrbanObservations(selectedStreetId)
           : Promise.resolve([]),
-        sections.includes('building') || sections.includes('street')
-          ? fetchAllBuildingObservations(reportStreetId)
+        sections.includes('building')
+          ? fetchAllBuildingObservations(selectedStreetId)
           : Promise.resolve([]),
-        sections.includes('street')
-          ? fetchStreetViewCoverage()
-          : Promise.resolve(null),
       ])
       const urbanAssetObservations = suppressLikelyDuplicateUrbanAssets(rawUrbanAssetObservations)
       const buildingObservations = suppressLikelyDuplicateBuildings(
         deduplicateBuildingSightings(rawBuildingObservations),
       )
-      const streetRoadIds = streetViewCoverage
-        ? [...new Set(streetViewCoverage.features
-          .filter((feature) => feature.properties.availability === 'available')
-          .map((feature) => feature.properties.road_id))]
-        : []
-      const roadIds = sections.includes('street')
-        ? [...new Set([
-          ...streetRoadIds,
-          ...urbanAssetObservations.map((observation) => observation.road_id),
-          ...buildingObservations.map((observation) => observation.road_id),
-        ].filter((roadId): roadId is number => roadId != null))]
-        : []
-      const roadReportData = sections.includes('street')
-        ? await fetchRoadReportData(
-          roadIds,
-          solarScan?.status === 'completed' ? solarScan.buildings : [],
-        )
-        : { labels: [], solar_counts: [] }
       const reportLocation = streetViewPosition ?? roadClickLocation
       await downloadStreetVisualsReport(sections, {
         studyAreaName: 'Coimbatore - Ward 29',
-        analysisStreetName: sections.includes('street')
-          ? 'All streets with Street View coverage'
-          : reportStreetId
-            ? areaInventoryScope?.label ?? resolvedStreet?.display_name ?? null
-            : null,
+        analysisStreetName: selectedStreetId
+          ? areaInventoryScope?.label ?? resolvedStreet?.display_name ?? null
+          : null,
         currentLocationName: currentLocation?.address.street_name
           ?? selectedRoad?.properties.street_name
           ?? null,
@@ -1921,8 +1895,6 @@ function PlatformWorkspace({ onExit }: PlatformWorkspaceProps) {
           : null,
         urbanAssetObservations,
         buildingObservations,
-        streetRoadIds,
-        roadReportData,
         solarScan,
       })
       setReportDialogOpen(false)
