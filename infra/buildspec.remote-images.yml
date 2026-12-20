@@ -1,0 +1,16 @@
+version: 0.2
+
+phases:
+  pre_build:
+    commands:
+      - aws ecr get-login-password --region "$AWS_DEFAULT_REGION" | docker login --username AWS --password-stdin "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_DEFAULT_REGION}.amazonaws.com"
+  build:
+    commands:
+      - docker build -f Dockerfile -t "$REPOSITORY_URI:$IMAGE_TAG-api" .
+      - docker build -f Dockerfile.worker -t "$REPOSITORY_URI:$IMAGE_TAG-worker" .
+      - docker build -f Dockerfile.restore -t "$REPOSITORY_URI:$IMAGE_TAG-restore" .
+  post_build:
+    commands:
+      - docker push "$REPOSITORY_URI:$IMAGE_TAG-api"
+      - docker push "$REPOSITORY_URI:$IMAGE_TAG-worker"
+      - docker push "$REPOSITORY_URI:$IMAGE_TAG-restore"

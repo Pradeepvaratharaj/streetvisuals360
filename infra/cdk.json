@@ -1,10 +1,12 @@
 {
   "app": "npx tsx bin/street-visuals-360.ts",
   "context": {
-    "ephemeral": true,
-    "apiDesiredCount": 0,
-    "publicOrigin": "https://replace-after-first-deploy.invalid",
-    "modelBucketName": "fai-tce-team64-streetvisuals-899810483626-ap-south-1-an",
+    "ephemeral": false,
+    "apiDesiredCount": 1,
+    "publicOrigin": "https://main.d1fyzu4ipvuin8.amplifyapp.com",
+    "modelBucketName": "",
+    "imageRepositoryName": "street-visuals-360",
+    "imageTag": "d3b58f72cf915f8f",
     "originVerifyHeader": "replace-with-a-long-random-value-before-deploy"
   }
 }

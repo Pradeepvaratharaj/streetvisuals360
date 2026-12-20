@@ -6,16 +6,15 @@ import {
   Stack,
   StackProps,
 } from 'aws-cdk-lib'
-import * as cloudfront from 'aws-cdk-lib/aws-cloudfront'
-import * as origins from 'aws-cdk-lib/aws-cloudfront-origins'
+import * as apigwv2 from 'aws-cdk-lib/aws-apigatewayv2'
 import * as ec2 from 'aws-cdk-lib/aws-ec2'
 import * as ecs from 'aws-cdk-lib/aws-ecs'
+import * as ecr from 'aws-cdk-lib/aws-ecr'
 import * as elbv2 from 'aws-cdk-lib/aws-elasticloadbalancingv2'
 import * as iam from 'aws-cdk-lib/aws-iam'
 import * as logs from 'aws-cdk-lib/aws-logs'
 import * as rds from 'aws-cdk-lib/aws-rds'
 import * as s3 from 'aws-cdk-lib/aws-s3'
-import * as s3deploy from 'aws-cdk-lib/aws-s3-deployment'
 import * as secretsmanager from 'aws-cdk-lib/aws-secretsmanager'
 import { Construct } from 'constructs'
 
@@ -29,18 +28,22 @@ export class StreetVisualsStack extends Stack {
     const secretRemovalPolicy = ephemeral ? RemovalPolicy.DESTROY : RemovalPolicy.RETAIN
     const apiDesiredCount = Number(this.node.tryGetContext('apiDesiredCount') ?? 0)
     const publicOrigin = String(this.node.tryGetContext('publicOrigin'))
-    const modelBucketName = String(this.node.tryGetContext('modelBucketName'))
+    const modelBucketName = String(this.node.tryGetContext('modelBucketName') ?? '')
     const originVerifyHeader = String(this.node.tryGetContext('originVerifyHeader'))
+    const imageRepositoryName = String(this.node.tryGetContext('imageRepositoryName') ?? '')
+    const imageTag = String(this.node.tryGetContext('imageTag') ?? '')
+    if ((imageRepositoryName && !imageTag) || (!imageRepositoryName && imageTag)) {
+      throw new Error('imageRepositoryName and imageTag must be set together')
+    }
     if (!Number.isInteger(apiDesiredCount) || apiDesiredCount < 0) {
       throw new Error('apiDesiredCount must be a non-negative integer')
     }
 
     const vpc = new ec2.Vpc(this, 'Vpc', {
       maxAzs: 2,
-      natGateways: 1,
+      natGateways: 0,
       subnetConfiguration: [
         { name: 'public', subnetType: ec2.SubnetType.PUBLIC, cidrMask: 24 },
-        { name: 'application', subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS, cidrMask: 24 },
         { name: 'database', subnetType: ec2.SubnetType.PRIVATE_ISOLATED, cidrMask: 24 },
       ],
     })
@@ -50,17 +53,17 @@ export class StreetVisualsStack extends Stack {
       vpc,
       vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_ISOLATED },
       engine: rds.DatabaseInstanceEngine.postgres({
-        version: rds.PostgresEngineVersion.VER_16_4,
+        version: rds.PostgresEngineVersion.of('18.6', '18'),
       }),
       credentials: rds.Credentials.fromGeneratedSecret('sv360admin'),
       databaseName: 'streetvisuals360',
-      instanceType: ec2.InstanceType.of(ec2.InstanceClass.T4G, ec2.InstanceSize.MEDIUM),
-      allocatedStorage: 40,
+      instanceType: ec2.InstanceType.of(ec2.InstanceClass.T4G, ec2.InstanceSize.MICRO),
+      allocatedStorage: 20,
       maxAllocatedStorage: 200,
       storageEncrypted: true,
       multiAz: false,
       publiclyAccessible: false,
-      backupRetention: Duration.days(7),
+      backupRetention: Duration.days(1),
       deletionProtection: !ephemeral,
       deleteAutomatedBackups: ephemeral,
       removalPolicy: statefulRemovalPolicy,
@@ -69,14 +72,6 @@ export class StreetVisualsStack extends Stack {
     database.secret?.applyRemovalPolicy(secretRemovalPolicy)
 
     const backupBucket = new s3.Bucket(this, 'DatabaseBackupBucket', {
-      blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
-      encryption: s3.BucketEncryption.S3_MANAGED,
-      versioned: true,
-      enforceSSL: true,
-      removalPolicy: ephemeral ? RemovalPolicy.DESTROY : RemovalPolicy.RETAIN,
-      autoDeleteObjects: ephemeral,
-    })
-    const siteBucket = new s3.Bucket(this, 'FrontendBucket', {
       blockPublicAccess: s3.BlockPublicAccess.BLOCK_ALL,
       encryption: s3.BucketEncryption.S3_MANAGED,
       versioned: true,
@@ -111,9 +106,12 @@ export class StreetVisualsStack extends Stack {
       retention: logs.RetentionDays.ONE_MONTH,
       removalPolicy: RemovalPolicy.DESTROY,
     })
-    const apiImage = ecs.ContainerImage.fromAsset(path.join(projectRoot, 'backend'), {
-      file: 'Dockerfile',
-    })
+    const imageRepository = imageRepositoryName
+      ? ecr.Repository.fromRepositoryName(this, 'ApplicationImageRepository', imageRepositoryName)
+      : null
+    const apiImage = imageRepository
+      ? ecs.ContainerImage.fromEcrRepository(imageRepository, `${imageTag}-api`)
+      : ecs.ContainerImage.fromAsset(path.join(projectRoot, 'backend'), { file: 'Dockerfile' })
     const apiContainer = apiTask.addContainer('Api', {
       image: apiImage,
       logging: ecs.LogDrivers.awsLogs({ logGroup: apiLogs, streamPrefix: 'api' }),
@@ -155,8 +153,10 @@ export class StreetVisualsStack extends Stack {
     })
     apiContainer.addPortMappings({ containerPort: 8000, protocol: ecs.Protocol.TCP })
 
-    const modelBucket = s3.Bucket.fromBucketName(this, 'ModelBucket', modelBucketName)
-    modelBucket.grantRead(apiTask.taskRole)
+    const modelBucket = modelBucketName
+      ? s3.Bucket.fromBucketName(this, 'ModelBucket', modelBucketName)
+      : null
+    modelBucket?.grantRead(apiTask.taskRole)
     apiTask.taskRole.addToPrincipalPolicy(new iam.PolicyStatement({
       actions: ['bedrock:InvokeModel'],
       resources: [
@@ -170,8 +170,8 @@ export class StreetVisualsStack extends Stack {
       cluster,
       taskDefinition: apiTask,
       desiredCount: apiDesiredCount,
-      assignPublicIp: false,
-      vpcSubnets: { subnetType: ec2.SubnetType.PRIVATE_WITH_EGRESS },
+      assignPublicIp: true,
+      vpcSubnets: { subnetType: ec2.SubnetType.PUBLIC },
       securityGroups: [serviceSecurityGroup],
       enableExecuteCommand: true,
       circuitBreaker: { rollback: true },
@@ -211,7 +211,9 @@ export class StreetVisualsStack extends Stack {
       removalPolicy: ephemeral ? RemovalPolicy.DESTROY : RemovalPolicy.RETAIN,
     })
     const workerContainer = workerTask.addContainer('Worker', {
-      image: ecs.ContainerImage.fromAsset(path.join(projectRoot, 'backend'), { file: 'Dockerfile.worker' }),
+      image: imageRepository
+        ? ecs.ContainerImage.fromEcrRepository(imageRepository, `${imageTag}-worker`)
+        : ecs.ContainerImage.fromAsset(path.join(projectRoot, 'backend'), { file: 'Dockerfile.worker' }),
       logging: ecs.LogDrivers.awsLogs({ logGroup: workerLogs, streamPrefix: 'worker' }),
       environment: {
         DB_HOST: database.dbInstanceEndpointAddress,
@@ -239,7 +241,7 @@ export class StreetVisualsStack extends Stack {
       },
     })
     workerContainer.addUlimits({ name: ecs.UlimitName.NOFILE, softLimit: 65536, hardLimit: 65536 })
-    modelBucket.grantRead(workerTask.taskRole)
+    modelBucket?.grantRead(workerTask.taskRole)
     workerTask.taskRole.addToPrincipalPolicy(new iam.PolicyStatement({
       actions: ['bedrock:InvokeModel'],
       resources: [
@@ -257,8 +259,9 @@ export class StreetVisualsStack extends Stack {
       removalPolicy: ephemeral ? RemovalPolicy.DESTROY : RemovalPolicy.RETAIN,
     })
     restoreTask.addContainer('Restore', {
-      image: apiImage,
-      command: ['python', 'scripts/restore_database.py'],
+      image: imageRepository
+        ? ecs.ContainerImage.fromEcrRepository(imageRepository, `${imageTag}-restore`)
+        : ecs.ContainerImage.fromAsset(path.join(projectRoot, 'backend'), { file: 'Dockerfile.restore' }),
       logging: ecs.LogDrivers.awsLogs({ logGroup: restoreLogs, streamPrefix: 'database-restore' }),
       environment: {
         DB_HOST: database.dbInstanceEndpointAddress,
@@ -273,58 +276,44 @@ export class StreetVisualsStack extends Stack {
     })
     backupBucket.grantRead(restoreTask.taskRole)
 
-    const rewriteFunction = new cloudfront.Function(this, 'ApiPathRewrite', {
-      code: cloudfront.FunctionCode.fromInline(`
-function handler(event) {
-  var request = event.request;
-  if (request.uri === '/api') request.uri = '/';
-  else if (request.uri.indexOf('/api/') === 0) request.uri = request.uri.substring(4);
-  return request;
-}`),
+    const httpApi = new apigwv2.CfnApi(this, 'PublicApi', {
+      name: 'StreetVisuals360Api',
+      protocolType: 'HTTP',
+      corsConfiguration: {
+        allowOrigins: [publicOrigin],
+        allowMethods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+        allowHeaders: ['content-type', 'authorization', 'x-csrf-token', 'x-requested-with'],
+        allowCredentials: true,
+      },
     })
-    const distribution = new cloudfront.Distribution(this, 'Distribution', {
-      defaultBehavior: {
-        origin: origins.S3BucketOrigin.withOriginAccessControl(siteBucket),
-        viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
-        responseHeadersPolicy: cloudfront.ResponseHeadersPolicy.SECURITY_HEADERS,
-      },
-      additionalBehaviors: {
-        '/api/*': {
-          origin: new origins.HttpOrigin(alb.loadBalancerDnsName, {
-            protocolPolicy: cloudfront.OriginProtocolPolicy.HTTP_ONLY,
-            customHeaders: { 'X-Origin-Verify': originVerifyHeader },
-          }),
-          allowedMethods: cloudfront.AllowedMethods.ALLOW_ALL,
-          cachePolicy: cloudfront.CachePolicy.CACHING_DISABLED,
-          originRequestPolicy: cloudfront.OriginRequestPolicy.ALL_VIEWER_EXCEPT_HOST_HEADER,
-          viewerProtocolPolicy: cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS,
-          functionAssociations: [{
-            function: rewriteFunction,
-            eventType: cloudfront.FunctionEventType.VIEWER_REQUEST,
-          }],
-        },
-      },
-      defaultRootObject: 'index.html',
-      priceClass: cloudfront.PriceClass.PRICE_CLASS_200,
+    const integration = new apigwv2.CfnIntegration(this, 'PublicApiIntegration', {
+      apiId: httpApi.ref,
+      integrationType: 'HTTP_PROXY',
+      integrationMethod: 'ANY',
+      integrationUri: `http://${alb.loadBalancerDnsName}`,
+      payloadFormatVersion: '1.0',
+      requestParameters: { 'overwrite:header.X-Origin-Verify': originVerifyHeader },
+    })
+    new apigwv2.CfnRoute(this, 'PublicApiRoute', {
+      apiId: httpApi.ref,
+      routeKey: '$default',
+      target: `integrations/${integration.ref}`,
+    })
+    new apigwv2.CfnStage(this, 'PublicApiStage', {
+      apiId: httpApi.ref,
+      stageName: '$default',
+      autoDeploy: true,
     })
 
-    new s3deploy.BucketDeployment(this, 'DeployFrontend', {
-      destinationBucket: siteBucket,
-      sources: [s3deploy.Source.asset(path.join(projectRoot, 'frontend', 'dist'))],
-      distribution,
-      distributionPaths: ['/*'],
-      prune: true,
-    })
-
-    new CfnOutput(this, 'ApplicationUrl', { value: `https://${distribution.distributionDomainName}` })
+    new CfnOutput(this, 'ApiUrl', { value: `https://${httpApi.ref}.execute-api.${this.region}.amazonaws.com` })
     new CfnOutput(this, 'DeploymentMode', { value: ephemeral ? 'ephemeral' : 'persistent' })
     new CfnOutput(this, 'DatabaseBackupBucketName', { value: backupBucket.bucketName })
     new CfnOutput(this, 'ClusterName', { value: cluster.clusterName })
     new CfnOutput(this, 'ApiServiceName', { value: apiService.serviceName })
     new CfnOutput(this, 'DatabaseRestoreTaskDefinitionArn', { value: restoreTask.taskDefinitionArn })
     new CfnOutput(this, 'WorkerTaskDefinitionArn', { value: workerTask.taskDefinitionArn })
-    new CfnOutput(this, 'PrivateSubnetIds', {
-      value: vpc.privateSubnets.map((subnet) => subnet.subnetId).join(','),
+    new CfnOutput(this, 'TaskSubnetIds', {
+      value: vpc.publicSubnets.map((subnet) => subnet.subnetId).join(','),
     })
     new CfnOutput(this, 'ApiSecurityGroupId', { value: serviceSecurityGroup.securityGroupId })
     new CfnOutput(this, 'GoogleApiSecretArn', { value: googleApiSecret.secretArn })
